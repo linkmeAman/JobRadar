@@ -1,0 +1,189 @@
+# Configuration reference
+
+Job Radar reads YAML from `JOB_RADAR_CONFIG_PATH`, defaulting to `config.yaml`.
+The loader requires `searches` to be a list and `resume`, `scraping`, and
+`matching` to be mappings. Most deeper values are converted when used, so an
+invalid type or number normally fails at run time with a conversion error.
+
+## Precedence
+
+1. Environment variables override only the paths or settings explicitly listed
+   in the environment table below.
+2. Values in the selected YAML file override code defaults.
+3. Missing optional values use defaults embedded in the consuming module.
+
+`JOB_RADAR_RESUME_PATHS` is the only environment variable that mutates the
+loaded YAML structure: it replaces `resume.paths` with a comma-separated list.
+
+## Required sections
+
+### `telegram`
+
+The YAML values are descriptive placeholders. Delivery credentials are read
+from `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` after `.env` is loaded.
+
+### `resume`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `paths` | list of paths | required unless legacy `path` exists | Resume PDFs hashed and parsed together. |
+| `cache_path` | path | `data/resume_profile.json` | Derived profile cache. |
+
+Every configured PDF must exist. A changed file hash or profile format version
+rebuilds the cache. Skill extraction uses a fixed vocabulary in
+`resume_profile.py`; it is not a general resume parser.
+
+### `scraping`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `searches_per_run` | integer | `2` | Rotating non-`always_run` searches selected per run. |
+| `cooldown_minutes` | integer | `120` | First provider cooldown after HTTP 429 or eligible empty-run breaker. |
+| `max_cooldown_minutes` | integer | `720` | Exponential cooldown ceiling. |
+| `max_posting_age_days` | integer | `14` | Added as freshness where supported and forwarded to external sources. |
+| `empty_run_circuit_breaker` | integer | `6` | Consecutive empty successes before an historically productive provider is cooled down. |
+
+### `matching`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `minimum_score` | integer | `6` | Final alert threshold. |
+| `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
+| `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
+| `maximum_required_years` | integer | `5` | Hard exclusion when detected experience exceeds this value. |
+| `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
+| `company_blacklist` | list | empty | Normalized exact-company exclusions. |
+| `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
+| `allowed_countries` | list | `[India]` | Exact non-remote country allowlist and remote-restriction terms. Empty allows all. |
+| `excluded_seniority_title_terms` | list | built-in seniority list | Hard title exclusions evaluated first. |
+| `excluded_title_terms` | list | empty | Additional hard, token-aware title exclusions. |
+| `seniority_penalty_terms` | list | empty | First matching term subtracts two points when not already hard-excluded. |
+
+Hard exclusions always win, even when deterministic or semantic scores are
+high. See [Architecture](architecture.md) for lifecycle order.
+
+## Search generation
+
+### `dynamic_searches`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `true` | Generate searches from the resume profile; false uses static searches. |
+| `role_limit` | integer | `4` | Maximum generated roles, with a minimum effective value of one. |
+| `site_name` | string or list | `[linkedin, google]` | Sites used by each generated search. |
+| `location` | string | `India` | Search location and Google-query suffix. |
+| `is_remote` | boolean | `true` | JobSpy remote filter. |
+| `job_type` | string | `fulltime` | JobSpy job type. |
+| `hours_old` | integer | `6` | Freshness for generated searches. |
+| `results_wanted` | integer | `20` | Requested results per site and search. |
+
+### `searches[]`
+
+Each search accepts JobSpy keyword arguments plus:
+
+- `name`: required operational identifier used in logs and run history;
+- `always_run`: excludes the entry from rotation and selects it every run;
+- `site_name`: a string or list; each site is executed independently;
+- `google_search_term`: provider-specific Google query.
+
+Indeed requires `country_indeed`. It must not combine `hours_old` with both
+`job_type` and `is_remote`; Job Radar validates this before invoking JobSpy.
+
+## External sources
+
+### `external_sources`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `false` | Master switch for all external adapters. |
+| `timeout_seconds` | integer | `30` | Shared HTTP timeout. |
+| `user_agent` | string | `JobRadar/1.0 personal job search` | Requests session user agent. |
+| `cooldown_minutes` | integer | `120` | First external-source cooldown. |
+| `max_cooldown_minutes` | integer | `720` | External-source cooldown ceiling. |
+| `sources.<name>.enabled` | boolean | `false` | Enables a registered adapter. |
+| `sources.<name>.interval_hours` | number | `6` | Minimum interval between persisted attempts. |
+
+Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `ats_apis`,
+and `discovery`. Source-specific keys are documented in [Sources](sources.md).
+
+### `ats_companies[]`
+
+Static ATS targets contain:
+
+- `name`: display company name;
+- `provider`: `greenhouse`, `lever`, `ashby`, or `smartrecruiters`;
+- `slug`: provider-specific public job-board identifier.
+
+Discovered companies are merged with this list at run time.
+
+## Applications, monitoring, backups, and semantic scoring
+
+### `applications`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` when section is used | Enables command polling and reminder checks. |
+| `stale_after_days` | `7` | No-contact age before an active application is stale. |
+| `reminder_interval_hours` | `24` | Minimum interval between reminder checks. |
+| `max_reminders_per_message` | `10` | Maximum application rows in one reminder. |
+
+### `monitoring`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `all_provider_failure_alert_runs` | `3` | Consecutive all-provider failures before an outage alert. |
+| `provider_failure_alert_runs` | `3` | Per-provider failure streak before degradation alerting. |
+
+### `backups`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Honored by the backup CLI. The Docker scheduler calls the backup function directly. |
+| `path` | `data/backups` | Backup CLI destination. |
+| `retention_days` | `14` | Backup files older than this are removed after a successful backup. |
+
+### `semantic`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Enables the optional OpenAI embedding stage. |
+| `model` | `text-embedding-3-small` | Embedding model name. |
+| `borderline_min_score` | `4` | Lowest deterministic score sent for semantic comparison. |
+| `borderline_max_score` | `8` | Highest deterministic score sent for semantic comparison. |
+| `minimum_similarity` | `0.45` | Similarity required for a bonus. |
+| `maximum_bonus` | `4` | Maximum points added. |
+| `max_jobs_per_run` | `10` | Maximum jobs embedded per run. |
+| `fail_open` | `true` | Preserve deterministic results when the API call fails. |
+
+The request contains a compact role/skill profile and up to 4,000 characters
+of title, company, and description text per candidate.
+
+## Environment variables
+
+| Variable | Default | Used by |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | none | Telegram validation, sends, polling, and callbacks. |
+| `TELEGRAM_CHAT_ID` | none | Delivery target and command authorization. Must be numeric. |
+| `OPENAI_API_KEY` | none | Required only when semantic scoring is enabled. |
+| `JOB_RADAR_CONFIG_PATH` | `config.yaml` | Main configuration loader. Read when `main.py` is imported. |
+| `JOB_RADAR_DATABASE_PATH` | `data/jobs.db` | SQLite consumers. Read when their modules are imported. |
+| `JOB_RADAR_LOCK_PATH` | `data/job-radar.lock` | Single-instance lock. |
+| `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
+| `JOB_RADAR_UI_TOKEN` | empty | Optional bearer token for UI API routes. |
+| `JOB_RADAR_ALLOW_NONLOCAL_UI` | unset | Must equal `1` to bind the UI outside loopback. |
+| `JOB_RADAR_INTERVAL_SECONDS` | `1800` | Docker scheduler scrape interval; must be positive. |
+| `JOB_RADAR_BACKUP_INTERVAL_SECONDS` | `86400` | Docker backup interval; must be positive. |
+| `JOB_RADAR_BACKUP_PATH` | `data/backups` | Docker scheduler backup destination. |
+| `JOB_RADAR_BACKUP_RETENTION_DAYS` | `14` | Docker backup retention. |
+| `JOB_RADAR_SQLITE_WAL` | `1` | Set to `0` to skip requesting SQLite WAL mode. |
+
+`GOOGLE_CSE_KEY` and `GOOGLE_CSE_ID` are present as reserved placeholders in
+`.env.example`, but the current discovery adapter does not read them. It uses
+the DuckDuckGo HTML endpoint without credentials.
+
+For local runs, export `.env` before starting Python when it contains
+`JOB_RADAR_CONFIG_PATH`, `JOB_RADAR_DATABASE_PATH`, or other module-level path
+settings. The notifier can load `.env` while resolving Telegram credentials,
+but several path constants are evaluated earlier during module import. Docker
+Compose and the systemd units inject the environment before Python starts, so
+they do not have this ordering issue.

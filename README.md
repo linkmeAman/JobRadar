@@ -13,13 +13,12 @@ queue, or Google Sheets integration.
 resume PDFs
   -> cached roles and skills
   -> rotating resume-generated JobSpy searches
-  -> scheduled HN, Cutshort, and Hirist source adapters
+  -> scheduled HN, Cutshort, Hirist, ATS, and discovery adapters
   -> per-provider scrape, cooldown, and health status
   -> deterministic exclusions and relevance score
   -> optional semantic score for borderline jobs
   -> normalized-URL dedupe with legacy-ID migration
 -> ranked pending queue with seven-day expiry
-  -> retry-safe Aman OS preparation import
 -> one Telegram message per job
   -> scrape_runs audit record
 ```
@@ -47,6 +46,7 @@ Radar/
 │   ├── backup.py               SQLite backup and retention CLI
 │   └── semantic.py             optional borderline scoring
 ├── tests/                     offline test suite and fixtures
+├── docs/                      detailed architecture and operations reference
 ├── deploy/                    systemd service and timer
 ├── Dockerfile                 Docker image definition
 ├── docker-compose.yml         scheduler and UI services
@@ -57,6 +57,13 @@ Radar/
 ├── README.md                  setup and operations guide
 └── PROJECT.md                current technical reference
 ```
+
+## Detailed documentation
+
+The [documentation index](docs/README.md) links the in-depth architecture,
+configuration, source, database, web API, operations, development, security,
+and documentation-change references. Use this README for setup and common
+operations; use `docs/` for behavioral contracts and maintenance guidance.
 
 ## End-to-end flow
 
@@ -183,7 +190,7 @@ empty to permit every company.
 
 ## Additional high-signal sources
 
-Job Radar also ingests three sources that are not supported by JobSpy:
+Job Radar also ingests five adapter groups that are not supported by JobSpy:
 
 - **HN Who's Hiring:** locates the newest monthly thread through the public
   HN Algolia search and reads top-level company posts through the
@@ -196,12 +203,19 @@ Job Radar also ingests three sources that are not supported by JobSpy:
 - **Hirist:** reads the public backend and AI/ML category feeds used by
   Hirist's own job pages. Skills and minimum experience are converted into
   the same fields consumed by the resume matcher.
+- **ATS APIs:** reads configured and previously discovered Greenhouse, Lever,
+  Ashby, and SmartRecruiters public job boards.
+- **ATS discovery:** uses bounded DuckDuckGo HTML site searches to discover
+  Greenhouse, Lever, and Ashby company slugs, persists unseen companies, and
+  fetches their public jobs.
 
-These adapters require no account credentials. They run independently, so a
-failure cannot discard JobSpy or another source's results. Cutshort and Hirist
-run at most every six hours; HN runs every twelve hours. Attempt times,
-results, errors, and rate-limit cooldowns are stored in the same SQLite state
-and `scrape_runs` history as JobSpy providers.
+These adapters currently require no account credentials. They run
+independently, so a failure cannot discard JobSpy or another source's results.
+Cutshort, Hirist, ATS APIs, and discovery run at most every six hours; HN runs
+every twelve hours. Attempt times, results, errors, and rate-limit cooldowns
+are stored in the same SQLite state and `scrape_runs` history as JobSpy
+providers. The discovery adapter does not currently use the reserved
+`GOOGLE_CSE_KEY` or `GOOGLE_CSE_ID` placeholders in `.env.example`.
 
 ## Dry run
 
@@ -246,26 +260,6 @@ The summary fields are:
 - `deferred`: notifications retained for a later run;
 - `expired`: old pending notifications retired this run;
 - `sent`: messages Telegram accepted.
-
-## Aman OS bridge
-
-Job Radar remains the only discovery, source-crawling, and Telegram-alert
-system. Aman OS receives the same matched job once, then owns JD matching
-against your evidence, study plans, resume drafts, and interview preparation.
-
-To activate the bridge, open **Aman OS → Career Studio → Market pulse → Job
-Radar bridge**, generate a key, and add the displayed key to the local `.env`:
-
-```bash
-AMAN_OS_ENDPOINT=https://aman-career-os.tickle-right-2344.chatgpt.site/api/job-radar
-AMAN_OS_API_KEY=aman_jr_...
-```
-
-The sender runs after Job Radar persists a matched listing and before Telegram
-notifications. It uses the existing URL-derived Job Radar ID as Aman OS's
-idempotency key. SQLite records successful payload hashes and retries only
-failed or changed records on later runs. A bridge outage is logged and never
-prevents scraping, local persistence, or Telegram delivery.
 
 ## Matching and feedback
 
@@ -421,6 +415,9 @@ The configured model receives a compact resume profile and limited job text.
 - `external_sources.sources.hn_whos_hiring.max_comments`: monthly HN post cap.
 - `external_sources.sources.cutshort.pages`: bounded public search pages.
 - `external_sources.sources.hirist.categories`: backend and AI/ML feeds.
+- `external_sources.sources.ats_apis`: scheduled public ATS API ingestion.
+- `external_sources.sources.discovery`: scheduled DuckDuckGo ATS discovery.
+- `ats_companies`: static Greenhouse, Lever, Ashby, or SmartRecruiters targets.
 - `matching.minimum_score`: alert threshold.
 - `matching.max_alerts_per_run`: Telegram cap per run.
 - `matching.pending_expiry_days`: pending retry lifetime.
@@ -439,10 +436,11 @@ The configured model receives a compact resume profile and limited job text.
 
 ## Tests
 
-The automated suite makes no external requests:
+The automated suite makes no external requests. Activate the project virtual
+environment first:
 
 ```bash
-python -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 Run the live pipeline without delivery or state changes:
@@ -499,10 +497,12 @@ one scheduler to avoid duplicate provider requests. Stop the Docker setup with
 
 ## Systemd installation
 
-The included timer runs at minute `00` and `30` every hour:
+The included timer runs approximately every 30 minutes after activation, with
+up to five minutes of randomized delay:
 
 ```ini
-OnCalendar=*-*-* *:00/30:00
+OnUnitActiveSec=30min
+RandomizedDelaySec=300
 Persistent=true
 ```
 

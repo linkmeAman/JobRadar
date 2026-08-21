@@ -1,9 +1,45 @@
-.venv/
+# ── Secrets & local config ────────────────────────────────────────────────────
 .env
+
+# ── Runtime data (SQLite, logs, lock, backups, caches) ────────────────────────
 data/jobs.db
 data/backups/
 data/resume_profile.json
 data/job-radar.lock
+data/scraper-stdout.log
+data/scraper-stderr.log
+data/*.log
+
+# ── Resume PDFs (personal; never commit) ──────────────────────────────────────
 resumes/
+
+# ── Python ────────────────────────────────────────────────────────────────────
+.venv/
 __pycache__/
 *.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+.eggs/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# ── macOS ─────────────────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# ── IDEs ──────────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ── Docker ────────────────────────────────────────────────────────────────────
+.dockerignore

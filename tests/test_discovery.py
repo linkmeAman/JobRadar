@@ -1,23 +1,33 @@
-"""Offline unit tests for Google Dork ATS discovery adapter."""
+"""Offline unit tests for DuckDuckGo ATS discovery adapter."""
 
 from __future__ import annotations
 
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from job_radar import scrape_state
 from job_radar.sources import discovery
 
 
-class FakeResponse:
-    def __init__(self, payload=None, status_code: int = 200):
-        self._payload = payload
-        self.status_code = status_code
+# Minimal DDG HTML response containing two ATS result links
+_DDG_HTML_RESPONSE = """
+<html><body>
+<div class="result">
+  <a class="result__a" href="https://boards.greenhouse.io/datadog/jobs/12345">Datadog</a>
+</div>
+<div class="result">
+  <a class="result__a" href="https://jobs.lever.co/figma/abc-123">Figma</a>
+</div>
+</body></html>
+"""
 
-    def json(self):
-        return self._payload
+
+class FakeHTTPResponse:
+    def __init__(self, text: str = "", status_code: int = 200):
+        self.text = text
+        self.status_code = status_code
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -69,25 +79,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("python backend engineer fastapi", terms)
         self.assertIn("golang backend aws engineer jobs india", terms)
 
-    def test_discover_slugs_queries_google_cse_and_caches_in_sqlite(self) -> None:
-        session = MagicMock()
-        session.get.return_value = FakeResponse(
-            payload={
-                "items": [
-                    {
-                        "link": "https://boards.greenhouse.io/datadog/jobs/12345"
-                    },
-                    {
-                        "link": "https://jobs.lever.co/figma/abc-123"
-                    },
-                ]
-            }
-        )
+    def test_extract_role_terms_fallback(self) -> None:
+        """Falls back to default terms when config has no searches."""
+        terms = discovery.extract_role_terms({})
+        self.assertGreater(len(terms), 0)
+        self.assertLessEqual(len(terms), 3)
 
-        with patch.dict(
-            "os.environ",
-            {"GOOGLE_CSE_KEY": "fake_key", "GOOGLE_CSE_ID": "fake_id"},
-        ):
+    def test_discover_slugs_parses_ddg_html_and_caches_in_sqlite(self) -> None:
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(text=_DDG_HTML_RESPONSE)
+
+        # Patch time.sleep so the test doesn't actually wait
+        with patch("job_radar.sources.discovery.time.sleep"):
             discovered = discovery.discover_slugs(
                 session, {"searches": [{"search_term": "python backend"}]}
             )
@@ -95,15 +98,36 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn(("greenhouse", "datadog"), discovered)
         self.assertIn(("lever", "figma"), discovered)
 
-        # Check SQLite persistence
+        # Verify SQLite persistence
         cached = scrape_state.get_discovered_companies()
         cached_pairs = [(c["provider"], c["slug"]) for c in cached]
         self.assertIn(("greenhouse", "datadog"), cached_pairs)
         self.assertIn(("lever", "figma"), cached_pairs)
 
-    def test_discover_slugs_skips_when_env_vars_missing(self) -> None:
+    def test_discover_slugs_deduplicates_across_runs(self) -> None:
+        """Already-discovered slugs are not returned again."""
         session = MagicMock()
-        with patch.dict("os.environ", {}, clear=True):
-            discovered = discovery.discover_slugs(session, {})
+        session.post.return_value = FakeHTTPResponse(text=_DDG_HTML_RESPONSE)
+
+        with patch("job_radar.sources.discovery.time.sleep"):
+            first = discovery.discover_slugs(
+                session, {"searches": [{"search_term": "python backend"}]}
+            )
+            second = discovery.discover_slugs(
+                session, {"searches": [{"search_term": "python backend"}]}
+            )
+
+        self.assertGreater(len(first), 0)
+        self.assertEqual(second, [], "Already-cached slugs should not be re-discovered")
+
+    def test_discover_slugs_handles_ddg_error_gracefully(self) -> None:
+        """HTTP errors from DDG are logged and skipped, not raised."""
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(text="", status_code=429)
+
+        with patch("job_radar.sources.discovery.time.sleep"):
+            discovered = discovery.discover_slugs(
+                session, {"searches": [{"search_term": "python backend"}]}
+            )
+
         self.assertEqual(discovered, [])
-        session.get.assert_not_called()

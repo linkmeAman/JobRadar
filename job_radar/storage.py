@@ -165,16 +165,6 @@ _TABLES = {
             PRIMARY KEY(provider, slug)
         )
     """,
-    "aman_os_sync": """
-        CREATE TABLE IF NOT EXISTS aman_os_sync (
-            job_id TEXT PRIMARY KEY,
-            payload_hash TEXT NOT NULL,
-            synced_at TEXT NOT NULL,
-            last_attempt_at TEXT NOT NULL,
-            last_error TEXT,
-            FOREIGN KEY(job_id) REFERENCES seen_jobs(job_id)
-        )
-    """,
 }
 
 _MISSING_COLUMNS = {

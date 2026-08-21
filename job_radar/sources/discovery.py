@@ -1,29 +1,36 @@
-"""Google Dork ATS Company Discovery adapter using Google Custom Search API."""
+"""ATS Company Discovery adapter using DuckDuckGo site-dork searches."""
 
 from __future__ import annotations
 
 import logging
-import os
 import re
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
+from bs4 import BeautifulSoup
 
-from .. import scrape_state, search_generator
+from .. import scrape_state
 from . import ats_apis
 from .common import frame
 
 
 logger = logging.getLogger(__name__)
 
-CSE_URL = "https://www.googleapis.com/customsearch/v1"
+# ATS providers and their job-board domains to dork against
 ATS_DOMAINS = {
     "greenhouse": "boards.greenhouse.io",
     "lever": "jobs.lever.co",
     "ashby": "jobs.ashbyhq.com",
 }
+
+# DuckDuckGo HTML endpoint — no API key, no quota
+_DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+
+# Polite delay between DDG requests (seconds)
+_DDG_REQUEST_DELAY = 1.5
 
 
 def extract_slug_from_url(url: str) -> tuple[str, str] | None:
@@ -59,13 +66,13 @@ def extract_slug_from_url(url: str) -> tuple[str, str] | None:
 
 
 def extract_role_terms(config: dict[str, Any]) -> list[str]:
-    """Extract unique role search terms from config and search generator."""
+    """Extract unique role search terms from config."""
     terms: list[str] = []
     searches = config.get("searches") or []
     for s in searches:
         term = s.get("search_term") or s.get("google_search_term")
         if term and isinstance(term, str):
-            # Clean boolean operators or long filters for dork role term
+            # Strip boolean operators / filter words to get a clean role phrase
             cleaned = re.sub(
                 r"\b(OR|AND|fulltime|remote)\b", "", term, flags=re.IGNORECASE
             )
@@ -73,7 +80,6 @@ def extract_role_terms(config: dict[str, Any]) -> list[str]:
             if cleaned:
                 terms.append(cleaned)
 
-    # Fallback to standard terms if none extracted
     if not terms:
         terms = [
             "python backend engineer",
@@ -81,7 +87,7 @@ def extract_role_terms(config: dict[str, Any]) -> list[str]:
             "platform engineer",
         ]
 
-    # Deduplicate and limit terms to budget Google CSE quota
+    # Deduplicate and cap at 3 to keep DDG request count reasonable
     unique_terms: list[str] = []
     for t in terms:
         normalized = " ".join(t.lower().split())
@@ -90,64 +96,76 @@ def extract_role_terms(config: dict[str, Any]) -> list[str]:
     return unique_terms[:3]
 
 
+def _ddg_site_search(
+    session: requests.Session,
+    domain: str,
+    term: str,
+    timeout: int = 30,
+) -> list[str]:
+    """POST a site-dork query to DuckDuckGo HTML and return result URLs."""
+    query = f'site:{domain} "{term}"'
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        resp = session.post(
+            _DDG_HTML_URL,
+            data={"q": query, "b": "", "kl": "us-en"},
+            headers=headers,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            logger.warning(
+                "DDG returned HTTP %d for query=%s", resp.status_code, query
+            )
+            return []
+
+        soup = BeautifulSoup(resp.text, "lxml")
+        urls: list[str] = []
+        for a in soup.select("a.result__a"):
+            href = a.get("href") or ""
+            if href.startswith("http"):
+                urls.append(href)
+
+        logger.debug("DDG query=%r returned %d result URLs", query, len(urls))
+        return urls
+    except Exception as exc:
+        logger.warning("DDG search failed for query=%s: %s", query, exc)
+        return []
+    finally:
+        # Polite delay to avoid hammering DDG
+        time.sleep(_DDG_REQUEST_DELAY)
+
+
 def discover_slugs(
     session: requests.Session,
     config: dict[str, Any],
     timeout: int = 30,
 ) -> list[tuple[str, str]]:
-    """Query Google CSE to discover new ATS company slugs."""
-    api_key = os.environ.get("GOOGLE_CSE_KEY")
-    cse_id = os.environ.get("GOOGLE_CSE_ID")
-
-    if not api_key or not cse_id:
-        logger.warning(
-            "GOOGLE_CSE_KEY or GOOGLE_CSE_ID environment variables not set; skipping dork discovery"
-        )
-        return []
-
+    """Use DuckDuckGo site-dork searches to discover new ATS company slugs."""
     role_terms = extract_role_terms(config)
     discovered: list[tuple[str, str]] = []
 
     for provider, domain in ATS_DOMAINS.items():
         for term in role_terms:
-            query = f'site:{domain} ("{term}")'
-            params = {
-                "key": api_key,
-                "cx": cse_id,
-                "q": query,
-                "dateRestrict": "w2",
-                "num": 10,
-            }
-            try:
-                response = session.get(CSE_URL, params=params, timeout=timeout)
-                if response.status_code != 200:
-                    logger.warning(
-                        "Google CSE returned HTTP %d for query=%s",
-                        response.status_code,
-                        query,
-                    )
+            urls = _ddg_site_search(session, domain, term, timeout=timeout)
+            for url in urls:
+                result = extract_slug_from_url(url)
+                if not result:
                     continue
-                data = response.json() or {}
-                items = data.get("items") or []
-
-                for item in items:
-                    link = str(item.get("link") or "")
-                    result = extract_slug_from_url(link)
-                    if not result:
-                        continue
-                    prov, slug = result
-                    if not scrape_state.is_company_discovered(prov, slug):
-                        scrape_state.save_discovered_company(prov, slug)
-                        logger.info(
-                            "Discovered new ATS company provider=%s slug=%s",
-                            prov,
-                            slug,
-                        )
-                        discovered.append((prov, slug))
-            except Exception as exc:
-                logger.warning(
-                    "Google CSE search failed for query=%s: %s", query, exc
-                )
+                prov, slug = result
+                if not scrape_state.is_company_discovered(prov, slug):
+                    scrape_state.save_discovered_company(prov, slug)
+                    logger.info(
+                        "Discovered new ATS company provider=%s slug=%s",
+                        prov,
+                        slug,
+                    )
+                    discovered.append((prov, slug))
 
     return discovered
 
@@ -157,7 +175,7 @@ def scrape(
     session: requests.Session,
     timeout: int,
 ) -> pd.DataFrame:
-    """Run Google dork discovery and fetch jobs from newly discovered ATS companies."""
+    """Run DuckDuckGo dork discovery and fetch jobs from newly discovered ATS companies."""
     discovered = discover_slugs(session, settings, timeout=timeout)
     if not discovered:
         return frame([])

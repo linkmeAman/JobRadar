@@ -1,0 +1,160 @@
+# Web UI and JSON API
+
+The web server uses Python's standard-library `ThreadingHTTPServer`. It serves
+one static page and a small JSON API over HTTP. It is intended for a trusted
+local machine, not direct public internet exposure.
+
+## Start the server
+
+```bash
+.venv/bin/python -m job_radar.web.server --host 127.0.0.1 --port 8765
+```
+
+Non-loopback binding requires `JOB_RADAR_ALLOW_NONLOCAL_UI=1`. Docker binds the
+process to `0.0.0.0` inside the container but publishes port 8765 only on host
+loopback by default.
+
+## Authentication and mutation protection
+
+When `JOB_RADAR_UI_TOKEN` is non-empty, every `/api/*` route requires:
+
+```http
+Authorization: Bearer <token>
+```
+
+`/health` and the static `/` page are always unauthenticated. The browser UI
+prompts for a token after a 401 response and stores it in browser local storage.
+
+POST and PATCH requests reject an `Origin` whose authority differs from the
+request `Host`. Requests without an `Origin` header are accepted, so bearer
+authentication remains important when the server is reachable by other hosts.
+
+JSON request bodies must be objects and cannot exceed 10,000 bytes.
+
+## Endpoints
+
+### `GET /health`
+
+Checks that SQLite can be opened and queried.
+
+```json
+{"ok": true, "database": "ok", "time": "2026-08-22T12:00:00+00:00"}
+```
+
+The current implementation returns HTTP 200 even when `ok` is false. Monitors
+must inspect the JSON body rather than rely only on status code.
+
+### `GET /api/summary`
+
+Returns total, active, pending, and applied counts plus the latest run summary.
+
+```json
+{
+  "total": 120,
+  "active": 115,
+  "pending": 4,
+  "applied": 8,
+  "last_run": {
+    "run_id": 42,
+    "started_at": "2026-08-22T12:00:00+00:00",
+    "completed_at": "2026-08-22T12:00:20+00:00",
+    "status": "completed",
+    "scraped_count": 31,
+    "matched_count": 6,
+    "sent_count": 4
+  }
+}
+```
+
+### `GET /api/jobs`
+
+Query parameters:
+
+- `status`: optional exact derived state: `inactive`, an application status,
+  `expired`, `notified`, or `pending`; `all` disables filtering;
+- `limit`: integer clamped to 1 through 10,000; default 10,000.
+
+Returns an array containing identity, source, derived state, application data,
+feedback, location, score/reasons, description, URL, and salary fields. Search,
+application filtering, sorting, and pagination shown in the current UI happen
+in the browser after this response.
+
+### `GET /api/runs`
+
+Returns up to 10,000 latest `scrape_runs` records, newest first. The
+`provider_status` field is a serialized JSON string from SQLite rather than a
+nested object.
+
+### `GET /api/triggers`
+
+Returns up to 10,000 manual trigger records, newest first.
+
+### `GET /api/metrics`
+
+Returns aggregate feedback precision, alert-to-application conversion,
+duplicate rate, and supporting event counts.
+
+### `POST /api/triggers`
+
+Queues one normal pipeline run in a single-worker executor.
+
+```json
+{"trigger_id": 17, "status": "queued"}
+```
+
+Successful queueing returns HTTP 202. The route allows at most one accepted
+request per server process every 30 seconds. This does not guarantee the run
+starts: it can later fail because another process owns the main run lock.
+Inspect `GET /api/triggers` for final status and error.
+
+### `PATCH /api/jobs/{job_id}`
+
+`job_id` may be a full ID or uniquely resolvable prefix. The body can contain
+one or more supported actions:
+
+```json
+{
+  "active": true,
+  "application_status": "screening",
+  "contacted": true,
+  "notes": "Recruiter call complete",
+  "next_follow_up_at": "2026-08-28T09:00:00+05:30",
+  "interview_at": null,
+  "resume_version": "backend-v3",
+  "cover_letter_version": "acme-v1"
+}
+```
+
+Rules:
+
+- `active` must be JSON boolean;
+- `application_status` must be `applied`, `screening`, `interview`, `offer`,
+  `rejected`, or `withdrawn`;
+- non-`applied` status changes require an existing application;
+- `contacted` acts only when exactly `true`;
+- detail updates require an existing application;
+- unknown body keys are ignored, but at least one recognized action is needed;
+- successful mutations append a `web` actor row to `audit_log`.
+
+## Error responses
+
+Errors use:
+
+```json
+{"error": "message"}
+```
+
+Relevant status codes are 400 for invalid input or query values, 401 for a
+missing/invalid token, 403 for cross-origin mutation rejection, 404 for unknown
+routes, 429 for trigger rate limiting, and 500 for selected SQLite failures.
+
+## API limitations
+
+- There is no TLS termination, user management, token rotation, or role model.
+- Collection endpoints have high fixed caps and no server-side pagination.
+- The static page is unauthenticated even when the JSON API is protected.
+- `/health` verifies database access, not freshness, scheduler liveness,
+  Telegram reachability, or source health.
+- The API is internal and not versioned; document and test compatibility before
+  adding external clients.
+

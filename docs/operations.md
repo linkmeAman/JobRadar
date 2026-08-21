@@ -1,0 +1,230 @@
+# Operations runbook
+
+This runbook covers local, systemd, and Docker operation. Commands assume the
+repository root unless stated otherwise.
+
+## Installation
+
+Requirements:
+
+- Python 3.14 or later;
+- network access to selected job sources and Telegram;
+- readable resume PDFs;
+- browser/runtime dependencies required by Scrapling when Hirist is enabled;
+- SQLite command-line client only for optional manual inspection.
+
+Create the environment:
+
+```bash
+python3.14 -m venv .venv
+. .venv/bin/activate
+python -m pip install -U -r requirements.txt
+```
+
+Copy `.env.example` to `.env` and set at least:
+
+```dotenv
+TELEGRAM_BOT_TOKEN=123456789:complete_botfather_token
+TELEGRAM_CHAT_ID=123456789
+```
+
+Send `/start` to the bot before validation. `TELEGRAM_CHAT_ID` is the numeric
+chat ID, not the numeric prefix of the bot token. Do not configure a Telegram
+webhook for the same bot because webhook delivery conflicts with `getUpdates`
+polling.
+
+Update `resume.paths` or set `JOB_RADAR_RESUME_PATHS`. Every configured file
+must exist before any run.
+
+## First-run checklist
+
+1. Activate `.venv` and verify imports:
+
+   ```bash
+   python -c "import pandas, yaml, requests, pypdf; print('dependencies ok')"
+   ```
+
+2. Run a state-safe live diagnostic:
+
+   ```bash
+   python -m job_radar.main --dry-run
+   ```
+
+3. Review per-job exclusion and score output.
+4. Run one normal invocation:
+
+   ```bash
+   python -m job_radar.main
+   ```
+
+5. Confirm one `scrape_runs` record, expected Telegram delivery, and a valid
+   database integrity check.
+6. Start exactly one scheduler.
+
+Dry run makes live source requests. Avoid repeating it rapidly when providers
+are rate-limiting.
+
+## Local helper scripts
+
+`run-scraper.sh` and `run-ui.sh` start the local scraper and UI using the
+project virtual environment and log under `data/`. Inspect the scripts before
+using them on another machine because they are local convenience wrappers, not
+the portable deployment interface.
+
+## Docker
+
+Prepare state and resume mounts:
+
+```bash
+mkdir -p data resumes
+cp /path/to/resume.pdf resumes/
+docker compose up -d --build
+```
+
+Inspect services:
+
+```bash
+docker compose ps
+docker compose logs -f scheduler
+docker compose logs -f ui
+```
+
+The scheduler runs immediately at container start, then waits for the remaining
+portion of `JOB_RADAR_INTERVAL_SECONDS`. It also attempts a backup during its
+first loop and then at `JOB_RADAR_BACKUP_INTERVAL_SECONDS`.
+
+The UI listens on `0.0.0.0:8765` inside the container but Compose publishes it
+to `127.0.0.1:8765` on the host. Keep that host binding unless a trusted reverse
+proxy provides authentication and TLS.
+
+Stop services without deleting mounted data:
+
+```bash
+docker compose down
+```
+
+## systemd
+
+The checked-in scraper timer uses:
+
+```ini
+OnUnitActiveSec=30min
+RandomizedDelaySec=300
+Persistent=true
+```
+
+It runs about 30 minutes after activation, with up to five minutes of jitter; it
+does not guarantee wall-clock minute 00 or 30. The backup timer uses a daily
+wall-clock schedule at 02:15.
+
+Install units after adjusting `/opt/job-radar` paths if necessary:
+
+```bash
+sudo cp deploy/job-radar.service /etc/systemd/system/
+sudo cp deploy/job-radar.timer /etc/systemd/system/
+sudo cp deploy/job-radar-web.service /etc/systemd/system/
+sudo cp deploy/job-radar-backup.service /etc/systemd/system/
+sudo cp deploy/job-radar-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now job-radar.timer
+sudo systemctl enable --now job-radar-web.service
+sudo systemctl enable --now job-radar-backup.timer
+```
+
+Inspect scheduling and logs:
+
+```bash
+systemctl list-timers job-radar.timer job-radar-backup.timer
+systemctl status job-radar.service job-radar-web.service
+journalctl -u job-radar.service -n 100 --no-pager
+journalctl -u job-radar-web.service -n 100 --no-pager
+```
+
+Do not enable the systemd timer while the Docker scheduler is running against
+the same data and credentials.
+
+## Monitoring
+
+Minimum local checks:
+
+- `GET http://127.0.0.1:8765/health`, inspecting JSON `ok`;
+- latest `scrape_runs.status` and `completed_at`;
+- per-provider `provider_status` and result counts;
+- pending count and age;
+- latest successful backup and its integrity;
+- database disk usage and WAL size;
+- scheduler logs for unhandled errors.
+
+Provider states:
+
+- `scheduled_skip` is expected for low-frequency external adapters;
+- `cooldown` is expected after rate limits or an active circuit breaker;
+- `blocked_429` indicates a newly observed rate limit;
+- `blocked_empty` indicates repeated empty results from an historically
+  productive provider;
+- `failure` indicates a parser, network, configuration, or provider error.
+
+One successful provider prevents all-provider-outage classification. Separate
+per-provider degradation and recovery alerts can still fire.
+
+## Backup and recovery
+
+Create and verify a backup before upgrades:
+
+```bash
+.venv/bin/python -m job_radar.backup
+.venv/bin/python -c "from pathlib import Path; from job_radar.storage import integrity_check; print(integrity_check(Path('data/jobs.db')))"
+```
+
+For restore, stop writers first, restore the selected backup, verify integrity,
+inspect state through the UI, and then start one scheduler. See
+[Database](database.md) for the full procedure.
+
+## Troubleshooting
+
+### Another run is active
+
+Wait for the owner PID recorded in the lock file to finish. Do not delete the
+lock file to break an actively held advisory lock. If no process owns it, a
+later run can reuse the existing file safely.
+
+### Telegram validation fails
+
+- 401: copy the complete BotFather token again or rotate it.
+- 403: verify chat ID, unblock the bot, and send `/start`.
+- Bot ID used as chat ID: retrieve the user's/chat's numeric ID instead.
+- Command polling fails: remove any webhook configured for the bot.
+- 429: Job Radar honors Telegram's retry delay for retryable sends.
+
+### No jobs match
+
+Run `--dry-run`, then inspect hard exclusions before lowering the threshold.
+Common causes are seniority title terms, detected experience above the maximum,
+country restrictions, company lists, or stale/incorrect resume extraction.
+
+### Source returns zero repeatedly
+
+Compare the current result count with run history. Check public source pages or
+APIs manually, inspect parser fixtures, and look for `scraper_health` events.
+Do not immediately disable the circuit breaker; it prevents repeated requests
+against a silently broken or blocking source.
+
+### Database is busy or WAL grows
+
+Confirm that only the intended scheduler and UI use the database. SQLite waits
+up to 10 seconds for locks. Stop writers before moving state between filesystems
+and use the backup API instead of copying an active database plus partial
+sidecars.
+
+### Resume cache is wrong
+
+Verify every configured PDF path, delete only the derived
+`data/resume_profile.json` cache if a forced rebuild is needed, and run dry-run.
+The PDFs remain the source; the cache is disposable.
+
+### Semantic scoring fails
+
+Confirm `OPENAI_API_KEY`, model access, and network connectivity. With
+`semantic.fail_open: true`, deterministic scoring continues and the error is
+logged. With false, the run fails and records the exception.
+

@@ -28,19 +28,34 @@ resume:
   # Replace either file when your resume changes. Their hashes are checked
   # every run, so Job Radar automatically rebuilds its profile and ranking.
   paths:
-    - "/mnt/d/Aman_Singh.pdf"
-    - "/mnt/d/Aman_Singh_CV.pdf"
+    - "/Users/tr/Documents/re/Aman_Singh_Resume.pdf"
+    - "/Users/tr/Documents/re/Aman_Singh_Resume_.pdf"
   cache_path: "data/resume_profile.json"
 
 matching:
   minimum_score: 6
   max_alerts_per_run: 10
   pending_expiry_days: 7
+  # The resume describes 3+ years of backend development. Keep the useful
+  # 3-5 year band, while rejecting clearly more experienced requirements.
   maximum_required_years: 5
   minimum_salary: 0
   company_blacklist: []
   company_allowlist: []
   allowed_countries: [India]
+  # These are hard exclusions; a strong skills overlap must not override them.
+  excluded_seniority_title_terms:
+    - senior
+    - sr
+    - lead
+    - principal
+    - staff
+    - manager
+    - director
+    - head
+    - vp
+    - vice president
+    - architect
   seniority_penalty_terms: [senior, lead]
   excluded_title_terms:
     - intern
@@ -54,14 +69,15 @@ matching:
     - principal
     - staff engineer
     - engineering manager
+    - manager
+    - director
+    - head of
+    - product manager
+    - program manager
+    - account executive
+    - recruiter
     - architect
 
-aman_os:
-  # Job Radar remains the discovery source; Aman OS receives matched jobs for
-  # role-specific preparation. Credentials stay only in .env.
-  enabled: true
-  batch_size: 50
-  timeout_seconds: 20
 
 monitoring:
   # Alert once per outage streak, after all selected providers have failed

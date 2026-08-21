@@ -82,6 +82,63 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched.iloc[0]["title"], "Backend Engineer")
 
+    def test_excludes_senior_title_even_with_strong_skill_overlap(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Senior Backend Engineer",
+                    "description": "Python, FastAPI, AWS and Docker",
+                    "country": "India",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python, FastAPI, AWS and Docker",
+                    "country": "India",
+                },
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi", "aws", "docker"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            excluded_seniority_title_terms=["senior", "lead"],
+        )
+        self.assertEqual(
+            evaluated.loc[0, "exclusion_reason"], "seniority title: senior"
+        )
+        self.assertTrue(bool(evaluated.loc[1, "matched"]))
+
+    def test_parses_experience_ranges_in_titles_and_exp_variants(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Developer (8 to 11 Years)",
+                    "description": "Python and FastAPI",
+                },
+                {
+                    "title": "Backend Developer (3–5 Years)",
+                    "description": "Python and FastAPI",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Requires 4+ yrs exp with Python",
+                },
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            maximum_required_years=5,
+        )
+        self.assertEqual(evaluated.loc[0, "required_experience"], 11)
+        self.assertEqual(evaluated.loc[1, "required_experience"], 5)
+        self.assertEqual(evaluated.loc[2, "required_experience"], 4)
+        self.assertFalse(bool(evaluated.loc[0, "matched"]))
+        self.assertTrue(bool(evaluated.loc[1, "matched"]))
+        self.assertTrue(bool(evaluated.loc[2, "matched"]))
+
     def test_excludes_non_remote_job_outside_allowed_country(self) -> None:
         profile = {"skills": ["python", "fastapi"]}
         jobs = pd.DataFrame(

@@ -1,0 +1,150 @@
+# Database and state
+
+SQLite is the authoritative state store. The default path is `data/jobs.db` and
+can be replaced with `JOB_RADAR_DATABASE_PATH` before Python imports the state
+modules.
+
+## Connection behavior
+
+Writable connections apply:
+
+- foreign keys enabled;
+- a 10-second SQLite busy timeout;
+- WAL journal mode unless `JOB_RADAR_SQLITE_WAL=0` or the filesystem rejects
+  WAL;
+- `synchronous=NORMAL`;
+- automatic compatible schema creation and column additions.
+
+WAL mode may create `jobs.db-wal` and `jobs.db-shm`. Do not treat those files
+as independent backups or commit them. Use the backup CLI, which calls
+SQLite's backup API and produces a consistent database image.
+
+## Tables
+
+| Table | Purpose and important fields |
+|---|---|
+| `seen_jobs` | Primary job record, payload, first-seen time, delivery/expiry timestamps, active flag, normalized company. |
+| `job_feedback` | Current `relevant`, `irrelevant`, or `applied` label per job. |
+| `feedback_events` | Append-only feedback history with source, score, reasons, and company snapshot. |
+| `applications` | Current application state, contact time, notes, dates, document versions, and job-description snapshot. |
+| `application_events` | Append-only application creation, contact, status, and detail-change history. |
+| `dedupe_events` | Duplicate detections and identity type used by metrics. |
+| `provider_state` | Cooldowns, failure/empty streaks, alert state, latest status, and result count. |
+| `runtime_state` | Key/value cursors for search rotation, source attempts, Telegram updates, and reminders. |
+| `scrape_runs` | Selected searches, serialized provider report, counts, status, errors, and alert state. |
+| `web_trigger_history` | Queued/running/completed/failed manual UI triggers. |
+| `audit_log` | Web mutation actor, action, job ID, JSON details, and time. |
+| `scraper_health` | Scrapling adaptive parser health events. |
+| `discovered_companies` | ATS provider/slug cache and discovery/scrape timestamps. |
+| `schema_version` | Applied compatibility schema version records. |
+
+Most timestamps are stored as UTC ISO-8601 strings. A few SQLite-generated
+timestamps use SQLite's UTC `CURRENT_TIMESTAMP` representation. Consumers must
+accept both forms.
+
+## Job identity
+
+The preferred identity is:
+
+```text
+sha256(normalized_job_url)
+```
+
+URL normalization lowercases scheme/host, removes fragments, normalizes the
+path, and removes known tracking parameters while retaining provider identity
+parameters. When a URL is absent, identity falls back to:
+
+```text
+sha256(lower(title) + lower(company) + lower(site))
+```
+
+When a current URL matches a legacy record, Job Radar migrates the legacy job
+ID and associated feedback/application references without treating the job as
+new. Different normalized URLs remain different openings even when title,
+company, and site match.
+
+Short 12-character IDs shown in Telegram are prefixes. Prefix resolution must
+match exactly one stored job; ambiguous or unknown prefixes are rejected.
+
+## Delivery and retention
+
+Matched jobs are persisted with a serialized notification payload. Pending
+queries include jobs where:
+
+- `notified_at` is null;
+- `expired_at` is null;
+- `is_active` is true.
+
+Pending rows are ordered by stored match score and then first-seen time. A
+successful Telegram response writes `notified_at`. Jobs older than
+`matching.pending_expiry_days` expire and stop retrying.
+
+There is no automatic purge for delivered jobs, applications, event tables,
+run history, audit records, or discovered companies. Plan periodic archival if
+database growth becomes significant.
+
+## Schema migration model
+
+`storage.py` is the executable migration source of truth. On every writable
+connection it:
+
+1. creates every current table if missing;
+2. inspects selected legacy tables;
+3. adds known compatible columns with `ALTER TABLE`;
+4. records the current `SCHEMA_VERSION`.
+
+Files in `db/migrations/` are reference artifacts and are not executed by the
+application. Their numeric filenames do not currently map one-to-one to
+`storage.SCHEMA_VERSION`; treat the runtime code as authoritative until a formal
+migration runner is introduced.
+
+Before any destructive or non-additive schema change:
+
+1. create and integrity-check a backup;
+2. add a forward migration with a repeatable test from a legacy schema;
+3. document compatibility and rollback limitations;
+4. update this table reference and the documentation change log.
+
+## Backup
+
+Create a backup using YAML defaults:
+
+```bash
+.venv/bin/python -m job_radar.backup
+```
+
+Override destination or retention:
+
+```bash
+.venv/bin/python -m job_radar.backup \
+  --destination data/backups \
+  --retention-days 14
+```
+
+The backup process writes a temporary database, uses SQLite's backup API,
+replaces the final timestamped path atomically, and runs `PRAGMA
+integrity_check`. Old `jobs-*.db` files are pruned only after the new backup is
+successfully created and verified.
+
+## Restore
+
+Stop the scheduler and UI before replacing the active database. Then run:
+
+```bash
+.venv/bin/python -m job_radar.backup \
+  --restore data/backups/jobs-YYYYMMDDTHHMMSSZ.db
+```
+
+Use `--database` to restore to a non-default target first. Restore verifies the
+source, copies through SQLite's backup API to a temporary file, atomically
+replaces the target, and verifies the result.
+
+After restore:
+
+1. run an explicit integrity check;
+2. start the UI and inspect `/health` and recent jobs;
+3. start exactly one scheduler;
+4. watch the next run for unexpected pending notifications.
+
+Direct SQL edits bypass application validation and event/audit recording. Back
+up first and prefer the CLI, Telegram commands, or web API.

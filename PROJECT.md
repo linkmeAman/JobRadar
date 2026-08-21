@@ -13,7 +13,6 @@ resume PDFs
   -> scheduled external source adapters
   -> deterministic and optional semantic scoring
 -> URL-aware deduplication
-  -> retry-safe Aman OS preparation import
 -> ranked Telegram notifications
   -> application follow-up tracking
   -> run history
@@ -22,15 +21,6 @@ resume PDFs
 The process runs to completion every 30 minutes under systemd or the Docker
 scheduler. A filesystem lock prevents scheduled and manual runs from
 overlapping.
-
-## Aman OS bridge
-
-Job Radar remains responsible for discovery, source crawling, deduplication,
-and Telegram alerts. Aman OS receives matched listings over its authenticated
-import API and owns evidence matching, study preparation, resume tailoring,
-and interview work. The sender uses Job Radar's URL-derived identity as the
-external ID, stores only a payload hash, timestamp, and bounded error locally,
-and retries failed or changed records without affecting Telegram delivery.
 
 ```mermaid
 flowchart LR
@@ -51,7 +41,7 @@ flowchart LR
 ```text
 main.py                 orchestration and CLI
 scraper.py              isolated JobSpy provider calls
-sources/                HN, Cutshort, and Hirist adapters
+sources/                HN, Cutshort, Hirist, ATS, and discovery adapters
 scrape_state.py         provider cooldowns, rotation, and run history
 backup.py               consistent SQLite backup and retention CLI
 resume_profile.py       PDF hashing, extraction, and profile cache
@@ -67,6 +57,7 @@ web/                    localhost report UI and trigger API
 config.yaml             runtime settings and search definitions
 deploy/                 scraper, UI, and nightly backup units/timers
 tests/                  offline unit and integration tests
+docs/                   detailed behavioral and operational reference
 data/jobs.db            SQLite state, excluded from Git
 data/backups/           timestamped SQLite backups, excluded from Git
 ```
@@ -87,6 +78,8 @@ External adapters feed the same DataFrame and matching pipeline using the Scrapl
 - HN Who's Hiring: Firebase/Algolia JSON API + Scrapling `Adaptor` for comment text HTML parsing (at most every 12 hours).
 - Cutshort: Scrapling `Fetcher` with DOM selector relocation tracking (at most every 6 hours).
 - Hirist: Scrapling `StealthyFetcher` with headless browser fingerprinting to bypass Cloudflare Turnstile on category pages (at most every 6 hours).
+- ATS APIs: configured and discovered Greenhouse, Lever, Ashby, and SmartRecruiters public boards (at most every 6 hours).
+- ATS discovery: bounded DuckDuckGo HTML site searches for Greenhouse, Lever, and Ashby company slugs (at most every 6 hours).
 
 Source attempt times, results, errors, adaptive re-locate events (`scraper_health`), and HTTP 429 cooldowns are persisted.
 
@@ -199,12 +192,16 @@ can trigger a Telegram degradation alert even while other sources succeed.
 
 ## Scheduling
 
-`deploy/job-radar.timer` runs at minute `00` and `30`:
+`deploy/job-radar.timer` runs approximately every 30 minutes after activation,
+with up to five minutes of randomized delay:
 
 ```ini
-OnCalendar=*-*-* *:00/30:00
+OnUnitActiveSec=30min
+RandomizedDelaySec=300
 Persistent=true
 ```
 
 The service uses the project directory, its virtual-environment Python
 executable, and the project `.env` file.
+
+The detailed, maintained reference starts at [`docs/README.md`](docs/README.md).

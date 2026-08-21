@@ -62,6 +62,14 @@ class ConfigTests(unittest.TestCase):
     def test_backend_hardening_defaults_are_safe(self) -> None:
         self.assertTrue(self.config["dynamic_searches"]["enabled"])
         self.assertEqual(self.config["matching"]["pending_expiry_days"], 7)
+        self.assertIn(
+            "senior",
+            self.config["matching"]["excluded_seniority_title_terms"],
+        )
+        self.assertIn(
+            "lead",
+            self.config["matching"]["excluded_seniority_title_terms"],
+        )
         self.assertGreaterEqual(
             self.config["monitoring"]["all_provider_failure_alert_runs"], 2
         )

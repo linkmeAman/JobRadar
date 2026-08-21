@@ -19,9 +19,28 @@ _ROLE_WEIGHTS = (
     ("full stack", 2),
 )
 
-_EXPERIENCE_PATTERN = re.compile(
-    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+(?:of\s+)?"
-    r"(?:professional\s+|relevant\s+)?experience\b"
+_EXPERIENCE_RANGE_PATTERN = re.compile(
+    r"\b(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*"
+    r"(?:years?|yrs?)\b",
+    re.IGNORECASE,
+)
+_EXPERIENCE_SINGLE_PATTERN = re.compile(
+    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s*(?:of\s+)?"
+    r"(?:professional\s+|relevant\s+)?(?:experience|exp)\b",
+    re.IGNORECASE,
+)
+_DEFAULT_SENIORITY_TITLE_TERMS = (
+    "senior",
+    "sr",
+    "lead",
+    "principal",
+    "staff",
+    "manager",
+    "director",
+    "head",
+    "vp",
+    "vice president",
+    "architect",
 )
 
 
@@ -36,8 +55,28 @@ def _has_term(text: str, term: str) -> bool:
     return term in text
 
 
+def _title_has_term(title: str, term: str) -> bool:
+    """Match a title term without treating it as an arbitrary substring."""
+    normalized_term = str(term).strip().lower()
+    if not normalized_term:
+        return False
+    return bool(
+        re.search(
+            rf"(?<!\w){re.escape(normalized_term)}(?!\w)",
+            title.lower(),
+        )
+    )
+
+
 def _required_years(text: str) -> int | None:
-    requirements = [int(value) for value in _EXPERIENCE_PATTERN.findall(text)]
+    requirements = [
+        int(value)
+        for match in _EXPERIENCE_RANGE_PATTERN.findall(text)
+        for value in match
+    ]
+    requirements.extend(
+        int(value) for value in _EXPERIENCE_SINGLE_PATTERN.findall(text)
+    )
     return max(requirements) if requirements else None
 
 
@@ -79,6 +118,7 @@ def _country_eligibility(
 def _exclusion_reason(
     row: pd.Series,
     excluded_title_terms: list[str],
+    excluded_seniority_title_terms: list[str],
     maximum_required_years: int,
     country_eligible: bool,
     company_blacklist: list[str],
@@ -86,11 +126,25 @@ def _exclusion_reason(
     minimum_salary: float,
 ) -> str | None:
     title = _text(row, ("title",))
+    for term in excluded_seniority_title_terms:
+        if _title_has_term(title, term):
+            return f"seniority title: {term}"
     for term in excluded_title_terms:
-        if term.lower() in title:
+        if _title_has_term(title, term):
             return f"excluded title: {term}"
 
-    details = _text(row, ("description",))
+    details = _text(
+        row,
+        (
+            "title",
+            "description",
+            "experience",
+            "experience_level",
+            "min_experience",
+            "max_experience",
+            "required_experience",
+        ),
+    )
     required_years = _required_years(details)
     if required_years is not None and required_years > maximum_required_years:
         return f"requires {required_years} years"
@@ -182,6 +236,7 @@ def evaluate_jobs(
     company_blacklist: list[str] | None = None,
     company_allowlist: list[str] | None = None,
     minimum_salary: float = 0,
+    excluded_seniority_title_terms: list[str] | None = None,
 ) -> pd.DataFrame:
     """Explain every scraped row and flag jobs that pass deterministic matching."""
     if df.empty:
@@ -203,10 +258,25 @@ def evaluate_jobs(
     allowed_countries = allowed_countries or []
     company_blacklist = company_blacklist or []
     company_allowlist = company_allowlist or []
+    if excluded_seniority_title_terms is None:
+        excluded_seniority_title_terms = list(_DEFAULT_SENIORITY_TITLE_TERMS)
 
     ranked = df.copy()
     requirements = [
-        _required_years(_text(row, ("description",)))
+        _required_years(
+            _text(
+                row,
+                (
+                    "title",
+                    "description",
+                    "experience",
+                    "experience_level",
+                    "min_experience",
+                    "max_experience",
+                    "required_experience",
+                ),
+            )
+        )
         for _, row in ranked.iterrows()
     ]
     eligibility = [
@@ -220,6 +290,7 @@ def evaluate_jobs(
         _exclusion_reason(
             row,
             excluded_title_terms,
+            excluded_seniority_title_terms,
             maximum_required_years,
             bool(ranked.iloc[position]["country_eligible"]),
             company_blacklist,
@@ -266,6 +337,7 @@ def filter_and_rank(
     company_blacklist: list[str] | None = None,
     company_allowlist: list[str] | None = None,
     minimum_salary: float = 0,
+    excluded_seniority_title_terms: list[str] | None = None,
 ) -> pd.DataFrame:
     """Keep resume-matched jobs, ordered from strongest to weakest fit."""
     evaluated = evaluate_jobs(
@@ -280,5 +352,6 @@ def filter_and_rank(
         company_blacklist,
         company_allowlist,
         minimum_salary,
+        excluded_seniority_title_terms,
     )
     return select_matches(evaluated, minimum_score)

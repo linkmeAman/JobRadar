@@ -13,7 +13,6 @@ import pandas as pd
 import yaml
 
 from . import (
-    aman_os,
     application_tracker,
     dedupe,
     matcher,
@@ -59,6 +58,23 @@ def _matching_options(config: dict[str, Any]) -> dict[str, Any]:
         ),
         "seniority_penalty_terms": list(
             matching.get("seniority_penalty_terms", [])
+        ),
+        "excluded_seniority_title_terms": list(
+            matching.get(
+                "excluded_seniority_title_terms",
+                [
+                    "senior",
+                    "sr",
+                    "lead",
+                    "principal",
+                    "staff",
+                    "manager",
+                    "director",
+                    "head",
+                    "vp",
+                    "architect",
+                ],
+            )
         ),
         "maximum_required_years": int(
             matching.get("maximum_required_years", 5)
@@ -283,7 +299,6 @@ def run(
 
             new_jobs = dedupe.filter_new(matched)
             counts["new_count"] = len(new_jobs)
-            aman_os.sync_pending(config.get("aman_os", {}))
             counts["expired_count"] = dedupe.expire_pending(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
