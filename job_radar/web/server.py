@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import logging
 import os
@@ -16,10 +17,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import application_tracker, dedupe, main, storage
-
+from .. import application_tracker, dedupe, environment, main, storage
 
 STATIC_DIR = Path(__file__).with_name("static")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -54,9 +56,39 @@ def _health() -> dict[str, Any]:
         connection = _connection()
         try:
             connection.execute("SELECT 1").fetchone()
+            last_run = connection.execute(
+                """
+                SELECT run_id, completed_at, status
+                FROM scrape_runs ORDER BY run_id DESC LIMIT 1
+                """
+            ).fetchone()
+            degraded = _rows_as_dicts(
+                connection.execute(
+                    """
+                    SELECT provider, last_status, consecutive_failures
+                    FROM provider_state
+                    WHERE consecutive_failures > 0
+                    ORDER BY provider
+                    """
+                )
+            )
         finally:
             connection.close()
-        return {"ok": True, "database": "ok", "time": _now()}
+        return {
+            "ok": True,
+            "database": "ok",
+            "time": _now(),
+            "last_run": (
+                {
+                    "run_id": last_run[0],
+                    "completed_at": last_run[1],
+                    "status": last_run[2],
+                }
+                if last_run
+                else None
+            ),
+            "degraded_providers": degraded,
+        }
     except sqlite3.Error as exc:
         return {"ok": False, "database": str(exc), "time": _now()}
 
@@ -111,11 +143,88 @@ def summary() -> dict[str, Any]:
     }
 
 
-def jobs(status: str | None = None, limit: int = 10000) -> list[dict[str, Any]]:
+_DERIVED_STATUS_SQL = """
+CASE
+    WHEN s.is_active = 0 THEN 'inactive'
+    WHEN a.status IS NOT NULL THEN a.status
+    WHEN s.expired_at IS NOT NULL THEN 'expired'
+    WHEN s.notified_at IS NOT NULL THEN 'notified'
+    ELSE 'pending'
+END
+"""
+_JOB_STATUSES = {
+    "inactive", "expired", "notified", "pending",
+    "applied", "screening", "interview", "offer", "rejected", "withdrawn",
+}
+_APPLICATION_STATUSES = {
+    "applied", "screening", "interview", "offer", "rejected", "withdrawn",
+}
+
+
+def _job_filters(
+    status: str | None,
+    query: str | None,
+    application_status: str | None,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    parameters: list[Any] = []
+    if status and status != "all":
+        if status not in _JOB_STATUSES:
+            raise ValueError("invalid job status")
+        clauses.append(f"({_DERIVED_STATUS_SQL}) = ?")
+        parameters.append(status)
+    if application_status and application_status != "all":
+        if application_status == "none":
+            clauses.append("a.job_id IS NULL")
+        elif application_status == "tracked":
+            clauses.append("a.job_id IS NOT NULL")
+        elif application_status in _APPLICATION_STATUSES:
+            clauses.append("a.status = ?")
+            parameters.append(application_status)
+        else:
+            raise ValueError("invalid application status")
+    normalized_query = str(query or "").strip()
+    if normalized_query:
+        clauses.append(
+            """
+            (LOWER(COALESCE(json_extract(s.notification_payload, '$.title'), s.title, ''))
+             LIKE LOWER(?) OR
+             LOWER(COALESCE(json_extract(s.notification_payload, '$.company'), s.company, ''))
+             LIKE LOWER(?))
+            """
+        )
+        pattern = f"%{normalized_query}%"
+        parameters.extend((pattern, pattern))
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), parameters
+
+
+def jobs(
+    status: str | None = None,
+    limit: int = 10000,
+    *,
+    offset: int = 0,
+    query: str | None = None,
+    application_status: str | None = None,
+    sort: str = "newest",
+) -> list[dict[str, Any]]:
+    where_sql, parameters = _job_filters(status, query, application_status)
+    order_sql = {
+        "newest": "s.first_seen_at DESC, s.rowid DESC",
+        "score": (
+            "CAST(json_extract(s.notification_payload, '$.match_score') AS REAL) "
+            "DESC, s.first_seen_at DESC"
+        ),
+        "company": (
+            "LOWER(COALESCE(json_extract(s.notification_payload, '$.company'), "
+            "s.company, '')), s.first_seen_at DESC"
+        ),
+    }.get(sort)
+    if order_sql is None:
+        raise ValueError("sort must be newest, score, or company")
     connection = _connection()
     try:
         rows = connection.execute(
-            """
+            f"""
             SELECT s.job_id, s.title, s.company, s.site, s.first_seen_at,
                    s.notification_payload, s.notified_at, s.expired_at,
                    s.is_active, a.applied_at, a.status AS application_status,
@@ -125,17 +234,21 @@ def jobs(status: str | None = None, limit: int = 10000) -> list[dict[str, Any]]:
             FROM seen_jobs s
             LEFT JOIN applications a ON a.job_id = s.job_id
             LEFT JOIN job_feedback f ON f.job_id = s.job_id
-            ORDER BY s.first_seen_at DESC, s.rowid DESC
-            LIMIT ?
+            {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
             """,
-            (max(1, min(limit, 10000)),),
+            (*parameters, max(1, min(limit, 10000)), max(0, offset)),
         ).fetchall()
     finally:
         connection.close()
 
     result: list[dict[str, Any]] = []
     for row in rows:
-        payload = json.loads(row[5] or "{}")
+        try:
+            payload = json.loads(row[5] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            payload = {}
         if row[8] == 0:
             current_status = "inactive"
         elif row[10]:
@@ -178,10 +291,50 @@ def jobs(status: str | None = None, limit: int = 10000) -> list[dict[str, Any]]:
             "max_amount": payload.get("max_amount"),
             "currency": payload.get("currency"),
         }
-        if status and status != "all" and item["status"] != status:
-            continue
         result.append(item)
     return result
+
+
+def jobs_page(
+    *,
+    status: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    query: str | None = None,
+    application_status: str | None = None,
+    sort: str = "newest",
+) -> dict[str, Any]:
+    page_limit = max(1, min(limit, 250))
+    page_offset = max(0, offset)
+    where_sql, parameters = _job_filters(status, query, application_status)
+    connection = _connection()
+    try:
+        total = int(
+            connection.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM seen_jobs s
+                LEFT JOIN applications a ON a.job_id = s.job_id
+                {where_sql}
+                """,
+                parameters,
+            ).fetchone()[0]
+        )
+    finally:
+        connection.close()
+    return {
+        "items": jobs(
+            status,
+            page_limit,
+            offset=page_offset,
+            query=query,
+            application_status=application_status,
+            sort=sort,
+        ),
+        "total": total,
+        "limit": page_limit,
+        "offset": page_offset,
+    }
 
 
 def runs(limit: int = 10000) -> list[dict[str, Any]]:
@@ -293,9 +446,9 @@ class JobRadarServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int]):
-        super().__init__(address, RequestHandler)
         self.trigger_executor = ThreadPoolExecutor(max_workers=1)
         self.last_trigger_at = 0.0
+        super().__init__(address, RequestHandler)
 
     def server_close(self) -> None:
         self.trigger_executor.shutdown(wait=False, cancel_futures=True)
@@ -312,6 +465,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -324,7 +479,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         if not configured:
             return True
         supplied = self.headers.get("Authorization", "")
-        return supplied == f"Bearer {configured}"
+        return hmac.compare_digest(supplied, f"Bearer {configured}")
 
     def _same_origin(self) -> bool:
         origin = self.headers.get("Origin")
@@ -365,12 +520,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 query = parse_qs(parsed.query)
-                self._json(
-                    jobs(
-                        query.get("status", [None])[0],
-                        int(query.get("limit", [10000])[0]),
-                    )
-                )
+                self._json(jobs_page(
+                    status=query.get("status", [None])[0],
+                    limit=int(query.get("limit", [100])[0]),
+                    offset=int(query.get("offset", [0])[0]),
+                    query=query.get("q", [None])[0],
+                    application_status=query.get("application_status", [None])[0],
+                    sort=query.get("sort", ["newest"])[0],
+                ))
             elif parsed.path == "/api/runs":
                 if not self._guard():
                     return
@@ -384,7 +541,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return
                 self._json(dedupe.metrics())
             elif parsed.path == "/health":
-                self._json(_health(), HTTPStatus.OK)
+                health = _health()
+                self._json(
+                    health,
+                    HTTPStatus.OK if health["ok"] else HTTPStatus.SERVICE_UNAVAILABLE,
+                )
             else:
                 self._error("not found", HTTPStatus.NOT_FOUND)
         except (ValueError, sqlite3.Error) as exc:
@@ -464,18 +625,26 @@ class RequestHandler(BaseHTTPRequestHandler):
         body = (STATIC_DIR / name).read_bytes()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline' 'self'; connect-src 'self'; img-src 'self' data:")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8765) -> None:
-    if host not in {"127.0.0.1", "localhost", "::1"} and os.environ.get(
-        "JOB_RADAR_ALLOW_NONLOCAL_UI"
-    ) != "1":
-        raise ValueError(
-            "non-loopback UI binding requires JOB_RADAR_ALLOW_NONLOCAL_UI=1"
-        )
+    environment.load_env_file()
+    nonlocal_bind = host not in {"127.0.0.1", "localhost", "::1"}
+    if nonlocal_bind:
+        if os.environ.get("JOB_RADAR_ALLOW_NONLOCAL_UI") != "1":
+            raise ValueError(
+                "non-loopback UI binding requires JOB_RADAR_ALLOW_NONLOCAL_UI=1"
+            )
+        if not os.environ.get("JOB_RADAR_UI_TOKEN", "").strip():
+            raise ValueError(
+                "non-loopback UI binding requires JOB_RADAR_UI_TOKEN"
+            )
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     server = JobRadarServer((host, port))
     logging.info("Job Radar UI listening at http://%s:%d", host, port)

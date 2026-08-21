@@ -16,7 +16,6 @@ import pandas as pd
 
 from . import storage
 
-
 DATABASE_PATH = Path(os.environ.get("JOB_RADAR_DATABASE_PATH", "data/jobs.db"))
 
 _NOTIFICATION_FIELDS = (

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock
+from datetime import datetime, timezone
+from unittest.mock import patch
 
-from job_radar.sources import ats_apis
+from job_radar.sources import ats_apis, is_within_window
+
+_TEST_NOW = datetime(2026, 8, 1, tzinfo=timezone.utc)
 
 
 class FakeResponse:
@@ -33,6 +36,17 @@ class RoutingSession:
 
 
 class AtsApisTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = patch.object(
+            ats_apis,
+            "is_within_window",
+            side_effect=lambda value, days: is_within_window(
+                value, days, now=_TEST_NOW
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_fetch_greenhouse_parses_jobs_and_filters_dates(self) -> None:
         session = RoutingSession(
             {
@@ -69,6 +83,7 @@ class AtsApisTests(unittest.TestCase):
         self.assertEqual(row["title"], "Senior Python Backend Engineer")
         self.assertEqual(row["company"], "Stripe")
         self.assertTrue(row["is_remote"])
+        self.assertEqual(row["remote_restriction"], "United States")
         self.assertEqual(row["site"], "ats:greenhouse")
 
     def test_fetch_lever_parses_postings(self) -> None:

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import tempfile
 import unittest
-import sqlite3
-import json
 from pathlib import Path
 
 import pandas as pd

@@ -57,6 +57,12 @@ Important rules:
 - an exception containing HTTP 429 creates exponential cooldown state;
 - other exceptions increment provider failure state.
 
+ATS board requests and discovery searches propagate transport and parsing
+failures to the source runner. If one company fails while another succeeds,
+the returned jobs are preserved and the source is recorded as
+`partial_success` with bounded error details; a complete failure is not
+reported as a successful empty result.
+
 ## HN Who's Hiring
 
 Configuration keys:
@@ -161,4 +167,3 @@ are serialized into `scrape_runs.provider_status`.
    malformed input, and source failure isolation.
 6. Document credentials, rate limits, data fields, and selectors here.
 7. Run the full offline suite and a state-safe dry run.
-

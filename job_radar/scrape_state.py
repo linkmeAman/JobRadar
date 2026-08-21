@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import sqlite3
 import json
 import os
+import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from . import storage
-
 
 DATABASE_PATH = Path(os.environ.get("JOB_RADAR_DATABASE_PATH", "data/jobs.db"))
 

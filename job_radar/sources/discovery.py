@@ -16,7 +16,6 @@ from .. import scrape_state
 from . import ats_apis
 from .common import frame
 
-
 logger = logging.getLogger(__name__)
 
 # ATS providers and their job-board domains to dork against
@@ -119,10 +118,10 @@ def _ddg_site_search(
             timeout=timeout,
         )
         if resp.status_code != 200:
-            logger.warning(
-                "DDG returned HTTP %d for query=%s", resp.status_code, query
+            raise requests.HTTPError(
+                f"DDG returned HTTP {resp.status_code} for query={query}",
+                response=resp,
             )
-            return []
 
         soup = BeautifulSoup(resp.text, "lxml")
         urls: list[str] = []
@@ -133,9 +132,6 @@ def _ddg_site_search(
 
         logger.debug("DDG query=%r returned %d result URLs", query, len(urls))
         return urls
-    except Exception as exc:
-        logger.warning("DDG search failed for query=%s: %s", query, exc)
-        return []
     finally:
         # Polite delay to avoid hammering DDG
         time.sleep(_DDG_REQUEST_DELAY)
@@ -182,6 +178,8 @@ def scrape(
 
     max_age_days = int(settings.get("max_posting_age_days", 14))
     rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    successful_fetches = 0
 
     for provider, slug in discovered:
         fetcher = ats_apis.FETCHERS.get(provider)
@@ -194,13 +192,16 @@ def scrape(
                 timeout=timeout,
                 max_age_days=max_age_days,
             )
+            successful_fetches += 1
             rows.extend(company_jobs)
         except Exception as exc:
-            logger.warning(
-                "Failed fetching discovered ATS provider=%s slug=%s: %s",
-                provider,
-                slug,
-                exc,
-            )
+            message = f"{provider}/{slug}: {type(exc).__name__}: {exc}"
+            errors.append(message)
+            logger.warning("Discovered ATS fetch failed: %s", message)
 
-    return frame(rows)
+    if errors and successful_fetches == 0:
+        raise RuntimeError("; ".join(errors))
+    result = frame(rows)
+    if errors:
+        result.attrs["source_errors"] = errors
+    return result

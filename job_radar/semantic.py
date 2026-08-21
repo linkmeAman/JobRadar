@@ -10,7 +10,6 @@ from typing import Any
 import pandas as pd
 import requests
 
-
 EMBEDDINGS_URL = "https://api.openai.com/v1/embeddings"
 
 

@@ -7,9 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import requests
+
 from job_radar import scrape_state
 from job_radar.sources import discovery
-
 
 # Minimal DDG HTML response containing two ATS result links
 _DDG_HTML_RESPONSE = """
@@ -120,14 +121,14 @@ class DiscoveryTests(unittest.TestCase):
         self.assertGreater(len(first), 0)
         self.assertEqual(second, [], "Already-cached slugs should not be re-discovered")
 
-    def test_discover_slugs_handles_ddg_error_gracefully(self) -> None:
-        """HTTP errors from DDG are logged and skipped, not raised."""
+    def test_discover_slugs_propagates_ddg_rate_limit(self) -> None:
+        """HTTP rate limits reach the runner so persisted cooldowns can apply."""
         session = MagicMock()
         session.post.return_value = FakeHTTPResponse(text="", status_code=429)
 
-        with patch("job_radar.sources.discovery.time.sleep"):
-            discovered = discovery.discover_slugs(
+        with patch("job_radar.sources.discovery.time.sleep"), self.assertRaises(
+            requests.HTTPError
+        ):
+            discovery.discover_slugs(
                 session, {"searches": [{"search_term": "python backend"}]}
             )
-
-        self.assertEqual(discovered, [])

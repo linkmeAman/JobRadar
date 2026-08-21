@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 import unittest
-import os
 from contextlib import nullcontext
 from unittest.mock import patch
 
 import pandas as pd
-
 
 jobspy_stub = types.ModuleType("jobspy")
 jobspy_stub.scrape_jobs = lambda **_params: pd.DataFrame()
@@ -42,6 +41,37 @@ def _config() -> dict:
 
 
 class MainTests(unittest.TestCase):
+    def test_console_entrypoint_reads_process_arguments(self) -> None:
+        with patch.object(sys, "argv", ["job-radar", "--dry-run"]), patch(
+            "job_radar.main.run"
+        ) as run:
+            main.main()
+        run.assert_called_once_with(dry_run=True, explain=False)
+
+    def test_environment_file_is_loaded_before_semantic_validation(self) -> None:
+        def load_environment() -> None:
+            os.environ["OPENAI_API_KEY"] = "from-env-file"
+
+        def validate(settings) -> None:
+            self.assertEqual(settings, {"enabled": True})
+            self.assertEqual(os.environ["OPENAI_API_KEY"], "from-env-file")
+            raise RuntimeError("validation reached")
+
+        with patch.dict(os.environ, {}, clear=True), patch(
+            "job_radar.main.environment.load_env_file",
+            side_effect=load_environment,
+        ), patch(
+            "job_radar.main.load_config",
+            return_value={"semantic": {"enabled": True}},
+        ), patch(
+            "job_radar.main.run_lock.single_instance",
+            return_value=nullcontext(),
+        ), patch(
+            "job_radar.main.semantic.validate_settings",
+            side_effect=validate,
+        ), self.assertRaisesRegex(RuntimeError, "validation reached"):
+            main.run(dry_run=True)
+
     def test_resume_paths_can_be_overridden_for_container_mounts(self) -> None:
         with patch.dict(
             os.environ,
@@ -177,7 +207,7 @@ class MainTests(unittest.TestCase):
         ) as validate, patch(
             "job_radar.main.resume_profile.load_or_refresh",
             return_value={"skills": ["python"], "roles": ["backend engineer"]},
-        ), patch(
+        ) as load_profile, patch(
             "job_radar.main._selected_searches", return_value=config["searches"]
         ), patch(
             "job_radar.main.scraper.run_all", return_value=outcome
@@ -207,6 +237,7 @@ class MainTests(unittest.TestCase):
         send_all.assert_not_called()
         application_automation.assert_not_called()
         self.assertFalse(run_all.call_args.kwargs["persist_state"])
+        self.assertFalse(load_profile.call_args.kwargs["write_cache"])
 
     def test_external_jobs_join_jobspy_results_before_matching(self) -> None:
         config = _config()

@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-
 PROFILE_VERSION = 2
 _SKILLS = (
     "python",
@@ -39,9 +38,11 @@ _SKILLS = (
 
 
 def _contains_term(text: str, term: str) -> bool:
-    if term == "go":
-        return bool(re.search(r"\b(go|golang)\b", text))
-    return term in text
+    aliases = ("go", "golang") if term == "go" else (term,)
+    return any(
+        re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text) is not None
+        for alias in aliases
+    )
 
 
 def _source_hash(path: Path) -> str:
@@ -93,8 +94,13 @@ def build_profile(text: str, source_path: Path, source_hash: str) -> dict[str, A
     }
 
 
-def load_or_refresh(resume_paths: str | list[str], cache_path: str) -> dict[str, Any]:
-    """Return a cached profile, rebuilding it whenever any resume changes."""
+def load_or_refresh(
+    resume_paths: str | list[str],
+    cache_path: str,
+    *,
+    write_cache: bool = True,
+) -> dict[str, Any]:
+    """Return a profile, optionally persisting a rebuild to the cache."""
     configured_paths = [resume_paths] if isinstance(resume_paths, str) else resume_paths
     sources = [Path(path).expanduser() for path in configured_paths]
     cache = Path(cache_path)
@@ -120,6 +126,7 @@ def load_or_refresh(resume_paths: str | list[str], cache_path: str) -> dict[str,
     text = "\n".join(_extract_text(source) for source in sources)
     profile = build_profile(text, sources[0], source_hash)
     profile["source_files"] = [str(source) for source in sources]
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
+    if write_cache:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
     return profile

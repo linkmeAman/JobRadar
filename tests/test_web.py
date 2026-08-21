@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,7 +70,10 @@ class WebStateTests(unittest.TestCase):
         self.assertEqual(history[0]["run_id"], 77)
 
     def test_http_report_and_active_toggle_endpoints(self) -> None:
-        web_server = server.JobRadarServer(("127.0.0.1", 0))
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
         thread = Thread(target=web_server.serve_forever, daemon=True)
         thread.start()
         base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
@@ -118,3 +123,32 @@ class WebStateTests(unittest.TestCase):
             web_server.shutdown()
             web_server.server_close()
             thread.join(timeout=2)
+
+    def test_jobs_page_supports_server_side_search_and_pagination(self) -> None:
+        page = server.jobs_page(query="backend", limit=1, offset=0)
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["limit"], 1)
+        self.assertEqual(len(page["items"]), 1)
+
+        empty = server.jobs_page(query="frontend", limit=1, offset=0)
+        self.assertEqual(empty["total"], 0)
+        self.assertEqual(empty["items"], [])
+
+    def test_health_reports_database_failure(self) -> None:
+        with patch(
+            "job_radar.web.server._connection",
+            side_effect=sqlite3.OperationalError("unavailable"),
+        ):
+            health = server._health()
+        self.assertFalse(health["ok"])
+        self.assertIn("unavailable", health["database"])
+
+    def test_nonlocal_bind_requires_ui_token(self) -> None:
+        with patch(
+            "job_radar.web.server.environment.load_env_file"
+        ), patch.dict(
+            os.environ,
+            {"JOB_RADAR_ALLOW_NONLOCAL_UI": "1"},
+            clear=True,
+        ), self.assertRaisesRegex(ValueError, "JOB_RADAR_UI_TOKEN"):
+            server.run_server("0.0.0.0", 8765)

@@ -9,7 +9,6 @@ import pandas as pd
 
 from .dedupe import normalize_company
 
-
 _ROLE_WEIGHTS = (
     ("backend", 8),
     ("platform", 6),
@@ -43,6 +42,14 @@ _DEFAULT_SENIORITY_TITLE_TERMS = (
     "architect",
 )
 
+_COUNTRY_ALIASES = {
+    "united states": ("united states", "usa", "u.s.", "us"),
+    "united kingdom": ("united kingdom", "uk", "u.k."),
+    "india": ("india",),
+    "canada": ("canada",),
+    "australia": ("australia",),
+}
+
 
 def _text(row: pd.Series, fields: tuple[str, ...]) -> str:
     values = [row.get(field) for field in fields]
@@ -50,9 +57,14 @@ def _text(row: pd.Series, fields: tuple[str, ...]) -> str:
 
 
 def _has_term(text: str, term: str) -> bool:
-    if term == "go":
-        return bool(re.search(r"\b(go|golang)\b", text))
-    return term in text
+    normalized = str(term).strip().lower()
+    if not normalized:
+        return False
+    aliases = ("go", "golang") if normalized == "go" else (normalized,)
+    return any(
+        re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text) is not None
+        for alias in aliases
+    )
 
 
 def _title_has_term(title: str, term: str) -> bool:
@@ -93,11 +105,19 @@ def _country_eligibility(
             restriction_text = str(restriction).strip()
             normalized_restriction = restriction_text.lower()
             allowed = {value.strip().lower() for value in allowed_countries}
+            allowed_aliases = {
+                alias
+                for value in allowed
+                for alias in _COUNTRY_ALIASES.get(value, (value,))
+            }
             eligible = (
                 not allowed
                 or any(
-                    country_name in normalized_restriction
-                    for country_name in allowed
+                    re.search(
+                        rf"(?<!\w){re.escape(country_name)}(?!\w)",
+                        normalized_restriction,
+                    )
+                    for country_name in allowed_aliases
                 )
                 or any(
                     term in normalized_restriction
@@ -179,13 +199,13 @@ def _score(
     reasons: list[str] = []
 
     for role, weight in _ROLE_WEIGHTS:
-        if role in title:
+        if _has_term(title, role):
             score += weight
             reasons.append(role)
             break
 
     for term in seniority_penalty_terms:
-        if term.lower() in title:
+        if _title_has_term(title, term):
             score -= 2
             reasons.append(f"{term} stretch")
             break

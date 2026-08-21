@@ -5,16 +5,17 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
 from job_radar import scrape_state
-from job_radar.sources import cutshort, hacker_news, hirist, runner
-
+from job_radar.sources import cutshort, hacker_news, hirist, is_within_window, runner
 
 FIXTURES = Path(__file__).parent / "fixtures"
+_TEST_NOW = datetime(2026, 8, 1, tzinfo=timezone.utc)
 
 
 class FakeResponse:
@@ -56,6 +57,21 @@ def _make_adaptor(html: str):
 
 
 class SourceAdapterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patchers = [
+            patch.object(
+                module,
+                "is_within_window",
+                side_effect=lambda value, days: is_within_window(
+                    value, days, now=_TEST_NOW
+                ),
+            )
+            for module in (hacker_news, hirist)
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_hacker_news_maps_company_post_and_remote_restriction(self) -> None:
         session = RoutingSession(
             {
@@ -233,6 +249,31 @@ class SourceRunnerTests(unittest.TestCase):
         )
         self.assertFalse(scrape_state.DATABASE_PATH.exists())
 
+    def test_partial_source_failure_is_reported_without_discarding_jobs(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "company": "Acme",
+                    "site": "cutshort",
+                }
+            ]
+        )
+        jobs.attrs["source_errors"] = ["one company failed"]
+        with patch.dict(
+            runner.ADAPTERS, {"cutshort": lambda *_args: jobs}, clear=False
+        ):
+            result = runner.run_all(self.config, persist_state=True)
+
+        self.assertEqual(len(result.jobs), 1)
+        self.assertEqual(
+            result.provider_status["cutshort"]["status"], "partial_success"
+        )
+        self.assertIn(
+            "one company failed",
+            result.provider_status["cutshort"]["errors"],
+        )
+        self.assertFalse(result.all_providers_failed)
     def test_one_source_failure_does_not_discard_another_source(self) -> None:
         config = {
             "enabled": True,
@@ -282,7 +323,8 @@ class SourceRunnerTests(unittest.TestCase):
 
 class FreshnessFilterTests(unittest.TestCase):
     def test_is_within_window_date_filtering(self) -> None:
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
+
         from job_radar.sources import is_within_window
 
         now = datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -305,4 +347,3 @@ class FreshnessFilterTests(unittest.TestCase):
         # Timestamp in milliseconds
         self.assertTrue(is_within_window(ts_recent * 1000, 14, now=now))
         self.assertFalse(is_within_window(ts_old * 1000, 14, now=now))
-

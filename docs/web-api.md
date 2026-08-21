@@ -24,6 +24,8 @@ Authorization: Bearer <token>
 
 `/health` and the static `/` page are always unauthenticated. The browser UI
 prompts for a token after a 401 response and stores it in browser local storage.
+The token is optional for loopback-only serving and mandatory when the server
+binds to any non-loopback address.
 
 POST and PATCH requests reject an `Origin` whose authority differs from the
 request `Host`. Requests without an `Origin` header are accepted, so bearer
@@ -41,8 +43,9 @@ Checks that SQLite can be opened and queried.
 {"ok": true, "database": "ok", "time": "2026-08-22T12:00:00+00:00"}
 ```
 
-The current implementation returns HTTP 200 even when `ok` is false. Monitors
-must inspect the JSON body rather than rely only on status code.
+The response also contains the latest run summary and currently degraded
+providers. It returns HTTP 503 when the database cannot be opened or queried;
+otherwise it returns HTTP 200.
 
 ### `GET /api/summary`
 
@@ -72,12 +75,20 @@ Query parameters:
 
 - `status`: optional exact derived state: `inactive`, an application status,
   `expired`, `notified`, or `pending`; `all` disables filtering;
-- `limit`: integer clamped to 1 through 10,000; default 10,000.
+- `application_status`: application state, `none`, `tracked`, or `all`;
+- `q`: case-insensitive title/company search text;
+- `sort`: `newest`, `score`, or `company`;
+- `limit`: integer clamped to 1 through 250; default 100;
+- `offset`: non-negative row offset; default 0.
 
-Returns an array containing identity, source, derived state, application data,
-feedback, location, score/reasons, description, URL, and salary fields. Search,
-application filtering, sorting, and pagination shown in the current UI happen
-in the browser after this response.
+Filtering, sorting, counting, and pagination happen in SQLite. The response is:
+
+```json
+{"items": [], "total": 0, "limit": 100, "offset": 0}
+```
+
+Each item contains identity, source, derived state, application data, feedback,
+location, score/reasons, description, URL, and salary fields.
 
 ### `GET /api/runs`
 
@@ -151,10 +162,8 @@ routes, 429 for trigger rate limiting, and 500 for selected SQLite failures.
 ## API limitations
 
 - There is no TLS termination, user management, token rotation, or role model.
-- Collection endpoints have high fixed caps and no server-side pagination.
 - The static page is unauthenticated even when the JSON API is protected.
-- `/health` verifies database access, not freshness, scheduler liveness,
-  Telegram reachability, or source health.
+- `/health` reports database access, the latest run, and persisted degraded
+  providers, but does not call Telegram or external sources live.
 - The API is internal and not versioned; document and test compatibility before
   adding external clients.
-

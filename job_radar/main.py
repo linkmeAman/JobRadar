@@ -15,6 +15,7 @@ import yaml
 from . import (
     application_tracker,
     dedupe,
+    environment,
     matcher,
     notifier,
     resume_profile,
@@ -25,7 +26,6 @@ from . import (
     semantic,
 )
 from .sources import runner as source_runner
-
 
 CONFIG_PATH = Path(os.environ.get("JOB_RADAR_CONFIG_PATH", "config.yaml"))
 
@@ -149,6 +149,7 @@ def run(
     *, dry_run: bool = False, explain: bool = False, mode: str = "normal"
 ) -> dict[str, Any] | None:
     """Execute one locked scrape; diagnostic runs make no SQLite changes."""
+    environment.load_env_file()
     config = load_config()
     with run_lock.single_instance():
         semantic.validate_settings(config.get("semantic", {}))
@@ -167,6 +168,7 @@ def run(
         profile = resume_profile.load_or_refresh(
             resume.get("paths") or resume["path"],
             resume.get("cache_path", "data/resume_profile.json"),
+            write_cache=not dry_run,
         )
         selected = _selected_searches(config, profile, advance=not dry_run)
         external_names = source_runner.configured_names(
@@ -444,10 +446,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    parse_argv = argv
-    if argv is None and __name__ != "__main__":
-        parse_argv = []
-    args = _parser().parse_args(parse_argv)
+    args = _parser().parse_args(argv)
     if args.feedback:
         job_id, label = args.feedback
         if label == "applied":

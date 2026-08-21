@@ -180,10 +180,13 @@ or SQLite state changes.
 The local UI binds to 127.0.0.1:8765 by default. Its Dashboard, Jobs,
 Applications, and History tabs read the existing SQLite tables. Jobs can be
 searched, filtered, sorted, paginated, opened for full details,
-activated/deactivated, and moved through application statuses. Optional API
-authentication uses `JOB_RADAR_UI_TOKEN`; cross-origin mutations are rejected,
-trigger requests are rate limited, and every mutation is recorded in
-`audit_log`. `/health` and `/api/metrics` support local monitoring.
+activated/deactivated, and moved through application statuses. API
+authentication uses `JOB_RADAR_UI_TOKEN` and is mandatory for non-loopback
+binds; cross-origin mutations are rejected, trigger requests are rate limited,
+and every mutation is recorded in `audit_log`. Job collections use bounded
+server-side search, filters, sorting, and pagination. `/health` reports database
+readiness, the latest run, and degraded providers; `/api/metrics` supports local
+monitoring.
 
 The nightly backup unit writes timestamped SQLite copies to `data/backups` and
 retains the configured number of days. Monitoring tracks each provider's

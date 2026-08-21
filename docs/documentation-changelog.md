@@ -3,6 +3,18 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-08-22 — Reliability and API hardening
+
+- Made offline freshness tests deterministic with an injected reference time.
+- Made dry-run resume refreshes read-only and centralized `.env` loading.
+- Added token-aware skill matching and ATS remote-region restrictions.
+- Propagated complete and partial ATS/discovery failures into provider health.
+- Added bounded server-side job search, filtering, sorting, and pagination.
+- Required bearer authentication for non-loopback UI binds and added safer
+  token comparison, response headers, and HTTP 503 database health failures.
+- Added package metadata, pinned Scrapling, and checked in CI, Ruff, mypy, and
+  pytest configuration.
+
 ## 2026-08-22 — macOS service refresh
 
 - Restarted `com.job-radar.ui` and `com.job-radar.scraper` with `launchctl

@@ -6,7 +6,6 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-
 _ROLE_SKILLS = {
     "python backend engineer": ("python", "fastapi", "django"),
     "golang backend engineer": ("go", "aws", "microservices"),

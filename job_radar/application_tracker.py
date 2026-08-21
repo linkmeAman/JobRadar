@@ -11,7 +11,6 @@ from typing import Any
 
 from . import dedupe, notifier, storage
 
-
 DATABASE_PATH = dedupe.DATABASE_PATH
 ACTIVE_STATUSES = {"applied", "screening", "interview"}
 TERMINAL_STATUSES = {"offer", "rejected", "withdrawn"}

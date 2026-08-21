@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
 from job_radar import matcher, resume_profile
+from job_radar.sources.common import infer_remote_restriction
 
 
 class MatcherTests(unittest.TestCase):
@@ -28,6 +31,22 @@ class MatcherTests(unittest.TestCase):
             source_hash="test",
         )
         self.assertIn("aws", profile["skills"])
+
+    def test_read_only_profile_refresh_does_not_write_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            resume = Path(directory) / "resume.pdf"
+            cache = Path(directory) / "profile.json"
+            resume.write_bytes(b"placeholder")
+            with patch(
+                "job_radar.resume_profile._extract_text",
+                return_value="Python backend engineer",
+            ):
+                profile = resume_profile.load_or_refresh(
+                    str(resume), str(cache), write_cache=False
+                )
+
+            self.assertIn("python", profile["skills"])
+            self.assertFalse(cache.exists())
 
     def test_backend_job_ranks_above_unrelated_job(self) -> None:
         profile = {"skills": ["python", "go", "fastapi", "aws", "docker"]}
@@ -211,6 +230,20 @@ class MatcherTests(unittest.TestCase):
         )
         self.assertIn("feedback", adjusted.iloc[0]["match_reasons"])
 
+    def test_skill_matching_does_not_count_substrings(self) -> None:
+        jobs = pd.DataFrame(
+            [{"title": "Backend Engineer", "description": "NoSQL datastore"}]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs, {"skills": ["sql"]}, minimum_score=1
+        )
+        self.assertNotIn("sql", evaluated.iloc[0]["match_reasons"])
+
+        profile = resume_profile.build_profile(
+            "Built NoSQL services", Path("resume.pdf"), "test"
+        )
+        self.assertNotIn("sql", profile["skills"])
+
     def test_remote_region_restriction_is_country_checked(self) -> None:
         jobs = pd.DataFrame(
             [
@@ -232,6 +265,14 @@ class MatcherTests(unittest.TestCase):
         self.assertIn(
             "country not allowed",
             evaluated.iloc[0]["exclusion_reason"],
+        )
+
+    def test_remote_location_aliases_are_normalized(self) -> None:
+        self.assertEqual(
+            infer_remote_restriction("Remote (U.S.)"), "United States"
+        )
+        self.assertEqual(
+            infer_remote_restriction("Remote - UK"), "United Kingdom"
         )
 
     def test_company_and_salary_preferences_exclude_jobs(self) -> None:

@@ -112,6 +112,7 @@ support Python 3.14+.
 python3.14 -m venv .venv
 . .venv/bin/activate
 pip install -U -r requirements.txt
+pip install --no-deps -r requirements-jobspy.txt
 ```
 
 When the Hirist adapter is enabled, install its Patchright Chromium runtime:
@@ -126,6 +127,7 @@ When the Hirist adapter is enabled, install its Patchright Chromium runtime:
 py -3.14 -m venv .venv
 .venv\Scripts\activate
 pip install -U -r requirements.txt
+pip install --no-deps -r requirements-jobspy.txt
 ```
 
 On Windows with Hirist enabled, run
@@ -145,7 +147,8 @@ Optional path and UI settings:
 - `JOB_RADAR_CONFIG_PATH`: configuration file (default `config.yaml`).
 - `JOB_RADAR_DATABASE_PATH`: SQLite database (default `data/jobs.db`).
 - `JOB_RADAR_LOCK_PATH`: run lock (default `data/job-radar.lock`).
-- `JOB_RADAR_UI_TOKEN`: bearer token for UI API requests when set.
+- `JOB_RADAR_UI_TOKEN`: bearer token for UI API requests when set; required
+  whenever the UI binds outside loopback.
 
 ## Local UI
 
@@ -175,7 +178,9 @@ python -m job_radar.web.server
 
 Open http://127.0.0.1:8765. Set `JOB_RADAR_UI_TOKEN` to protect API requests;
 the browser prompts for it and stores it locally. Non-loopback binding also
-requires `JOB_RADAR_ALLOW_NONLOCAL_UI=1`.
+requires `JOB_RADAR_ALLOW_NONLOCAL_UI=1` and a non-empty `JOB_RADAR_UI_TOKEN`.
+Job search, state filters, sorting, and pagination are applied by SQLite; the
+browser requests at most 250 rows per API page.
 
 ## Resume automation and search generation
 
@@ -452,6 +457,9 @@ environment first:
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
+The checked-in CI workflow also runs `pytest`, Ruff, and focused mypy checks.
+Install those developer tools with `pip install -e '.[dev]'`.
+
 Run the live pipeline without delivery or state changes:
 
 ```bash
@@ -478,7 +486,12 @@ The `.env` file must contain:
 ```dotenv
 TELEGRAM_BOT_TOKEN=your_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
+JOB_RADAR_UI_TOKEN=generate_a_long_random_value
 ```
+
+The Docker UI binds to `0.0.0.0` inside its container, so it intentionally
+refuses to start without `JOB_RADAR_UI_TOKEN`, even though the published host
+port remains loopback-only by default.
 
 Start the containers:
 

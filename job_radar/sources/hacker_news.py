@@ -13,7 +13,6 @@ from scrapling.parser import Adaptor
 from . import is_within_window
 from .common import frame
 
-
 ASK_STORIES_URL = "https://hacker-news.firebaseio.com/v0/askstories.json"
 ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
 SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"

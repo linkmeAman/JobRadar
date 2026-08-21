@@ -78,6 +78,7 @@ An unhandled error after a run record is created changes that record to
 - advance search rotation;
 - write provider cooldown or interval state;
 - write jobs, feedback, dedupe events, or run history.
+- write a refreshed resume-profile cache.
 
 Dry run can still make external HTTP requests and can therefore be slow or be
 rate-limited. It is state-safe, not network-free.
@@ -135,4 +136,3 @@ Choose exactly one scheduler:
 
 The systemd and Docker timing models both approximate a 30-minute cadence but
 do not promise execution exactly at wall-clock minute 00 or 30.
-

@@ -35,8 +35,9 @@ your retention policy.
 
 ## Web UI exposure
 
-The built-in server provides HTTP, not HTTPS. It has one optional bearer token
-and no users, roles, sessions, lockout, or token rotation mechanism.
+The built-in server provides HTTP, not HTTPS. It has one bearer token and no
+users, roles, sessions, lockout, or token rotation mechanism. The token is
+optional on loopback and mandatory for every non-loopback bind.
 
 - Keep the host binding on `127.0.0.1` for ordinary use.
 - Set `JOB_RADAR_UI_TOKEN` even on a shared local machine.
@@ -82,4 +83,3 @@ If credentials or private state may be exposed:
 
 Report security issues privately to the repository owner rather than opening a
 public issue containing credentials, resumes, database samples, or logs.
-

@@ -11,8 +11,7 @@ import pandas as pd
 import requests
 
 from . import is_within_window
-from .common import frame
-
+from .common import frame, infer_remote_restriction
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +35,9 @@ def fetch_greenhouse(
         response.raise_for_status()
         data = response.json() or {}
     except Exception as exc:
-        logger.warning("Greenhouse fetch failed for slug=%s: %s", slug, exc)
-        return []
+        raise RuntimeError(
+            f"Greenhouse fetch failed for slug={slug}: {exc}"
+        ) from exc
 
     jobs_data = data.get("jobs") or []
     company = company_name or slug.strip().capitalize()
@@ -77,7 +77,7 @@ def fetch_greenhouse(
                 "job_url": job_url,
                 "description": content[:12000] if content else title,
                 "is_remote": is_remote,
-                "remote_restriction": None,
+                "remote_restriction": infer_remote_restriction(location_str),
                 "site": "ats:greenhouse",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -109,8 +109,7 @@ def fetch_lever(
         if not isinstance(data, list):
             data = []
     except Exception as exc:
-        logger.warning("Lever fetch failed for slug=%s: %s", slug, exc)
-        return []
+        raise RuntimeError(f"Lever fetch failed for slug={slug}: {exc}") from exc
 
     company = company_name or slug.strip().capitalize()
     rows: list[dict[str, Any]] = []
@@ -161,7 +160,7 @@ def fetch_lever(
                 "job_url": job_url,
                 "description": desc[:12000] if desc else title,
                 "is_remote": is_remote,
-                "remote_restriction": None,
+                "remote_restriction": infer_remote_restriction(location_str),
                 "site": "ats:lever",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -191,8 +190,7 @@ def fetch_ashby(
         response.raise_for_status()
         data = response.json() or {}
     except Exception as exc:
-        logger.warning("Ashby fetch failed for slug=%s: %s", slug, exc)
-        return []
+        raise RuntimeError(f"Ashby fetch failed for slug={slug}: {exc}") from exc
 
     jobs_data = data.get("jobs") or []
     company = company_name or slug.strip().capitalize()
@@ -232,7 +230,7 @@ def fetch_ashby(
                 "job_url": job_url,
                 "description": desc[:12000] if desc else title,
                 "is_remote": is_remote,
-                "remote_restriction": None,
+                "remote_restriction": infer_remote_restriction(location_str),
                 "site": "ats:ashby",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -264,10 +262,9 @@ def fetch_smartrecruiters(
         response.raise_for_status()
         data = response.json() or {}
     except Exception as exc:
-        logger.warning(
-            "SmartRecruiters fetch failed for slug=%s: %s", slug, exc
-        )
-        return []
+        raise RuntimeError(
+            f"SmartRecruiters fetch failed for slug={slug}: {exc}"
+        ) from exc
 
     items = data.get("content") or []
     company = company_name or slug.strip().capitalize()
@@ -307,6 +304,11 @@ def fetch_smartrecruiters(
         is_remote = bool(
             is_remote_flag or re.search(r"\bremote\b", title, re.IGNORECASE)
         )
+        location_text = ", ".join(
+            str(value) for value in (city, country) if value
+        )
+        if is_remote:
+            location_text = f"Remote, {location_text}" if location_text else "Remote"
 
         rows.append(
             {
@@ -318,7 +320,7 @@ def fetch_smartrecruiters(
                 "job_url": job_url,
                 "description": f"{title} at {company}",
                 "is_remote": is_remote,
-                "remote_restriction": None,
+                "remote_restriction": infer_remote_restriction(location_text),
                 "site": "ats:smartrecruiters",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -364,6 +366,8 @@ def scrape(
         logger.warning("Could not load discovered companies from DB: %s", exc)
 
     rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    successful_fetches = 0
     for company in companies:
         provider = str(company.get("provider", "")).lower()
         slug = str(company.get("slug", "")).strip()
@@ -380,13 +384,16 @@ def scrape(
                 max_age_days=max_age_days,
                 company_name=name,
             )
+            successful_fetches += 1
             rows.extend(company_jobs)
         except Exception as exc:
-            logger.warning(
-                "Failed fetching ATS provider=%s slug=%s: %s",
-                provider,
-                slug,
-                exc,
-            )
+            message = f"{provider}/{slug}: {type(exc).__name__}: {exc}"
+            errors.append(message)
+            logger.warning("ATS company fetch failed: %s", message)
 
-    return frame(rows)
+    if errors and successful_fetches == 0:
+        raise RuntimeError("; ".join(errors))
+    result = frame(rows)
+    if errors:
+        result.attrs["source_errors"] = errors
+    return result

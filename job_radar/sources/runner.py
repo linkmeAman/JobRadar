@@ -13,7 +13,6 @@ from ..scraper import ScrapeOutcome
 from . import ats_apis, cutshort, discovery, hacker_news, hirist
 from .common import frame
 
-
 Adapter = Callable[[dict[str, Any], requests.Session, int], pd.DataFrame]
 ADAPTERS: dict[str, Adapter] = {
     "hn_whos_hiring": hacker_news.scrape,
@@ -99,22 +98,34 @@ def run_all(
         empty_breaker = int(config.get("empty_run_circuit_breaker", 6))
         try:
             jobs = ADAPTERS[name](settings, session, timeout)
+            source_errors = [
+                str(error) for error in jobs.attrs.get("source_errors", [])
+            ]
             if not jobs.empty:
                 results.append(jobs)
             cooldown_end = None
             if persist_state:
-                cooldown_end = scrape_state.record_success(
-                    name,
-                    len(jobs),
-                    base_cooldown_minutes=base_cooldown,
-                    max_cooldown_minutes=max_cooldown,
-                    empty_run_circuit_breaker=empty_breaker,
-                )
+                if source_errors:
+                    scrape_state.record_failure(name, "; ".join(source_errors)[:500])
+                else:
+                    cooldown_end = scrape_state.record_success(
+                        name,
+                        len(jobs),
+                        base_cooldown_minutes=base_cooldown,
+                        max_cooldown_minutes=max_cooldown,
+                        empty_run_circuit_breaker=empty_breaker,
+                    )
             status[name] = {
-                "status": "blocked_empty" if cooldown_end else "success",
+                "status": (
+                    "partial_success"
+                    if source_errors
+                    else "blocked_empty" if cooldown_end else "success"
+                ),
                 "results": len(jobs),
                 "interval_hours": interval,
             }
+            if source_errors:
+                status[name]["errors"] = source_errors
             print(f"source={name} scraped={len(jobs)}")
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"

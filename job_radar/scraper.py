@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
 from jobspy import scrape_jobs
 
 from . import scrape_state
-
 
 _CONFIG_ONLY_KEYS = {"name", "always_run"}
 
@@ -30,7 +29,7 @@ class ScrapeOutcome:
             if state.get("status") != "scheduled_skip"
         ]
         return bool(attempted) and all(
-            state.get("status") != "success"
+            state.get("status") not in {"success", "partial_success"}
             for state in attempted
         )
 

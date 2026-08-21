@@ -56,3 +56,29 @@ def utc_from_milliseconds(value: Any) -> str | None:
         ).isoformat()
     except (TypeError, ValueError, OSError):
         return None
+
+
+def infer_remote_restriction(location: Any) -> str | None:
+    """Extract a conservative region restriction from a remote location label."""
+    text = " ".join(str(location or "").lower().split())
+    if not text or not re.search(r"\b(remote|distributed|work from home)\b", text):
+        return None
+    patterns = (
+        (
+            r"(?<!\w)(united states|u\.s\.|usa|us)(?!\w)",
+            "United States",
+        ),
+        (
+            r"(?<!\w)(united kingdom|u\.k\.|uk)(?!\w)",
+            "United Kingdom",
+        ),
+        (r"\bcanada\b", "Canada"),
+        (r"\bindia\b", "India"),
+        (r"\b(eu|europe)\b", "Europe"),
+        (r"\bamericas?\b", "Americas"),
+        (r"\b(worldwide|global|anywhere)\b", "Worldwide"),
+    )
+    for pattern, label in patterns:
+        if re.search(pattern, text):
+            return label
+    return None

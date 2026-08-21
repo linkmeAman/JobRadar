@@ -6,7 +6,6 @@ import os
 import sqlite3
 from pathlib import Path
 
-
 SCHEMA_VERSION = 3
 
 _TABLES = {

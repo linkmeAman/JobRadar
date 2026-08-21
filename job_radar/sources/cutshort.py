@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .. import scrape_state
-from . import is_within_window
-from .common import frame
+import requests
 from scrapling import Fetcher
 from scrapling.parser import Adaptor
 
+from .. import scrape_state
+from . import is_within_window
+from .common import frame
 
 _JOB_LINK = re.compile(r"^https?://(?:www\.)?cutshort\.io/job/")
 _EXPERIENCE = re.compile(r"(\d+)\s*(?:-|to)\s*(\d+)\s*yrs?", re.IGNORECASE)

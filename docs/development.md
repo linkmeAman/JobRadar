@@ -6,6 +6,7 @@
 python3.14 -m venv .venv
 . .venv/bin/activate
 python -m pip install -U -r requirements.txt
+python -m pip install --no-deps -r requirements-jobspy.txt
 python -m unittest discover -s tests -v
 ```
 
@@ -13,10 +14,16 @@ The tests are written with `unittest` and use mocks, temporary databases, and
 local fixtures. They should not make live external requests. A dry run is a
 separate live integration check and can contact every enabled source.
 
-There is currently no checked-in CI workflow, formatter, linter, type checker,
-package metadata, or release automation. Until those are added, the full
-`unittest` command and focused module tests are the required verification
-baseline.
+`pyproject.toml` contains package metadata plus Ruff, mypy, and pytest settings.
+The checked-in GitHub Actions workflow runs linting, focused static type checks,
+and the full offline suite. Install the same developer tools locally with:
+
+```bash
+python -m pip install -e '.[dev]'
+ruff check job_radar tests
+mypy job_radar/environment.py job_radar/matcher.py job_radar/resume_profile.py
+pytest -q
+```
 
 ## Focused tests
 
@@ -96,4 +103,3 @@ because the API is not yet formally versioned.
 - Use UTC in examples unless demonstrating user-entered local dates.
 - Avoid credentials, personal resume paths, or production database values.
 - Validate relative links and fenced commands before committing.
-

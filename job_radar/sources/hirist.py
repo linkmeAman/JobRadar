@@ -7,12 +7,12 @@ import re
 from typing import Any
 from urllib.parse import urlencode
 
+import requests
+from scrapling import Fetcher, StealthyFetcher
+
 from .. import scrape_state
 from . import is_within_window
 from .common import frame, slugify, utc_from_milliseconds
-from scrapling import Fetcher, StealthyFetcher
-from scrapling.parser import Adaptor
-
 
 FEED_URL = "https://gladiator.hirist.tech/job/category/"
 _NEXT_DATA = re.compile(

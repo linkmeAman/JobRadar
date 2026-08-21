@@ -3,6 +3,8 @@
 
 # ── Runtime data (SQLite, logs, lock, backups, caches) ────────────────────────
 data/jobs.db
+data/*.db-shm
+data/*.db-wal
 data/backups/
 data/resume_profile.json
 data/job-radar.lock

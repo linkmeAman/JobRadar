@@ -9,8 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from . import dedupe
-from . import storage
+from . import dedupe, storage
 
 
 def backup_database(

@@ -169,7 +169,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_DATABASE_PATH` | `data/jobs.db` | SQLite consumers. Read when their modules are imported. |
 | `JOB_RADAR_LOCK_PATH` | `data/job-radar.lock` | Single-instance lock. |
 | `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
-| `JOB_RADAR_UI_TOKEN` | empty | Optional bearer token for UI API routes. |
+| `JOB_RADAR_UI_TOKEN` | empty | Bearer token for UI API routes; required for non-loopback binds. |
 | `JOB_RADAR_ALLOW_NONLOCAL_UI` | unset | Must equal `1` to bind the UI outside loopback. |
 | `JOB_RADAR_INTERVAL_SECONDS` | `1800` | Docker scheduler scrape interval; must be positive. |
 | `JOB_RADAR_BACKUP_INTERVAL_SECONDS` | `86400` | Docker backup interval; must be positive. |
@@ -181,9 +181,9 @@ of title, company, and description text per candidate.
 `.env.example`, but the current discovery adapter does not read them. It uses
 the DuckDuckGo HTML endpoint without credentials.
 
-For local runs, export `.env` before starting Python when it contains
-`JOB_RADAR_CONFIG_PATH`, `JOB_RADAR_DATABASE_PATH`, or other module-level path
-settings. The notifier can load `.env` while resolving Telegram credentials,
-but several path constants are evaluated earlier during module import. Docker
-Compose and the systemd units inject the environment before Python starts, so
-they do not have this ordering issue.
+The main and web entrypoints load ordinary `.env` values before runtime
+validation, including Telegram, OpenAI, and UI credentials. Export `.env`
+before starting Python when it contains `JOB_RADAR_CONFIG_PATH`,
+`JOB_RADAR_DATABASE_PATH`, or other module-level path settings, because those
+path constants are evaluated during module import. Docker Compose and the
+systemd units inject the environment before Python starts.
