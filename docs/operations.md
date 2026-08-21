@@ -71,6 +71,49 @@ project virtual environment and log under `data/`. Inspect the scripts before
 using them on another machine because they are local convenience wrappers, not
 the portable deployment interface.
 
+## macOS LaunchAgents
+
+This Mac installation uses two per-user LaunchAgents:
+
+| Label | Definition | Behavior |
+|---|---|---|
+| `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
+| `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 1,800-second interval. |
+
+Both agents call the repository's `run-ui.sh` or `run-scraper.sh` wrapper and
+write stdout/stderr under `data/`.
+
+After updating code, force both agents to load it and trigger an immediate
+scrape:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.job-radar.ui
+launchctl kickstart -k gui/$(id -u)/com.job-radar.scraper
+```
+
+Inspect their current state:
+
+```bash
+launchctl print gui/$(id -u)/com.job-radar.ui
+launchctl print gui/$(id -u)/com.job-radar.scraper
+lsof -nP -iTCP:8765 -sTCP:LISTEN
+curl -fsS http://127.0.0.1:8765/health
+```
+
+The scraper is a run-to-completion agent, so `state = not running` with a last
+exit code of zero is healthy between intervals. The UI should remain running.
+
+When Hirist reports a missing Playwright/Patchright executable, install the
+browser version required by the active virtual environment:
+
+```bash
+.venv/bin/patchright install chromium
+```
+
+The browser is stored in the user's `~/Library/Caches/ms-playwright` directory.
+Reinstall it after Patchright upgrades when the expected browser revision
+changes.
+
 ## Docker
 
 Prepare state and resume mounts:
@@ -227,4 +270,3 @@ The PDFs remain the source; the cache is disposable.
 Confirm `OPENAI_API_KEY`, model access, and network connectivity. With
 `semantic.fail_open: true`, deterministic scoring continues and the error is
 logged. With false, the run fails and records the exception.
-

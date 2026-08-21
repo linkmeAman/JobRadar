@@ -3,6 +3,21 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-08-22 — macOS service refresh
+
+- Restarted `com.job-radar.ui` and `com.job-radar.scraper` with `launchctl
+  kickstart -k`, loading the current working-tree implementation.
+- Verified the UI LaunchAgent was running and listening on
+  `127.0.0.1:8765`; `/health` returned `ok: true` and `database: ok`.
+- Verified the forced scraper run completed with exit code zero: 80 scraped,
+  15 matched, no new jobs, no sends, and no recorded run error.
+- Installed Patchright Chromium revision 1228, its headless shell, and FFmpeg
+  in the macOS user cache after Hirist reported a missing browser executable.
+- Ran a one-time live Hirist adapter check: both configured category pages and
+  feeds returned HTTP 200 and produced 36 current rows.
+- Added the repeatable macOS LaunchAgent refresh and browser-install procedure
+  to the operations runbook and quick-start setup.
+
 ## 2026-08-22 — In-depth documentation baseline
 
 ### Added

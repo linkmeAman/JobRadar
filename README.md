@@ -114,6 +114,12 @@ python3.14 -m venv .venv
 pip install -U -r requirements.txt
 ```
 
+When the Hirist adapter is enabled, install its Patchright Chromium runtime:
+
+```bash
+.venv/bin/patchright install chromium
+```
+
 ### Windows
 
 ```cmd
@@ -121,6 +127,9 @@ py -3.14 -m venv .venv
 .venv\Scripts\activate
 pip install -U -r requirements.txt
 ```
+
+On Windows with Hirist enabled, run
+`.venv\Scripts\patchright install chromium` after installing requirements.
 
 Create `.env` in the project root:
 
