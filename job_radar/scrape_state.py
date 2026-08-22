@@ -633,6 +633,8 @@ def start_run(
                 """,
                 (_now().isoformat(), mode, json.dumps(names)),
             )
+            if cursor.lastrowid is None:
+                raise sqlite3.DatabaseError("scrape run insert returned no id")
             return int(cursor.lastrowid)
     finally:
         connection.close()
@@ -885,5 +887,4 @@ def is_company_discovered(provider: str, slug: str) -> bool:
         return bool(row)
     finally:
         connection.close()
-
 

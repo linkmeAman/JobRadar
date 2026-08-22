@@ -11,9 +11,10 @@ resume PDFs
   -> cached role and skill profile
   -> rotating JobSpy searches
   -> scheduled external source adapters
-  -> deterministic and optional semantic scoring
+  -> deterministic, optional semantic, and opportunity-quality scoring
 -> URL-aware deduplication
 -> ranked Telegram notifications
+  -> durable asynchronous application queue
   -> application follow-up tracking
   -> run history
 ```
@@ -31,6 +32,9 @@ flowchart LR
     sources --> match
     match --> db[SQLite dedupe and pending queue]
     db --> telegram[Telegram alerts]
+    db --> outbox[application outbox]
+    outbox --> worker[signed webhook worker]
+    worker --> apps[application status]
     telegram --> apps[Application status and reminders]
     main --> history[scrape_runs and health state]
     main --> backup[nightly SQLite backup]
@@ -50,6 +54,9 @@ matcher.py              deterministic relevance and eligibility rules
 semantic.py             optional borderline embedding score
 dedupe.py               job identity, delivery state, and feedback
 application_tracker.py  Telegram commands and follow-up reminders
+auto_apply.py            application outbox, retries, leases, webhook dispatch
+application_worker.py    independent asynchronous queue consumer
+opportunity.py           freshness and direct-source opportunity ranking
 notifier.py             Telegram Bot API transport and formatting
 run_lock.py             single-instance protection
 scheduler.py            Docker scrape and backup loop

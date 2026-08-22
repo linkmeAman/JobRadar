@@ -187,7 +187,17 @@ def run_all(
                 print(f"search={name} site={site} scraped={len(jobs)}")
             except Exception as exc:  # One provider must not stop other providers.
                 message = str(exc)
-                if "429" in message:
+                normalized_message = message.lower()
+                blocked_reason = (
+                    "blocked_429"
+                    if "429" in message
+                    else "blocked_challenge"
+                    if "recaptcha" in normalized_message
+                    or "captcha required" in normalized_message
+                    or "status code 406" in normalized_message
+                    else None
+                )
+                if blocked_reason:
                     blocked_sites.add(site)
                     cooldown_end = None
                     if persist_state:
@@ -198,19 +208,19 @@ def run_all(
                         )
                     state = state_for(site)
                     if state["status"] != "success":
-                        state["status"] = "blocked_429"
+                        state["status"] = blocked_reason
                     state["cooldown_until"] = (
                         cooldown_end.isoformat() if cooldown_end else None
                     )
                     state["errors"].append(message[:200])
                     state["searches"][name] = {
-                        "status": "blocked_429",
+                        "status": blocked_reason,
                         "results": 0,
                         "cooldown_until": state["cooldown_until"],
                         "error": message[:200],
                     }
                     print(
-                        f"search={name} site={site} blocked=429; "
+                        f"search={name} site={site} blocked={blocked_reason}; "
                         + (
                             f"cooldown_until={cooldown_end.isoformat()}"
                             if cooldown_end

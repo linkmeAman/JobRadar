@@ -89,7 +89,9 @@ Filtering, sorting, counting, and pagination happen in SQLite. The response is:
 ```
 
 Each item contains identity, source, derived state, application data, feedback,
-location, score/reasons, description, URL, and salary fields.
+location, fit and opportunity scores/reasons, description, URL, posting date,
+and salary fields. `sort=score` prefers opportunity score and falls back to fit
+score for older rows.
 
 ### `GET /api/runs`
 
@@ -105,6 +107,19 @@ Returns up to 10,000 manual trigger records, newest first.
 
 Returns aggregate feedback precision, alert-to-application conversion,
 duplicate rate, and supporting event counts.
+
+### Application queue
+
+`GET /api/application-queue` returns up to 250 queue rows by default. Optional
+query parameters are `status` and `limit` (maximum 1,000).
+
+`POST /api/jobs/{job_id}/application-queue` idempotently queues a stored job and
+returns HTTP 202. The separate worker performs submission; this route does not
+send personal data or mark the job applied.
+
+After fixing a review or terminal failure,
+`POST /api/jobs/{job_id}/application-queue/retry` explicitly returns it to the
+queued state. Submitted or currently processing jobs cannot be retried.
 
 ### Document library
 

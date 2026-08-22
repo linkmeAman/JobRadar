@@ -28,6 +28,8 @@ SQLite's backup API and produces a consistent database image.
 | `feedback_events` | Append-only feedback history with source, score, reasons, and company snapshot. |
 | `applications` | Current application state, contact time, notes, dates, document versions, and job-description snapshot. |
 | `application_events` | Append-only application creation, contact, status, and detail-change history. |
+| `application_queue` | Durable job outbox with priority, lease, retry, status, and external submission ID. |
+| `application_attempts` | Append-only worker submission attempts and backend responses. |
 | `dedupe_events` | Duplicate detections and identity type used by metrics. |
 | `provider_state` | Cooldowns, failure/empty streaks, alert state, latest status, and result count. |
 | `runtime_state` | Key/value cursors for search rotation, source attempts, Telegram updates, and reminders. |
@@ -77,7 +79,8 @@ queries include jobs where:
 - `expired_at` is null;
 - `is_active` is true.
 
-Pending rows are ordered by stored match score and then first-seen time. A
+Pending rows are ordered by opportunity score when present, otherwise match
+score, and then first-seen time. A
 successful Telegram response writes `notified_at`. Jobs older than
 `matching.pending_expiry_days` expire and stop retrying.
 

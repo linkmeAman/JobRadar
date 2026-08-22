@@ -188,6 +188,7 @@ def _send_message(
     reply_markup: dict[str, Any] | None = None,
 ) -> None:
     """Send one message, retrying only temporary Telegram/network failures."""
+    response: requests.Response | None = None
     for attempt in range(MAX_SEND_ATTEMPTS):
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup is not None:
@@ -200,11 +201,11 @@ def _send_message(
             )
             response.raise_for_status()
         except requests.RequestException as exc:
-            response = exc.response
-            status = getattr(response, "status_code", None)
+            failed_response = exc.response
+            status = getattr(failed_response, "status_code", None)
             is_retryable = status is None or status in _RETRYABLE_STATUS_CODES
             if is_retryable and attempt < MAX_SEND_ATTEMPTS - 1:
-                delay = _retry_delay(response, attempt)
+                delay = _retry_delay(failed_response, attempt)
                 print(
                     f"telegram retry={attempt + 1}/{MAX_SEND_ATTEMPTS - 1} "
                     f"status={status or 'network'} delay={delay:.1f}s"
@@ -215,6 +216,7 @@ def _send_message(
             detail = f" (HTTP {status})" if status is not None else ""
             raise RuntimeError(f"Telegram notification request failed{detail}") from None
 
+        assert response is not None
         try:
             if response.json().get("ok") is not True:
                 raise RuntimeError("Telegram rejected the notification")

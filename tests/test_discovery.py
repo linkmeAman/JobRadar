@@ -62,6 +62,12 @@ class DiscoveryTests(unittest.TestCase):
             ),
             ("ashby", "linear"),
         )
+        self.assertEqual(
+            discovery.extract_slug_from_url(
+                "https://jobs.smartrecruiters.com/Canva/123-backend-engineer"
+            ),
+            ("smartrecruiters", "canva"),
+        )
         # Ignored paths
         self.assertIsNone(
             discovery.extract_slug_from_url(
@@ -132,3 +138,20 @@ class DiscoveryTests(unittest.TestCase):
             discovery.discover_slugs(
                 session, {"searches": [{"search_term": "python backend"}]}
             )
+
+    def test_ddg_202_falls_back_to_lite_and_unwraps_redirect(self) -> None:
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(status_code=202)
+        session.get.return_value = FakeHTTPResponse(
+            text=(
+                '<a class="result-link" href="//duckduckgo.com/l/?uddg='
+                'https%3A%2F%2Fjobs.ashbyhq.com%2Flinear%2Fabc">Linear</a>'
+            )
+        )
+
+        with patch("job_radar.sources.discovery.time.sleep"):
+            urls = discovery._ddg_site_search(
+                session, "jobs.ashbyhq.com", "backend engineer"
+            )
+
+        self.assertEqual(urls, ["https://jobs.ashbyhq.com/linear/abc"])

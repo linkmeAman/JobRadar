@@ -1,11 +1,12 @@
 # Job Radar
 
 Job Radar is a Python 3.14+ automation that builds searches from the latest
-resume, scrapes JobSpy providers independently, ranks listings, deduplicates
-them in SQLite, and sends the strongest new matches through Telegram. It runs
+resume, scrapes JobSpy providers independently, ranks listings by fit and
+opportunity quality, deduplicates them in SQLite, sends the strongest new
+matches through Telegram, and can feed a durable application worker. It runs
 to completion every 30 minutes under systemd. A small localhost-only UI is
-available for reports and manual triggers; there is no application framework,
-queue, or Google Sheets integration.
+available for reports and manual triggers; there is no external database or
+Google Sheets integration.
 
 ## Runtime flow
 
@@ -40,6 +41,9 @@ Radar/
 │   ├── search_generator.py    resume-derived search terms
 │   ├── dedupe.py              SQLite identity and delivery state
 │   ├── application_tracker.py Telegram commands and reminders
+│   ├── auto_apply.py          durable application outbox and webhook dispatch
+│   ├── application_worker.py  asynchronous application consumer
+│   ├── opportunity.py         0-100 opportunity-quality ranking
 │   ├── notifier.py            Telegram Bot API transport
 │   ├── scrape_state.py        cooldowns, rotation, and run history
 │   ├── scheduler.py            Docker scrape and backup loop
@@ -48,6 +52,7 @@ Radar/
 ├── tests/                     offline test suite and fixtures
 ├── docs/                      detailed architecture and operations reference
 ├── deploy/                    systemd service and timer
+│   └── macos/                 versioned per-user LaunchAgent definitions
 ├── Dockerfile                 Docker image definition
 ├── docker-compose.yml         scheduler and UI services
 ├── .env.example               credentials and Docker defaults template
@@ -322,6 +327,34 @@ exclusion.
 
 ## Application tracking and follow-ups
 
+High-quality new jobs from configured direct sources can also enter the durable
+`application_queue`. The independent worker claims one item at a time, sends an
+idempotent signed JSON request to a private application backend, retries
+transient failures exponentially, and records every attempt. Only a backend
+response with `status: submitted` marks the job applied. Missing configuration,
+CAPTCHAs, or unanswered screening questions should return `needs_review`.
+
+Configure the backend only after it has the applicant profile, approved resume,
+and truthful screening answers:
+
+```dotenv
+JOB_RADAR_APPLICATION_WEBHOOK_URL=https://private.example/apply
+JOB_RADAR_APPLICATION_WEBHOOK_SECRET=replace_with_a_long_secret
+```
+
+Useful manual commands are:
+
+```bash
+python -m job_radar.main --queue-application 1a2b3c4d5e6f
+python -m job_radar.main --application-worker-once
+python -m job_radar.main --retry-application 1a2b3c4d5e6f
+```
+
+The webhook receives `Idempotency-Key`, an optional HMAC-SHA256
+`X-Job-Radar-Signature`, job identity, source, URL, description, and scores. It
+must return JSON with `status` set to `submitted`, `needs_review`, `retry`, or
+`failed`; `external_id` and `message` are optional.
+
 Every Telegram job alert includes a short ID:
 
 ```text
@@ -480,8 +513,9 @@ python -m job_radar.main --dry-run
 ## Docker deployment
 
 Docker Compose is an alternative to the systemd services. The `scheduler`
-container runs one scrape every 30 minutes and creates a nightly SQLite backup;
-the `ui` container serves the dashboard on `127.0.0.1:8765`.
+container runs one scrape every 30 minutes and creates a nightly SQLite backup,
+the `ui` container serves the dashboard on `127.0.0.1:8765`, and the
+`application-worker` consumes the SQLite application outbox.
 
 Prepare the mounted resume directory and credentials:
 

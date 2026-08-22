@@ -131,6 +131,20 @@ Discovered companies are merged with this list at run time.
 | `reminder_interval_hours` | `24` | Minimum interval between reminder checks. |
 | `max_reminders_per_message` | `10` | Maximum application rows in one reminder. |
 
+`applications.autonomous` controls the durable application worker:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Queue policy and worker processing. |
+| `minimum_match_score` | `9` | Minimum resume-fit score for automatic queueing. |
+| `minimum_opportunity_score` | `60` | Minimum 0-100 quality score. |
+| `max_queued_per_run` | `3` | Maximum new automatic queue entries per scrape. |
+| `allowed_sources` | empty | Exact source allowlist; empty permits all sources. |
+| `webhook_timeout_seconds` | `60` | Private submission backend timeout. |
+| `max_attempts` | `4` | Attempts before a retryable item becomes failed. |
+| `retry_base_minutes` | `15` | Exponential retry base interval. |
+| `lease_minutes` | `30` | Processing lease before abandoned work is reclaimed. |
+
 ### `monitoring`
 
 | Key | Default | Meaning |
@@ -181,10 +195,13 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_BACKUP_PATH` | `data/backups` | Docker scheduler backup destination. |
 | `JOB_RADAR_BACKUP_RETENTION_DAYS` | `14` | Docker backup retention. |
 | `JOB_RADAR_SQLITE_WAL` | `1` | Set to `0` to skip requesting SQLite WAL mode. |
+| `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Private application backend. Empty items become `needs_review`. |
+| `JOB_RADAR_APPLICATION_WEBHOOK_SECRET` | empty | Optional HMAC-SHA256 signing secret. |
+| `JOB_RADAR_APPLICATION_POLL_SECONDS` | `30` | Application worker idle poll interval. |
+| `GOOGLE_CSE_KEY` / `GOOGLE_CSE_ID` | empty | Optional Google Programmable Search credentials for reliable ATS discovery. |
 
-`GOOGLE_CSE_KEY` and `GOOGLE_CSE_ID` are present as reserved placeholders in
-`.env.example`, but the current discovery adapter does not read them. It uses
-the DuckDuckGo HTML endpoint without credentials.
+ATS discovery prefers Google Programmable Search when both CSE values are set,
+then falls back to DuckDuckGo HTML and Lite endpoints.
 
 The main and web entrypoints load ordinary `.env` values before runtime
 validation, including Telegram, OpenAI, and UI credentials. Export `.env`

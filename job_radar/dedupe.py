@@ -30,8 +30,12 @@ _NOTIFICATION_FIELDS = (
     "currency",
     "is_remote",
     "description",
+    "date_posted",
+    "site",
     "match_score",
     "match_reasons",
+    "opportunity_score",
+    "opportunity_reasons",
 )
 
 _TRACKING_QUERY_KEYS = {
@@ -377,9 +381,17 @@ def pending_notifications(limit: int | None = None) -> pd.DataFrame:
     pending = pd.DataFrame(notifications)
     if pending.empty:
         return pending
-    if "match_score" in pending.columns:
+    score_column = None
+    if (
+        "opportunity_score" in pending.columns
+        and pending["opportunity_score"].notna().any()
+    ):
+        score_column = "opportunity_score"
+    elif "match_score" in pending.columns:
+        score_column = "match_score"
+    if score_column:
         pending["_sort_score"] = pd.to_numeric(
-            pending["match_score"], errors="coerce"
+            pending[score_column], errors="coerce"
         ).fillna(-1)
         pending = pending.sort_values(
             "_sort_score", ascending=False, kind="stable"

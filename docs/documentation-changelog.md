@@ -3,6 +3,14 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-08-22 — Autonomous opportunity pipeline
+
+- Added Naukri discovery, DuckDuckGo Lite fallback, optional Google CSE, and
+  SmartRecruiters slug discovery.
+- Added opportunity-quality ranking and durable application queue/attempt state.
+- Documented the independent signed-webhook worker, retry/lease policy, CLI and
+  API controls, environment variables, and Docker service.
+
 ## 2026-08-22 — Managed document keyword library
 
 - Added asynchronous PDF, DOCX, Markdown, and text upload processing through

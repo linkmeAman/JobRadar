@@ -101,6 +101,27 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(calls.count("linkedin"), 1)
         self.assertEqual(calls.count("google"), 2)
 
+    def test_recaptcha_challenge_stops_later_provider_searches(self) -> None:
+        calls: list[str] = []
+
+        def fake_scrape_jobs(**params):
+            site = params["site_name"][0]
+            calls.append(site)
+            if site == "linkedin":
+                raise RuntimeError(
+                    "Naukri API response status code 406 - recaptcha required"
+                )
+            return pd.DataFrame()
+
+        with patch("job_radar.scraper.scrape_jobs", side_effect=fake_scrape_jobs):
+            outcome = scraper.run_all(self.searches, return_report=True)
+
+        self.assertEqual(calls.count("linkedin"), 1)
+        self.assertEqual(
+            outcome.provider_status["linkedin"]["status"],
+            "blocked_challenge",
+        )
+
     def test_dry_run_returns_report_without_writing_state(self) -> None:
         with patch("job_radar.scraper.scrape_jobs", return_value=pd.DataFrame()):
             outcome = scraper.run_all(

@@ -29,12 +29,12 @@ SQLite identity stage performs stronger URL normalization.
 
 | Source | Mechanism | Default configured cadence | Credentials |
 |---|---|---:|---|
-| LinkedIn, Google, Indeed | `python-jobspy`, one call per site/search | Main run cadence | None in this project |
+| LinkedIn, Naukri, Google, Indeed | `python-jobspy`, one call per site/search | Main run cadence | None in this project |
 | HN Who's Hiring | Algolia thread search, HN item API, HTML parsing | 12 hours | None |
 | Cutshort | Public search pages via Scrapling `Fetcher` | 6 hours | None |
 | Hirist | Category lookup via `StealthyFetcher`, structured feed fetch | 6 hours | None |
 | ATS APIs | Greenhouse, Lever, Ashby, SmartRecruiters public APIs | 6 hours | None |
-| ATS discovery | DuckDuckGo HTML site searches, then ATS API fetch | 6 hours | None |
+| ATS discovery | Google CSE when configured, otherwise DuckDuckGo HTML/Lite, then ATS API fetch | 6 hours | Optional Google CSE |
 
 The interval is measured from persisted source attempts. `--dry-run` forces
 external adapters regardless of interval and does not update their state.
@@ -55,6 +55,8 @@ Important rules:
 - Indeed cannot combine `hours_old`, `job_type`, and `is_remote` together;
 - empty results are successful and contribute to empty-run health tracking;
 - an exception containing HTTP 429 creates exponential cooldown state;
+- HTTP 406/reCAPTCHA challenges stop later requests to that provider in the
+  current run and create the same persisted cooldown protection;
 - other exceptions increment provider failure state.
 
 ATS board requests and discovery searches propagate transport and parsing

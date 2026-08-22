@@ -17,7 +17,9 @@ dynamic_searches:
   # The static non-always searches below remain as a disabled-mode fallback.
   enabled: true
   role_limit: 4
-  site_name: [linkedin, google]
+  # LinkedIn remains the broad feed; Naukri adds a high-volume India-native
+  # source. Google is retained for recovery/health visibility.
+  site_name: [linkedin, naukri, google]
   location: "India"
   is_remote: true
   job_type: fulltime
@@ -97,6 +99,24 @@ applications:
   stale_after_days: 7
   reminder_interval_hours: 24
   max_reminders_per_message: 10
+  autonomous:
+    # Eligible jobs are durably queued. Final submission is performed only by
+    # the separately configured private webhook worker.
+    enabled: true
+    minimum_match_score: 9
+    minimum_opportunity_score: 60
+    max_queued_per_run: 3
+    allowed_sources:
+      - "ats:greenhouse"
+      - "ats:lever"
+      - "ats:ashby"
+      - "ats:smartrecruiters"
+      - cutshort
+      - hirist
+    webhook_timeout_seconds: 60
+    max_attempts: 4
+    retry_base_minutes: 15
+    lease_minutes: 30
 
 semantic:
   # Optional second-stage scoring for borderline jobs. When enabled, only a
@@ -215,4 +235,16 @@ searches:
     country_indeed: "India"
     is_remote: true
     job_type: fulltime
+    results_wanted: 30
+
+  # Broad India search complements the remote-only dynamic searches. It is
+  # always run and matching still rejects irrelevant/senior roles.
+  - name: backend_naukri_broad
+    always_run: true
+    site_name: [naukri]
+    search_term: "backend engineer python golang"
+    location: "India"
+    is_remote: false
+    job_type: fulltime
+    hours_old: 72
     results_wanted: 30

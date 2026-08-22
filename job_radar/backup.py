@@ -102,7 +102,7 @@ def main() -> None:
         str(settings.get("path", "data/backups"))
     )
     retention_days = args.retention_days or int(
-        settings.get("retention_days", 14)
+        str(settings.get("retention_days", 14))
     )
     if settings.get("enabled", True) is False:
         print("backup_skipped=disabled")

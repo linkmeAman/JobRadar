@@ -1,0 +1,13 @@
+[Unit]
+Description=Job Radar asynchronous application worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/job-radar
+EnvironmentFile=/opt/job-radar/.env
+ExecStart=/opt/job-radar/.venv/bin/python -m job_radar.application_worker
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

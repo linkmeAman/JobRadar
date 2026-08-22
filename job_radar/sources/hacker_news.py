@@ -38,13 +38,14 @@ def _find_thread(
         return _get_item(session, thread_id, timeout)
 
     try:
+        search_params: dict[str, str | int] = {
+            "query": "Ask HN: Who is hiring?",
+            "tags": "story",
+            "hitsPerPage": 20,
+        }
         search_response = session.get(
             SEARCH_URL,
-            params={
-                "query": "Ask HN: Who is hiring?",
-                "tags": "story",
-                "hitsPerPage": 20,
-            },
+            params=search_params,
             timeout=timeout,
         )
         search_response.raise_for_status()

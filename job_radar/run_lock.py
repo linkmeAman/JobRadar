@@ -18,7 +18,9 @@ def _lock(file_handle: TextIO) -> None:
 
         file_handle.seek(0)
         try:
-            msvcrt.locking(file_handle.fileno(), msvcrt.LK_NBLCK, 1)
+            getattr(msvcrt, "locking")(
+                file_handle.fileno(), getattr(msvcrt, "LK_NBLCK"), 1
+            )
         except OSError as exc:
             raise AlreadyRunningError(
                 "another Job Radar run is already active"
@@ -39,7 +41,9 @@ def _unlock(file_handle: TextIO) -> None:
         import msvcrt
 
         file_handle.seek(0)
-        msvcrt.locking(file_handle.fileno(), msvcrt.LK_UNLCK, 1)
+        getattr(msvcrt, "locking")(
+            file_handle.fileno(), getattr(msvcrt, "LK_UNLCK"), 1
+        )
     else:
         import fcntl
 

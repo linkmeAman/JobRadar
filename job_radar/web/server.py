@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import (
     application_tracker,
+    auto_apply,
     dedupe,
     document_library,
     environment,
@@ -220,7 +221,9 @@ def jobs(
     order_sql = {
         "newest": "s.first_seen_at DESC, s.rowid DESC",
         "score": (
-            "CAST(json_extract(s.notification_payload, '$.match_score') AS REAL) "
+            "CAST(COALESCE(json_extract(s.notification_payload, "
+            "'$.opportunity_score'), json_extract(s.notification_payload, "
+            "'$.match_score')) AS REAL) "
             "DESC, s.first_seen_at DESC"
         ),
         "company": (
@@ -294,6 +297,9 @@ def jobs(
             "is_remote": payload.get("is_remote"),
             "match_score": payload.get("match_score"),
             "match_reasons": payload.get("match_reasons"),
+            "opportunity_score": payload.get("opportunity_score"),
+            "opportunity_reasons": payload.get("opportunity_reasons"),
+            "date_posted": payload.get("date_posted"),
             "description": payload.get("description"),
             "country": payload.get("country"),
             "min_amount": payload.get("min_amount"),
@@ -444,6 +450,8 @@ def queue_trigger(executor: ThreadPoolExecutor) -> int:
                 """,
                 (_now(),),
             )
+            if cursor.lastrowid is None:
+                raise sqlite3.DatabaseError("trigger insert returned no id")
             trigger_id = int(cursor.lastrowid)
     finally:
         connection.close()
@@ -590,6 +598,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json(document_library.list_documents())
+            elif parsed.path == "/api/application-queue":
+                if not self._guard():
+                    return
+                query = parse_qs(parsed.query)
+                self._json(
+                    auto_apply.list_queue(
+                        limit=int(query.get("limit", [250])[0]),
+                        status=query.get("status", [None])[0],
+                    )
+                )
             elif parsed.path == "/health":
                 health = _health()
                 self._json(
@@ -628,6 +646,34 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         parts = [unquote(value) for value in path.strip("/").split("/")]
+        if (
+            len(parts) == 5
+            and parts[:2] == ["api", "jobs"]
+            and parts[3:] == ["application-queue", "retry"]
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                item = auto_apply.retry_job(parts[2])
+                _audit("application_retried", item["job_id"], {})
+                self._json(item, HTTPStatus.ACCEPTED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if (
+            len(parts) == 4
+            and parts[:2] == ["api", "jobs"]
+            and parts[3] == "application-queue"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                item = auto_apply.queue_job(parts[2], source="web")
+                _audit("application_queued", item["job_id"], {})
+                self._json(item, HTTPStatus.ACCEPTED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
         if len(parts) == 4 and parts[:2] == ["api", "documents"] and parts[3] == "keywords":
             if not self._guard(mutating=True):
                 return

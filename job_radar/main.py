@@ -14,11 +14,13 @@ import yaml
 
 from . import (
     application_tracker,
+    auto_apply,
     dedupe,
     document_library,
     environment,
     matcher,
     notifier,
+    opportunity,
     resume_profile,
     run_lock,
     scrape_state,
@@ -227,6 +229,7 @@ def run(
             "sent_count": 0,
         }
         all_failed = False
+        application_queued_count = 0
         try:
             scraping = config["scraping"]
             max_age_days = int(scraping.get("max_posting_age_days", 14))
@@ -239,6 +242,9 @@ def run(
                     scraping.get("max_cooldown_minutes", 720)
                 ),
                 max_posting_age_days=max_age_days,
+                empty_run_circuit_breaker=int(
+                    scraping.get("empty_run_circuit_breaker", 6)
+                ),
                 persist_state=not dry_run,
                 return_report=True,
             )
@@ -303,6 +309,8 @@ def run(
                         exc,
                     )
 
+            evaluated = opportunity.score_jobs(evaluated)
+
             if dry_run or explain:
                 _print_explanations(evaluated)
             matched = matcher.select_matches(
@@ -320,6 +328,11 @@ def run(
 
             new_jobs = dedupe.filter_new(matched)
             counts["new_count"] = len(new_jobs)
+            application_queued_count = len(
+                auto_apply.enqueue_eligible(
+                    new_jobs, config.get("applications", {})
+                )
+            )
             counts["expired_count"] = dedupe.expire_pending(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
@@ -343,7 +356,14 @@ def run(
                 started_at=started_at,
                 provider_status=provider_status,
                 all_providers_failed=all_failed,
-                **counts,
+                scraped_count=counts["scraped_count"],
+                matched_count=counts["matched_count"],
+                new_count=counts["new_count"],
+                pending_count=counts["pending_count"],
+                queued_count=counts["queued_count"],
+                deferred_count=counts["deferred_count"],
+                expired_count=counts["expired_count"],
+                sent_count=counts["sent_count"],
             )
             _maybe_send_health_alert(config, run_id, all_failed)
             _maybe_send_provider_alert(config, provider_status)
@@ -356,13 +376,20 @@ def run(
                     all_providers_failed=all_failed,
                     status="failed",
                     error=f"{type(exc).__name__}: {exc}",
-                    **counts,
+                    scraped_count=counts["scraped_count"],
+                    matched_count=counts["matched_count"],
+                    new_count=counts["new_count"],
+                    pending_count=counts["pending_count"],
+                    queued_count=counts["queued_count"],
+                    deferred_count=counts["deferred_count"],
+                    expired_count=counts["expired_count"],
+                    sent_count=counts["sent_count"],
                 )
             raise
 
         logging.info(
             "scraped=%d matched=%d new=%d pending=%d queued=%d "
-            "deferred=%d expired=%d sent=%d",
+            "deferred=%d expired=%d sent=%d applications_queued=%d",
             counts["scraped_count"],
             counts["matched_count"],
             counts["new_count"],
@@ -371,8 +398,13 @@ def run(
             counts["deferred_count"],
             counts["expired_count"],
             counts["sent_count"],
+            application_queued_count,
         )
-        return {"run_id": run_id, **counts}
+        return {
+            "run_id": run_id,
+            **counts,
+            "application_queued_count": application_queued_count,
+        }
 
 
 def _maybe_send_health_alert(
@@ -460,12 +492,59 @@ def _parser() -> argparse.ArgumentParser:
         metavar=("JOB_ID", "LABEL"),
         help="label one job as relevant, irrelevant, or applied",
     )
+    parser.add_argument(
+        "--queue-application",
+        metavar="JOB_ID",
+        help="durably queue one stored job for the application worker",
+    )
+    parser.add_argument(
+        "--application-worker-once",
+        action="store_true",
+        help="process at most one due application queue item",
+    )
+    parser.add_argument(
+        "--retry-application",
+        metavar="JOB_ID",
+        help="requeue a needs-review, failed, or cancelled application",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _parser().parse_args(argv)
+    if args.queue_application:
+        queued_item = auto_apply.queue_job(args.queue_application, source="cli")
+        print(
+            "application_queued job_id={} status={}".format(
+                queued_item["job_id"], queued_item["status"]
+            )
+        )
+        return
+    if args.retry_application:
+        retried_item = auto_apply.retry_job(args.retry_application)
+        print(
+            "application_retried job_id={} status={}".format(
+                retried_item["job_id"], retried_item["status"]
+            )
+        )
+        return
+    if args.application_worker_once:
+        environment.load_env_file()
+        processed_item = auto_apply.process_one(
+            load_config().get("applications", {})
+        )
+        if processed_item is None:
+            print("application_worker idle=true")
+        else:
+            print(
+                "application_worker job_id={} status={} attempts={}".format(
+                    processed_item["job_id"],
+                    processed_item["status"],
+                    processed_item["attempts"],
+                )
+            )
+        return
     if args.feedback:
         job_id, label = args.feedback
         if label == "applied":

@@ -79,22 +79,31 @@ are rate-limiting.
 
 ## Local helper scripts
 
-`run-scraper.sh` and `run-ui.sh` start the local scraper and UI using the
-project virtual environment and log under `data/`. Inspect the scripts before
-using them on another machine because they are local convenience wrappers, not
-the portable deployment interface.
+`run-scraper.sh`, `run-ui.sh`, and `run-application-worker.sh` start the local
+scraper, UI, and durable application worker using the project virtual
+environment and log under `data/`. Inspect the scripts before using them on
+another machine because they are local convenience wrappers, not the portable
+deployment interface.
 
 ## macOS LaunchAgents
 
-This Mac installation uses two per-user LaunchAgents:
+This Mac installation uses three per-user LaunchAgents. Versioned definitions
+live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 
 | Label | Definition | Behavior |
 |---|---|---|
 | `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
 | `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 1,800-second interval. |
+| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue worker. |
 
-Both agents call the repository's `run-ui.sh` or `run-scraper.sh` wrapper and
-write stdout/stderr under `data/`.
+The agents call repository wrapper scripts and write stdout/stderr under
+`data/`. Validate and install updated definitions with:
+
+```bash
+for plist in deploy/macos/*.plist; do plutil -lint "$plist"; done
+cp deploy/macos/*.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.job-radar.application-worker.plist
+```
 
 After updating code, force both agents to load it and trigger an immediate
 scrape:
@@ -102,6 +111,7 @@ scrape:
 ```bash
 launchctl kickstart -k gui/$(id -u)/com.job-radar.ui
 launchctl kickstart -k gui/$(id -u)/com.job-radar.scraper
+launchctl kickstart -k gui/$(id -u)/com.job-radar.application-worker
 ```
 
 Inspect their current state:
@@ -109,6 +119,7 @@ Inspect their current state:
 ```bash
 launchctl print gui/$(id -u)/com.job-radar.ui
 launchctl print gui/$(id -u)/com.job-radar.scraper
+launchctl print gui/$(id -u)/com.job-radar.application-worker
 lsof -nP -iTCP:8765 -sTCP:LISTEN
 curl -fsS http://127.0.0.1:8765/health
 ```

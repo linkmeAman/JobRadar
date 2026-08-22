@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pandas as pd
 import requests
@@ -23,10 +24,13 @@ ATS_DOMAINS = {
     "greenhouse": "boards.greenhouse.io",
     "lever": "jobs.lever.co",
     "ashby": "jobs.ashbyhq.com",
+    "smartrecruiters": "jobs.smartrecruiters.com",
 }
 
 # DuckDuckGo HTML endpoint — no API key, no quota
 _DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+_DDG_LITE_URL = "https://lite.duckduckgo.com/lite/"
+_GOOGLE_CSE_URL = "https://www.googleapis.com/customsearch/v1"
 
 # Polite delay between DDG requests (seconds)
 _DDG_REQUEST_DELAY = 1.5
@@ -59,6 +63,10 @@ def extract_slug_from_url(url: str) -> tuple[str, str] | None:
             if slug in {"api", "posting-api"}:
                 return None
             return ("ashby", slug)
+        elif "smartrecruiters.com" in netloc:
+            if slug in {"api", "job", "jobs"}:
+                return None
+            return ("smartrecruiters", slug)
     except Exception:
         return None
     return None
@@ -117,6 +125,15 @@ def _ddg_site_search(
             headers=headers,
             timeout=timeout,
         )
+        if resp.status_code == 202:
+            # The HTML endpoint increasingly responds with a bot-check page.
+            # The lightweight endpoint is a separate, public HTML surface.
+            resp = session.get(
+                _DDG_LITE_URL,
+                params={"q": query, "kl": "us-en"},
+                headers=headers,
+                timeout=timeout,
+            )
         if resp.status_code != 200:
             raise requests.HTTPError(
                 f"DDG returned HTTP {resp.status_code} for query={query}",
@@ -125,8 +142,12 @@ def _ddg_site_search(
 
         soup = BeautifulSoup(resp.text, "lxml")
         urls: list[str] = []
-        for a in soup.select("a.result__a"):
-            href = a.get("href") or ""
+        for a in soup.select("a.result__a, a.result-link"):
+            href = str(a.get("href") or "")
+            if "uddg=" in href:
+                href = unquote(parse_qs(urlsplit(href).query).get("uddg", [href])[0])
+            if href.startswith("//"):
+                href = f"https:{href}"
             if href.startswith("http"):
                 urls.append(href)
 
@@ -137,18 +158,52 @@ def _ddg_site_search(
         time.sleep(_DDG_REQUEST_DELAY)
 
 
+def _google_cse_site_search(
+    session: requests.Session,
+    domain: str,
+    term: str,
+    timeout: int = 30,
+) -> list[str]:
+    """Use Google Programmable Search when its optional credentials exist."""
+    key = os.environ.get("GOOGLE_CSE_KEY", "").strip()
+    search_engine_id = os.environ.get("GOOGLE_CSE_ID", "").strip()
+    if not key or not search_engine_id:
+        return []
+    search_params: dict[str, str | int] = {
+        "key": key,
+        "cx": search_engine_id,
+        "q": f'site:{domain} "{term}"',
+        "num": 10,
+    }
+    response = session.get(
+        _GOOGLE_CSE_URL,
+        params=search_params,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    return [
+        str(item["link"])
+        for item in (response.json() or {}).get("items", [])
+        if item.get("link")
+    ]
+
+
 def discover_slugs(
     session: requests.Session,
     config: dict[str, Any],
     timeout: int = 30,
 ) -> list[tuple[str, str]]:
-    """Use DuckDuckGo site-dork searches to discover new ATS company slugs."""
+    """Use CSE or HTML site searches to discover new ATS company slugs."""
     role_terms = extract_role_terms(config)
     discovered: list[tuple[str, str]] = []
 
     for provider, domain in ATS_DOMAINS.items():
         for term in role_terms:
-            urls = _ddg_site_search(session, domain, term, timeout=timeout)
+            urls = _google_cse_site_search(
+                session, domain, term, timeout=timeout
+            )
+            if not urls:
+                urls = _ddg_site_search(session, domain, term, timeout=timeout)
             for url in urls:
                 result = extract_slug_from_url(url)
                 if not result:

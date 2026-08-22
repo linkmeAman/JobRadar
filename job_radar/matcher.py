@@ -340,8 +340,13 @@ def select_matches(df: pd.DataFrame, minimum_score: int) -> pd.DataFrame:
         df["exclusion_reason"].isna() & (df["match_score"] >= minimum_score)
     ].copy()
     selected["matched"] = True
+    sort_columns = (
+        ["opportunity_score", "match_score"]
+        if "opportunity_score" in selected.columns
+        else ["match_score"]
+    )
     return selected.sort_values(
-        "match_score", ascending=False, kind="stable"
+        sort_columns, ascending=False, kind="stable"
     ).reset_index(drop=True)
 
 

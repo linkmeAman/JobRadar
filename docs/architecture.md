@@ -1,9 +1,9 @@
 # Architecture
 
-Job Radar is a single-process, run-to-completion Python pipeline. It has no
-application server framework, queue, worker pool, or external state store.
+Job Radar uses a run-to-completion discovery pipeline plus an independent
+application worker. It has no application framework or external state store.
 SQLite is the source of truth for discovered jobs, delivery state, feedback,
-applications, provider health, and run history.
+the durable application outbox, applications, provider health, and run history.
 
 ## Component map
 
@@ -20,10 +20,14 @@ flowchart TD
     M --> F[hard eligibility filters]
     F --> D[deterministic score]
     D --> O[optional semantic bonus]
-    O --> Q[URL-aware dedupe and pending queue]
+    O --> P[opportunity quality score]
+    P --> Q[URL-aware dedupe and pending queue]
     Q --> T[Telegram delivery]
     T --> H[run history and provider health]
     Q --> W[local web reports and application tracking]
+    Q --> A[durable application outbox]
+    A --> B[application webhook worker]
+    B --> W
 ```
 
 ## Module responsibilities
@@ -38,9 +42,12 @@ flowchart TD
 | `scraper.py` | Per-site JobSpy isolation, search validation, cooldown handling, and status reporting. |
 | `sources/runner.py` | External-source scheduling, isolation, merging, and status reporting. |
 | `matcher.py` | Hard exclusions, eligibility decisions, deterministic scoring, and explanations. |
+| `opportunity.py` | Freshness, source quality, remote, salary, and description-quality ranking. |
 | `semantic.py` | Optional OpenAI embedding bonus for borderline, non-excluded jobs. |
 | `dedupe.py` | Job identity, persistence, pending queue, delivery state, feedback, and metrics. |
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
+| `auto_apply.py` | Idempotent queue policy, leases, retries, attempt history, and signed webhook dispatch. |
+| `application_worker.py` | Independent long-running application queue consumer. |
 | `notifier.py` | Telegram validation, formatting, retries, sends, polling, and callbacks. |
 | `scrape_state.py` | Search rotation, source intervals, cooldowns, health transitions, and run history. |
 | `storage.py` | SQLite connections, schema creation, and compatible column additions. |
@@ -59,13 +66,14 @@ flowchart TD
 7. Execute each selected JobSpy site independently.
 8. Execute due external adapters independently.
 9. Merge results into one JobSpy-compatible data frame.
-10. Apply hard exclusions, deterministic scoring, and optional semantic scoring.
-11. Persist newly matched jobs and record duplicates.
+10. Apply hard exclusions, deterministic/semantic scoring, and opportunity ranking.
+11. Persist newly matched jobs, record duplicates, and queue eligible direct-source jobs.
 12. Expire old undelivered jobs and rank the remaining pending queue.
 13. Send up to `matching.max_alerts_per_run` Telegram alerts.
 14. Mark only Telegram-accepted messages as notified.
 15. Complete the `scrape_runs` record and evaluate health alerts.
-16. Release the process lock.
+16. Release the process lock. The independent worker later claims and submits
+    queued jobs; webhook acceptance creates the tracked application.
 
 An unhandled error after a run record is created changes that record to
 `failed` and stores a bounded error string before the exception is re-raised.

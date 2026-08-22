@@ -37,3 +37,17 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+  application-worker:
+    build: .
+    command: ["python", "-m", "job_radar.application_worker"]
+    env_file:
+      - .env
+    environment:
+      JOB_RADAR_RESUME_PATHS: ${JOB_RADAR_RESUME_PATHS:-/app/resumes/Aman_Singh.pdf,/app/resumes/Aman_Singh_CV.pdf}
+      JOB_RADAR_APPLICATION_POLL_SECONDS: ${JOB_RADAR_APPLICATION_POLL_SECONDS:-30}
+    volumes:
+      - ./data:/app/data
+      - ./resumes:/app/resumes:ro
+    restart: unless-stopped
+    init: true
