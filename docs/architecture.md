@@ -44,7 +44,10 @@ flowchart TD
 | `matcher.py` | Hard exclusions, eligibility decisions, deterministic scoring, and explanations. |
 | `opportunity.py` | Freshness, source quality, remote, salary, and description-quality ranking. |
 | `semantic.py` | Optional OpenAI embedding bonus for borderline, non-excluded jobs. |
-| `dedupe.py` | Job identity, persistence, pending queue, delivery state, feedback, and metrics. |
+| `dedupe.py` | Job identity, notification persistence, delivery state, and legacy metrics. |
+| `market.py` | All-job persistence, requirement extraction, action priority, Today queue, trends, retention, and digest state. |
+| `application_packets.py` | Local resume evidence mapping and approval-gated queue transition. |
+| `funnel.py` | Canonical hiring-stage and cohort conversion analytics. |
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
 | `auto_apply.py` | Idempotent queue policy, leases, retries, attempt history, and signed webhook dispatch. |
 | `application_worker.py` | Independent long-running application queue consumer. |
@@ -73,7 +76,10 @@ flowchart TD
 14. Mark only Telegram-accepted messages as notified.
 15. Complete the `scrape_runs` record and evaluate health alerts.
 16. Release the process lock. The independent worker later claims and submits
-    queued jobs; webhook acceptance creates the tracked application.
+Only explicit packet approval queues jobs in the default review mode; webhook
+acceptance creates a canonical `submitted` application. Every evaluated job is
+stored in `market_jobs` before match selection, while `seen_jobs` remains the
+notification delivery contract.
 
 An unhandled error after a run record is created changes that record to
 `failed` and stores a bounded error string before the exception is re-raised.

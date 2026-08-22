@@ -247,6 +247,18 @@ For restore, stop writers first, restore the selected backup, verify integrity,
 inspect state through the UI, and then start one scheduler. See
 [Database](database.md) for the full procedure.
 
+For the conversion-core upgrade, stop the scraper/UI/worker writers, create the
+backup above, start the UI once to apply schema version 8, and then run:
+
+```bash
+.venv/bin/python -m job_radar.main --backfill-market
+```
+
+The backfill is idempotent and does not fabricate posting dates, descriptions,
+experience, or country eligibility. Restart writers after `/health` and the
+database integrity check succeed. The first due scheduled run begins the
+independent market sample and `digest_urgent` notification mode.
+
 ## Troubleshooting
 
 ### Another run is active

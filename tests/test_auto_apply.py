@@ -74,11 +74,12 @@ class AutoApplyTests(unittest.TestCase):
             ).fetchone()
         finally:
             connection.close()
-        self.assertEqual(application, ("applied",))
+        self.assertEqual(application, ("submitted",))
         self.assertEqual(attempt, ("submitted", "accepted"))
 
     def test_eligible_policy_only_queues_allowed_high_quality_jobs(self) -> None:
         settings = {
+            "submission_mode": "autonomous",
             "autonomous": {
                 "enabled": True,
                 "minimum_match_score": 9,

@@ -121,6 +121,9 @@ def enqueue_eligible(
     jobs: pd.DataFrame, settings: dict[str, Any]
 ) -> list[str]:
     """Queue the best new jobs that satisfy the autonomous-application policy."""
+    mode = str(settings.get("submission_mode", "review_required")).strip().lower()
+    if mode != "autonomous":
+        return []
     autonomous = settings.get("autonomous") or {}
     if not autonomous.get("enabled", False) or jobs.empty:
         return []
@@ -336,6 +339,26 @@ def _finish(
         connection.close()
     if status == "submitted":
         application_tracker.mark_applied(job_id, now=now)
+        connection = _connect()
+        try:
+            with connection:
+                packet = connection.execute(
+                    "SELECT packet_id FROM application_packets WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
+                if packet:
+                    connection.execute(
+                        """UPDATE application_packets
+                           SET status='submitted', submitted_at=?, updated_at=?
+                           WHERE packet_id=?""",
+                        (now.isoformat(), now.isoformat(), packet[0]),
+                    )
+                    connection.execute(
+                        "UPDATE applications SET packet_id=? WHERE job_id=?",
+                        (packet[0], job_id),
+                    )
+        finally:
+            connection.close()
 
 
 def submit_webhook(item: dict[str, Any], settings: dict[str, Any]) -> SubmissionResult:

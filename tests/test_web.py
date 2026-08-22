@@ -128,7 +128,7 @@ class WebStateTests(unittest.TestCase):
             with urlopen(request) as response:
                 self.assertEqual(response.status, 200)
             updated = server.jobs()[0]
-            self.assertEqual(updated["application_status"], "screening")
+            self.assertEqual(updated["application_status"], "recruiter_screen")
             self.assertIsNotNone(updated["last_contact"])
             with urlopen(f"{base_url}/") as response:
                 self.assertIn(b"Run scraper", response.read())
@@ -190,7 +190,7 @@ class WebStateTests(unittest.TestCase):
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn("Application queue", html)
         self.assertIn("Opportunity", html)
-        self.assertIn("Queue application", html)
+        self.assertIn("Prepare application", html)
         self.assertIn("/api/application-queue", html)
 
     def test_jobs_page_supports_server_side_search_and_pagination(self) -> None:

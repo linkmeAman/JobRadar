@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -18,6 +19,7 @@ from . import (
     dedupe,
     document_library,
     environment,
+    market,
     matcher,
     notifier,
     opportunity,
@@ -49,6 +51,18 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         if not paths:
             raise ValueError("JOB_RADAR_RESUME_PATHS must contain a PDF path")
         config["resume"]["paths"] = paths
+    applications = config.setdefault("applications", {})
+    if "submission_mode" not in applications:
+        if (applications.get("autonomous") or {}).get("enabled", False):
+            logging.warning(
+                "legacy autonomous application setting detected; "
+                "defaulting to review_required"
+            )
+        applications["submission_mode"] = "review_required"
+    if applications["submission_mode"] not in {
+        "disabled", "review_required", "autonomous"
+    }:
+        raise ValueError("applications.submission_mode is invalid")
     return config
 
 
@@ -192,6 +206,11 @@ def run(
         )
         profile = _add_document_keywords(profile)
         selected = _selected_searches(config, profile, advance=not dry_run)
+        selected.extend(
+            market.selected_market_searches(
+                config.get("market_intelligence", {}), advance=not dry_run
+            )
+        )
         external_names = source_runner.configured_names(
             config.get("external_sources", {})
         )
@@ -263,6 +282,12 @@ def run(
                 persist_state=not dry_run,
                 force=dry_run,
             )
+            if not external_outcome.jobs.empty:
+                external_outcome.jobs = external_outcome.jobs.copy()
+                if "_search_name" not in external_outcome.jobs.columns:
+                    external_outcome.jobs["_search_name"] = external_outcome.jobs.get(
+                        "site", pd.Series(index=external_outcome.jobs.index, dtype="object")
+                    ).fillna("external").map(lambda value: f"source:{value}")
             frames = [
                 frame
                 for frame in (outcome.jobs, external_outcome.jobs)
@@ -310,6 +335,7 @@ def run(
                     )
 
             evaluated = opportunity.score_jobs(evaluated)
+            evaluated = market.add_action_scores(evaluated)
 
             if dry_run or explain:
                 _print_explanations(evaluated)
@@ -326,6 +352,13 @@ def run(
                 )
                 return None
 
+            assert run_id is not None
+            if config.get("market_intelligence", {}).get("enabled", False):
+                market.persist_evaluated(evaluated, run_id)
+                market.prune_sightings(
+                    int(config.get("market_intelligence", {}).get("retention_days", 180))
+                )
+
             new_jobs = dedupe.filter_new(matched)
             counts["new_count"] = len(new_jobs)
             application_queued_count = len(
@@ -341,16 +374,66 @@ def run(
             max_alerts = int(
                 config["matching"].get("max_alerts_per_run", 10)
             )
-            pending = all_pending.head(max_alerts)
-            counts["queued_count"] = len(pending)
-            counts["deferred_count"] = max(
-                0, len(all_pending) - len(pending)
-            )
-            counts["sent_count"] = notifier.send_all(
-                pending, on_sent=dedupe.mark_notified
-            )
+            notification_settings = config.get("notifications", {})
+            notification_mode = str(notification_settings.get("mode", "realtime"))
+            if notification_mode == "digest_urgent":
+                urgent = market.urgent_jobs(
+                    new_jobs.assign(
+                        job_id=[dedupe.job_id_for(row) for _, row in new_jobs.iterrows()]
+                    ),
+                    int(notification_settings.get("urgent_priority", 75)),
+                )
+                claimed = market.claim_urgent(
+                    str(value) for value in urgent.get(
+                        "job_id", pd.Series(dtype="object")
+                    )
+                )
+                urgent = urgent[urgent["job_id"].astype(str).isin(claimed)]
+                counts["queued_count"] = len(urgent)
+                counts["deferred_count"] = max(0, len(all_pending) - len(urgent))
+                counts["sent_count"] = notifier.send_all(
+                    urgent, on_sent=dedupe.mark_notified
+                )
+                digest_hour = int(notification_settings.get("digest_hour", 9))
+                digest_timezone = str(
+                    notification_settings.get("timezone", "Asia/Kolkata")
+                )
+                if market.digest_due(
+                    hour=digest_hour, timezone_name=digest_timezone
+                ):
+                    daily = market.today(
+                        int(config.get("workflow", {}).get("daily_capacity", 8)),
+                        int(config.get("workflow", {}).get("company_limit", 2)),
+                    )
+                    followups = len(
+                        application_tracker.stale_applications(
+                            int(config.get("applications", {}).get("stale_after_days", 7))
+                        )
+                    )
+                    # Claim before delivery to guarantee at-most-once behavior
+                    # across a crash or manual/scheduled-run overlap.
+                    market.mark_digest_sent(timezone_name=digest_timezone)
+                    notifier.send_text(
+                        market.format_digest(
+                            daily,
+                            followups,
+                            str(notification_settings.get("ui_url", "http://127.0.0.1:8765")),
+                        )
+                    )
+                    for item in daily:
+                        try:
+                            dedupe.mark_notified(str(item["job_id"]))
+                        except (ValueError, sqlite3.Error):
+                            pass
+                    counts["sent_count"] += 1
+            else:
+                pending = all_pending.head(max_alerts)
+                counts["queued_count"] = len(pending)
+                counts["deferred_count"] = max(0, len(all_pending) - len(pending))
+                counts["sent_count"] = notifier.send_all(
+                    pending, on_sent=dedupe.mark_notified
+                )
 
-            assert run_id is not None
             scrape_state.complete_run(
                 run_id,
                 started_at=started_at,
@@ -482,6 +565,11 @@ def _parser() -> argparse.ArgumentParser:
         help="scrape and explain without SQLite writes or Telegram sends",
     )
     parser.add_argument(
+        "--backfill-market",
+        action="store_true",
+        help="idempotently import existing delivered jobs into market intelligence",
+    )
+    parser.add_argument(
         "--explain",
         action="store_true",
         help="alias for --dry-run with per-job decision output",
@@ -513,7 +601,14 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _parser().parse_args(argv)
+    if args.backfill_market:
+        imported = market.backfill_seen_jobs()
+        print(f"market_backfill imported={imported}")
+        return
     if args.queue_application:
+        environment.load_env_file()
+        if load_config().get("applications", {}).get("submission_mode") != "autonomous":
+            raise SystemExit("application queue requires an approved packet")
         queued_item = auto_apply.queue_job(args.queue_application, source="cli")
         print(
             "application_queued job_id={} status={}".format(

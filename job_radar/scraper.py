@@ -167,6 +167,7 @@ def run_all(
                     jobs["site"] = site
                 else:
                     jobs["site"] = jobs["site"].fillna(site)
+                jobs["_search_name"] = name
 
                 results.append(jobs)
                 if persist_state:

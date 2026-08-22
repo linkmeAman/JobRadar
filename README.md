@@ -159,26 +159,35 @@ Optional path and UI settings:
 
 ## Local UI
 
-The UI is a localhost-only, standard-library report page. Use the five tabs to
-navigate between Dashboard, Jobs, Applications, Documents, and History:
+The UI is a localhost-only, standard-library workflow page. Use the seven tabs
+to navigate between Dashboard, Today, Market, Jobs, Applications, Documents,
+and History:
 
 - **Dashboard** gives the current counts, five most recent jobs, and the latest
   run summary.
+- **Today** presents at most eight unreviewed, country-eligible jobs, with a
+  two-roles-per-company cap and structured apply/network/save/reject decisions.
+- **Market** shows 7/30/90-day backend and platform demand, description
+  coverage, posting frequency, and distinct-employer frequency.
 - **Jobs** supports title/company search, job-state and application-state
   filters, sorting by newest/match/company, pagination, and a details dialog.
-  Each row can be activated/deactivated, marked applied, moved through
-  `screening`, `interview`, `offer`, `rejected`, or `withdrawn`, and marked as
-  contacted.
-- **Applications** shows tracked applications and highlights follow-ups due
-  after seven days without contact.
+  Each row can be activated/deactivated, prepared for application, moved
+  through the canonical hiring stages, and marked as contacted.
+- **Applications** shows the hiring funnel, evidence packets, review-gated
+  queue, tracked applications, and follow-ups due.
 - **Documents** accepts PDF, DOCX, Markdown, and UTF-8 text uploads. Docling and
   Tesseract extract text, KeyBERT proposes keyword phrases, and review controls
   decide which terms can affect scraping and matching.
 - **History** shows scraper runs and every manual UI trigger, including errors.
 
 Application details can be saved from the job dialog: notes, follow-up date,
-interview date, resume version, and cover-letter version. The dashboard shows
-feedback precision, alert-to-application conversion, and duplicate rate.
+interview date, resume version, channel, and rejection reason. The dashboard
+retains delivery metrics and adds recruiter-screen and stage conversion data.
+
+Every evaluated listing is stored before resume filtering. Requirement
+extraction is local, token-aware, evidence-backed, and versioned. Normal
+Telegram delivery is one 09:00 Asia/Kolkata digest; only fresh, complete,
+country-eligible direct-source jobs at priority 75+ alert immediately.
 
 Start it from the repository root:
 
@@ -305,12 +314,10 @@ Telegram messages contain a short ID:
 
 Telegram alerts also include inline buttons:
 
-- `Apply`: records the job in application tracking and saves positive feedback.
-- `Save`: stores positive relevance feedback without marking an application.
-- `Reject`: stores `irrelevant` feedback, which can reduce similar company
-  matches later.
-- `Show fewer like this`: stores the same negative signal with explicit intent
-  to reduce similar listings.
+- `Apply`: records an apply decision and prepares a reviewable evidence packet.
+- `Save`: stores a neutral triage decision without creating an application.
+- `Reject` / `Show fewer like this`: stores an `other` negative triage reason;
+  the UI supports the full structured reason taxonomy.
 - `Contacted`: refreshes the latest contact timestamp for tracked applications.
 - `Open job`: opens the listing URL.
 
@@ -327,8 +334,10 @@ exclusion.
 
 ## Application tracking and follow-ups
 
-High-quality new jobs from configured direct sources can also enter the durable
-`application_queue`. The independent worker claims one item at a time, sends an
+An `Apply` triage decision creates an evidence packet from local resume text and
+reviewed document keywords. Only explicit packet approval can place the job in
+the durable `application_queue` while `submission_mode` is `review_required`.
+The independent worker claims one item at a time, sends an
 idempotent signed JSON request to a private application backend, retries
 transient failures exponentially, and records every attempt. Only a backend
 response with `status: submitted` marks the job applied. Missing configuration,
@@ -345,10 +354,13 @@ JOB_RADAR_APPLICATION_WEBHOOK_SECRET=replace_with_a_long_secret
 Useful manual commands are:
 
 ```bash
-python -m job_radar.main --queue-application 1a2b3c4d5e6f
+python -m job_radar.main --backfill-market
 python -m job_radar.main --application-worker-once
 python -m job_radar.main --retry-application 1a2b3c4d5e6f
 ```
+
+Direct `--queue-application` is accepted only when configuration explicitly
+selects `applications.submission_mode: autonomous`.
 
 The webhook receives `Idempotency-Key`, an optional HMAC-SHA256
 `X-Job-Radar-Signature`, job identity, source, URL, description, and scores. It
@@ -362,16 +374,16 @@ Every Telegram job alert includes a short ID:
 ```
 
 Send `/applied <id>` to the bot after applying. Job Radar records the original
-application time, sets the status to `applied`, and uses the application as
-positive relevance feedback. Repeating `/applied` is safe and does not reset
-the original date.
+application time, stores the canonical `submitted` stage, and uses the
+application as positive relevance feedback. Repeating `/applied` is safe and
+does not reset the original date.
 
 Use these commands as the application progresses:
 
 ```text
 /contacted 1a2b3c4d5e6f
-/status 1a2b3c4d5e6f screening
-/status 1a2b3c4d5e6f interview
+/status 1a2b3c4d5e6f recruiter_screen
+/status 1a2b3c4d5e6f technical_interview
 /status 1a2b3c4d5e6f offer
 /status 1a2b3c4d5e6f rejected
 /status 1a2b3c4d5e6f withdrawn

@@ -30,6 +30,12 @@ SQLite's backup API and produces a consistent database image.
 | `application_events` | Append-only application creation, contact, status, and detail-change history. |
 | `application_queue` | Durable job outbox with priority, lease, retry, status, and external submission ID. |
 | `application_attempts` | Append-only worker submission attempts and backend responses. |
+| `market_jobs` | Canonical evaluated listings, eligibility, role family, quality, and action priority. |
+| `job_sightings` | Per-run/search observations retained for 180 days by default. |
+| `job_requirements` | Versioned local skill/requirement extraction with evidence excerpts. |
+| `job_triage` | Current structured apply/network/save/reject/ineligible decision. |
+| `application_packets` | Approval-gated evidence packet and lifecycle state. |
+| `application_packet_items` | Requirement-to-resume evidence classification and confirmation. |
 | `dedupe_events` | Duplicate detections and identity type used by metrics. |
 | `provider_state` | Cooldowns, failure/empty streaks, alert state, latest status, and result count. |
 | `runtime_state` | Key/value cursors for search rotation, source attempts, Telegram updates, and reminders. |
@@ -84,8 +90,10 @@ score, and then first-seen time. A
 successful Telegram response writes `notified_at`. Jobs older than
 `matching.pending_expiry_days` expire and stop retrying.
 
-There is no automatic purge for delivered jobs, applications, event tables,
-run history, audit records, or discovered companies. Deleting a managed
+Detailed `job_sightings` are pruned once daily after the configured market
+retention period. There is no automatic purge for canonical jobs, delivered
+jobs, applications, event tables, run history, audit records, or discovered
+companies. Deleting a managed
 document removes its keyword rows and stored source file. Plan periodic
 archival if database growth becomes significant.
 

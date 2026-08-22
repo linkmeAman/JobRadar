@@ -94,7 +94,7 @@ class NotifierTests(unittest.TestCase):
         payload = post.call_args.kwargs["json"]
         self.assertEqual(
             payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
-            "jr:applied:job-1",
+            "jr:apply:job-1",
         )
         self.assertEqual(
             payload["reply_markup"]["inline_keyboard"][1][1]["url"],
@@ -158,4 +158,3 @@ class NotifierTests(unittest.TestCase):
                 "Provider recovered: linkedin",
                 post.call_args.kwargs["json"]["text"],
             )
-

@@ -1,0 +1,602 @@
+"""Local market intelligence, daily triage, and demand analytics."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from . import dedupe, storage
+
+EXTRACTOR_VERSION = 1
+TRIAGE_DECISIONS = {"apply", "network_first", "save", "reject", "ineligible"}
+TRIAGE_REASONS = {
+    "seniority", "location", "compensation", "stack", "company",
+    "poor_description", "duplicate", "experience", "work_authorization", "other",
+}
+
+# Canonical term -> (category, aliases). Keep the list explicit and versioned.
+TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
+    "python": ("language", ("python",)),
+    "go": ("language", ("go", "golang")),
+    "javascript": ("language", ("javascript",)),
+    "typescript": ("language", ("typescript",)),
+    "java": ("language", ("java",)),
+    "fastapi": ("framework", ("fastapi",)),
+    "django": ("framework", ("django",)),
+    "flask": ("framework", ("flask",)),
+    "react": ("framework", ("react", "react.js", "reactjs")),
+    "postgresql": ("database", ("postgresql", "postgres")),
+    "mysql": ("database", ("mysql",)),
+    "mongodb": ("database", ("mongodb",)),
+    "redis": ("database", ("redis",)),
+    "sql": ("database", ("sql",)),
+    "aws": ("cloud", ("aws", "amazon web services")),
+    "azure": ("cloud", ("azure",)),
+    "gcp": ("cloud", ("gcp", "google cloud platform")),
+    "docker": ("infrastructure", ("docker", "containers")),
+    "kubernetes": ("infrastructure", ("kubernetes", "k8s")),
+    "terraform": ("infrastructure", ("terraform",)),
+    "linux": ("infrastructure", ("linux",)),
+    "ci/cd": ("infrastructure", ("ci/cd", "continuous integration")),
+    "kafka": ("messaging", ("kafka", "apache kafka")),
+    "rabbitmq": ("messaging", ("rabbitmq",)),
+    "grpc": ("architecture", ("grpc",)),
+    "graphql": ("architecture", ("graphql",)),
+    "rest api": ("architecture", ("rest api", "restful api", "restful services")),
+    "microservices": ("architecture", ("microservices", "micro-services")),
+    "distributed systems": ("architecture", ("distributed systems",)),
+    "system design": ("architecture", ("system design",)),
+    "api design": ("architecture", ("api design",)),
+    "pytest": ("testing", ("pytest",)),
+    "unit testing": ("testing", ("unit testing", "unit tests")),
+    "observability": ("observability", ("observability",)),
+    "prometheus": ("observability", ("prometheus",)),
+    "grafana": ("observability", ("grafana",)),
+    "oauth": ("security", ("oauth", "oauth2")),
+    "jwt": ("security", ("jwt", "json web token")),
+    "llm": ("ai", ("llm", "large language model")),
+    "machine learning": ("ai", ("machine learning",)),
+}
+
+_REQUIRED = re.compile(r"\b(required|must|need(?:ed)?|minimum|proficien(?:t|cy)|strong)\b", re.I)
+_PREFERRED = re.compile(r"\b(preferred|nice[ -]to[ -]have|bonus|ideally|plus)\b", re.I)
+
+_MARKET_ROLES = (
+    ("backend", "backend engineer"),
+    ("python_backend", "python backend engineer"),
+    ("go_backend", "golang backend engineer"),
+    ("api", "api engineer"),
+    ("platform", "platform engineer"),
+)
+
+
+def _now(now: datetime | None = None) -> datetime:
+    return now or datetime.now(timezone.utc)
+
+
+def _connection(*, read_only: bool = False) -> sqlite3.Connection:
+    return storage.connect(dedupe.DATABASE_PATH, read_only=read_only)
+
+
+def _present(value: Any) -> bool:
+    return value is not None and not pd.isna(value) and str(value).strip() != ""
+
+
+def _json_value(value: Any) -> Any:
+    if not _present(value):
+        return None
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def _pattern(alias: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])", re.I)
+
+
+def _excerpt(text: str, start: int, end: int, limit: int = 240) -> str:
+    left = max(0, text.rfind("\n", 0, start), text.rfind(".", 0, start))
+    right_candidates = [value for value in (text.find("\n", end), text.find(".", end)) if value >= 0]
+    right = min(right_candidates) + 1 if right_candidates else min(len(text), end + 140)
+    return " ".join(text[left:right].strip().split())[:limit]
+
+
+def extract_requirements(description: str | None) -> list[dict[str, Any]]:
+    """Extract versioned, evidence-backed requirements from one description."""
+    text = str(description or "").strip()
+    if len(text) < 80:
+        return []
+    found: list[dict[str, Any]] = []
+    for term, (category, aliases) in TAXONOMY.items():
+        matches = [match for alias in aliases for match in _pattern(alias).finditer(text)]
+        if not matches:
+            continue
+        match = min(matches, key=lambda item: item.start())
+        excerpt = _excerpt(text, match.start(), match.end())
+        context = text[max(0, match.start() - 100): min(len(text), match.end() + 100)]
+        if _PREFERRED.search(context):
+            kind, confidence = "preferred", 0.9
+        elif _REQUIRED.search(context):
+            kind, confidence = "required", 0.9
+        else:
+            kind, confidence = "mentioned", 0.65
+        found.append({
+            "normalized_term": term,
+            "category": category,
+            "requirement_type": kind,
+            "confidence": confidence,
+            "evidence_excerpt": excerpt,
+            "extractor_version": EXTRACTOR_VERSION,
+        })
+    return found
+
+
+def role_family(title: Any) -> str | None:
+    value = str(title or "").lower()
+    if "platform" in value or "devops" in value or "site reliability" in value:
+        return "platform"
+    if "python" in value and any(term in value for term in ("backend", "engineer", "developer")):
+        return "python_backend"
+    if ("golang" in value or re.search(r"(?<!\w)go(?!\w)", value)) and any(
+        term in value for term in ("backend", "engineer", "developer")
+    ):
+        return "go_backend"
+    if "api" in value and any(term in value for term in ("engineer", "developer")):
+        return "api"
+    if any(term in value for term in ("backend", "back-end", "server side")):
+        return "backend"
+    return None
+
+
+def seniority(title: Any) -> str:
+    value = str(title or "").lower()
+    if any(term in value for term in ("principal", "staff", "lead", "manager", "director", "head")):
+        return "senior_plus"
+    if re.search(r"(?<!\w)(senior|sr\.?)(?!\w)", value):
+        return "senior"
+    if any(term in value for term in ("junior", "jr.", "entry")):
+        return "junior"
+    return "mid_or_unspecified"
+
+
+def action_priority(row: pd.Series, *, now: datetime | None = None) -> tuple[int, str]:
+    """Score daily action value separately from legacy opportunity quality."""
+    reasons: list[str] = []
+    try:
+        match_score = max(0.0, float(row.get("match_score") or 0))
+    except (TypeError, ValueError):
+        match_score = 0.0
+    fit = min(60, round(match_score / 15 * 60))
+    score = fit
+    reasons.append(f"fit {fit}/60")
+    if _present(row.get("date_posted")):
+        try:
+            posted = pd.to_datetime(row.get("date_posted"), utc=True).to_pydatetime()
+            age = max(0.0, (_now(now) - posted).total_seconds() / 86400)
+            fresh = 15 if age <= 1 else 10 if age <= 3 else 5 if age <= 7 else 0
+            score += fresh
+            if fresh:
+                reasons.append(f"fresh +{fresh}")
+        except (TypeError, ValueError, OverflowError):
+            pass
+    site = str(row.get("site") or "").lower()
+    direct = 10 if site.startswith("ats:") else 8 if site in {"cutshort", "hirist", "hn_whos_hiring"} else 3 if site in {"linkedin", "naukri", "indeed"} else 0
+    score += direct
+    if direct:
+        reasons.append(f"source +{direct}")
+    description = str(row.get("description") or "").strip()
+    if len(description) >= 80:
+        score += 5
+        reasons.append("description +5")
+    if _present(row.get("is_remote")) and bool(row.get("is_remote")):
+        score += 5
+        reasons.append("remote +5")
+    if any(_present(row.get(name)) for name in ("min_amount", "max_amount")):
+        score += 5
+        reasons.append("salary +5")
+    return min(100, score), ", ".join(reasons)
+
+
+def add_action_scores(jobs: pd.DataFrame, *, now: datetime | None = None) -> pd.DataFrame:
+    scored = jobs.copy()
+    if scored.empty:
+        scored["action_priority"] = pd.Series(dtype="int64")
+        scored["action_reasons"] = pd.Series(dtype="object")
+        return scored
+    values = [action_priority(row, now=now) for _, row in scored.iterrows()]
+    scored["action_priority"] = [value[0] for value in values]
+    scored["action_reasons"] = [value[1] for value in values]
+    return scored
+
+
+def selected_market_searches(settings: dict[str, Any], *, advance: bool = True, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Return due, independently rotating backend/platform market searches."""
+    if not settings.get("enabled", False):
+        return []
+    current = _now(now)
+    cursor = 0
+    count = max(1, min(int(settings.get("searches_per_run", 2)), len(_MARKET_ROLES)))
+    if advance or dedupe.DATABASE_PATH.exists():
+        connection = _connection(read_only=not advance)
+        try:
+            last = connection.execute("SELECT value FROM runtime_state WHERE key='market_last_attempt'").fetchone()
+            interval = float(settings.get("interval_hours", 6))
+            if last and current < datetime.fromisoformat(str(last[0])) + timedelta(hours=interval):
+                return []
+            row = connection.execute("SELECT value FROM runtime_state WHERE key='market_search_cursor'").fetchone()
+            cursor = int(row[0]) % len(_MARKET_ROLES) if row else 0
+            if advance:
+                with connection:
+                    connection.execute("INSERT INTO runtime_state(key,value) VALUES('market_search_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str((cursor + count) % len(_MARKET_ROLES)),))
+                    connection.execute("INSERT INTO runtime_state(key,value) VALUES('market_last_attempt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (current.isoformat(),))
+        finally:
+            connection.close()
+    chosen = [_MARKET_ROLES[(cursor + offset) % len(_MARKET_ROLES)] for offset in range(count)]
+    sites = settings.get("site_name", ["linkedin", "naukri"])
+    sites = [sites] if isinstance(sites, str) else list(sites)
+    return [
+        {
+            "name": f"market_{family}", "site_name": sites,
+            "search_term": term, "location": str(settings.get("location", "India")),
+            "job_type": "fulltime", "hours_old": int(settings.get("hours_old", 168)),
+            "results_wanted": int(settings.get("results_wanted", 30)),
+        }
+        for family, term in chosen
+    ]
+
+
+def _search_names(row: pd.Series) -> list[str]:
+    value = row.get("search_name") or row.get("_search_name") or row.get("site") or "unknown"
+    return sorted({item.strip() for item in str(value).split(",") if item.strip()}) or ["unknown"]
+
+
+def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None = None) -> int:
+    """Upsert every evaluated job, its sightings, and extracted requirements."""
+    if jobs.empty:
+        return 0
+    observed = _now(now).isoformat()
+    connection = _connection()
+    stored = 0
+    try:
+        with connection:
+            for _, row in jobs.iterrows():
+                job_id = dedupe.job_id_for(row)
+                description = str(row.get("description") or "").strip()
+                complete = len(description) >= 80
+                payload = {str(key): _json_value(value) for key, value in row.items()}
+                values = (
+                    job_id, _json_value(row.get("title")), _json_value(row.get("company")),
+                    dedupe.normalize_company(row.get("company")), _json_value(row.get("site")),
+                    _json_value(row.get("job_url")), description or None,
+                    _json_value(row.get("city")), _json_value(row.get("state")),
+                    _json_value(row.get("country")),
+                    None if not _present(row.get("is_remote")) else int(bool(row.get("is_remote"))),
+                    _json_value(row.get("date_posted")), _json_value(row.get("min_amount")),
+                    _json_value(row.get("max_amount")), _json_value(row.get("currency")),
+                    observed, observed, role_family(row.get("title")), seniority(row.get("title")),
+                    _json_value(row.get("required_experience")),
+                    None if not _present(row.get("country_eligible")) else int(bool(row.get("country_eligible"))),
+                    _json_value(row.get("country_eligibility")), _json_value(row.get("match_score")),
+                    _json_value(row.get("match_reasons")), _json_value(row.get("opportunity_score")),
+                    _json_value(row.get("opportunity_reasons")), int(row.get("action_priority") or 0),
+                    _json_value(row.get("action_reasons")), _json_value(row.get("exclusion_reason")),
+                    int(bool(row.get("matched"))), int(complete), "complete" if complete else "incomplete",
+                    EXTRACTOR_VERSION if complete else None,
+                    json.dumps(payload, default=str, allow_nan=False),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO market_jobs(
+                        job_id,title,company,normalized_company,site,job_url,description,
+                        city,state,country,is_remote,date_posted,min_amount,max_amount,currency,
+                        first_seen_at,last_seen_at,role_family,seniority,required_experience,
+                        country_eligible,country_eligibility,match_score,match_reasons,
+                        opportunity_score,opportunity_reasons,action_priority,action_reasons,
+                        exclusion_reason,matched,description_complete,data_quality,
+                        extractor_version,raw_payload)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(job_id) DO UPDATE SET
+                        title=COALESCE(excluded.title,market_jobs.title),
+                        company=COALESCE(excluded.company,market_jobs.company),
+                        normalized_company=COALESCE(excluded.normalized_company,market_jobs.normalized_company),
+                        site=COALESCE(excluded.site,market_jobs.site), job_url=COALESCE(excluded.job_url,market_jobs.job_url),
+                        description=CASE WHEN length(COALESCE(excluded.description,'')) > length(COALESCE(market_jobs.description,'')) THEN excluded.description ELSE market_jobs.description END,
+                        city=COALESCE(excluded.city,market_jobs.city), state=COALESCE(excluded.state,market_jobs.state),
+                        country=COALESCE(excluded.country,market_jobs.country), is_remote=COALESCE(excluded.is_remote,market_jobs.is_remote),
+                        date_posted=COALESCE(excluded.date_posted,market_jobs.date_posted),
+                        min_amount=COALESCE(excluded.min_amount,market_jobs.min_amount), max_amount=COALESCE(excluded.max_amount,market_jobs.max_amount),
+                        currency=COALESCE(excluded.currency,market_jobs.currency), last_seen_at=excluded.last_seen_at,
+                        role_family=COALESCE(excluded.role_family,market_jobs.role_family), seniority=excluded.seniority,
+                        required_experience=COALESCE(excluded.required_experience,market_jobs.required_experience),
+                        country_eligible=COALESCE(excluded.country_eligible,market_jobs.country_eligible), country_eligibility=COALESCE(excluded.country_eligibility,market_jobs.country_eligibility),
+                        match_score=excluded.match_score, match_reasons=excluded.match_reasons,
+                        opportunity_score=excluded.opportunity_score, opportunity_reasons=excluded.opportunity_reasons,
+                        action_priority=excluded.action_priority, action_reasons=excluded.action_reasons,
+                        exclusion_reason=excluded.exclusion_reason, matched=excluded.matched,
+                        description_complete=MAX(market_jobs.description_complete,excluded.description_complete),
+                        data_quality=CASE WHEN MAX(market_jobs.description_complete,excluded.description_complete)=1 THEN 'complete' ELSE 'incomplete' END,
+                        extractor_version=COALESCE(excluded.extractor_version,market_jobs.extractor_version), raw_payload=excluded.raw_payload
+                    """,
+                    values,
+                )
+                for name in _search_names(row):
+                    connection.execute(
+                        """INSERT OR IGNORE INTO job_sightings
+                           (job_id,run_id,search_name,observed_at,match_score,matched,exclusion_reason)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (job_id, run_id, name, observed, _json_value(row.get("match_score")), int(bool(row.get("matched"))), _json_value(row.get("exclusion_reason"))),
+                    )
+                if complete:
+                    connection.execute("DELETE FROM job_requirements WHERE job_id = ?", (job_id,))
+                    for requirement in extract_requirements(description):
+                        connection.execute(
+                            """INSERT INTO job_requirements
+                               (job_id,normalized_term,category,requirement_type,confidence,evidence_excerpt,extractor_version)
+                               VALUES (?,?,?,?,?,?,?)""",
+                            (job_id, requirement["normalized_term"], requirement["category"], requirement["requirement_type"], requirement["confidence"], requirement["evidence_excerpt"], EXTRACTOR_VERSION),
+                        )
+                stored += 1
+    finally:
+        connection.close()
+    return stored
+
+
+def prune_sightings(retention_days: int = 180, *, now: datetime | None = None, force: bool = False) -> int:
+    current = _now(now)
+    cutoff = (current - timedelta(days=max(1, retention_days))).isoformat()
+    connection = _connection()
+    try:
+        previous = connection.execute("SELECT value FROM runtime_state WHERE key='market_last_prune_date'").fetchone()
+        if not force and previous and str(previous[0]) == current.date().isoformat():
+            return 0
+        with connection:
+            cursor = connection.execute("DELETE FROM job_sightings WHERE observed_at < ?", (cutoff,))
+            connection.execute("INSERT INTO runtime_state(key,value) VALUES('market_last_prune_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (current.date().isoformat(),))
+            return int(cursor.rowcount)
+    finally:
+        connection.close()
+
+
+def today(limit: int = 8, company_limit: int = 2) -> list[dict[str, Any]]:
+    """Return a stable, bounded daily decision queue."""
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
+                   m.date_posted,m.is_remote,m.match_score,m.match_reasons,
+                   m.action_priority,m.action_reasons,m.role_family,
+                   m.required_experience,m.country_eligibility,m.first_seen_at
+            FROM market_jobs m
+            LEFT JOIN job_triage t ON t.job_id=m.job_id
+            WHERE t.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
+              AND (m.required_experience IS NULL OR m.required_experience <= 5)
+            ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id
+            LIMIT 250
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at"]
+    selected: list[dict[str, Any]] = []
+    companies: dict[str, int] = {}
+    for row in rows:
+        item = dict(zip(columns, row))
+        company = dedupe.normalize_company(item.get("company")) or str(item["job_id"])
+        if companies.get(company, 0) >= company_limit:
+            continue
+        item["is_remote"] = bool(item["is_remote"]) if item["is_remote"] is not None else None
+        selected.append(item)
+        companies[company] = companies.get(company, 0) + 1
+        if len(selected) >= max(1, min(limit, 50)):
+            break
+    return selected
+
+
+def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
+    """Select fresh, complete, direct-source jobs eligible for immediate alerting."""
+    if jobs.empty:
+        return jobs.copy()
+    current = _now(now)
+    keep: list[bool] = []
+    for _, row in jobs.iterrows():
+        site = str(row.get("site") or "").lower()
+        direct = site.startswith("ats:") or site in {"cutshort", "hirist", "hn_whos_hiring"}
+        description = len(str(row.get("description") or "").strip()) >= 80
+        eligible = bool(row.get("country_eligible")) if _present(row.get("country_eligible")) else False
+        fresh = False
+        if _present(row.get("date_posted")):
+            try:
+                posted = pd.to_datetime(row.get("date_posted"), utc=True).to_pydatetime()
+                fresh = timedelta(0) <= current - posted <= timedelta(hours=24)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        keep.append(direct and description and eligible and fresh and int(row.get("action_priority") or 0) >= threshold)
+    return jobs.loc[keep].copy().reset_index(drop=True)
+
+
+def digest_due(*, hour: int = 9, timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> bool:
+    local = _now(now).astimezone(ZoneInfo(timezone_name))
+    if local.hour < hour:
+        return False
+    connection = _connection()
+    try:
+        row = connection.execute("SELECT value FROM runtime_state WHERE key='daily_digest_date'").fetchone()
+    finally:
+        connection.close()
+    return not row or str(row[0]) != local.date().isoformat()
+
+
+def mark_digest_sent(*, timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> None:
+    local_date = _now(now).astimezone(ZoneInfo(timezone_name)).date().isoformat()
+    connection = _connection()
+    try:
+        with connection:
+            connection.execute("INSERT INTO runtime_state(key,value) VALUES('daily_digest_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (local_date,))
+    finally:
+        connection.close()
+
+
+def claim_urgent(job_ids: Iterable[str]) -> set[str]:
+    """Persist urgent-alert claims before delivery so restarts cannot duplicate them."""
+    claimed: set[str] = set()
+    connection = _connection()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        for job_id in job_ids:
+            key = f"urgent_alert:{job_id}"
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO runtime_state(key,value) VALUES(?,?)",
+                (key, _now().isoformat()),
+            )
+            if cursor.rowcount == 1:
+                claimed.add(str(job_id))
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+    return claimed
+
+
+def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> str:
+    lines = [f"📡 Job Radar today: {len(items)} decisions · {followups} follow-ups due"]
+    for item in items[:8]:
+        lines.append(f"• {item.get('title') or 'Untitled'} — {item.get('company') or 'Unknown'} · priority {item.get('action_priority', 0)} · 🆔 {str(item.get('job_id'))[:12]}")
+    if not items:
+        lines.append("No eligible unreviewed jobs are waiting.")
+    lines.append(f"Review: {ui_url}")
+    return "\n".join(lines)
+
+
+def set_triage(job_id_or_prefix: str, decision: str, *, reason: str | None = None, notes: str = "", actor: str = "web") -> dict[str, Any]:
+    normalized = decision.strip().lower()
+    if normalized not in TRIAGE_DECISIONS:
+        raise ValueError("invalid triage decision")
+    reason_value = str(reason or "").strip().lower() or None
+    if normalized in {"reject", "ineligible"} and reason_value not in TRIAGE_REASONS:
+        raise ValueError("reject and ineligible decisions require a valid reason")
+    if reason_value and reason_value not in TRIAGE_REASONS:
+        raise ValueError("invalid triage reason")
+    job_id = resolve_market_job_id(job_id_or_prefix)
+    timestamp = _now().isoformat()
+    connection = _connection()
+    try:
+        with connection:
+            connection.execute(
+                """INSERT INTO job_triage(job_id,decision,reason,notes,actor,decided_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET
+                   decision=excluded.decision,reason=excluded.reason,notes=excluded.notes,
+                   actor=excluded.actor,updated_at=excluded.updated_at""",
+                (job_id, normalized, reason_value, str(notes)[:2000], actor, timestamp, timestamp),
+            )
+    finally:
+        connection.close()
+    try:
+        if normalized in {"apply", "network_first"}:
+            dedupe.record_feedback(job_id, "relevant", source="triage")
+        elif normalized in {"reject", "ineligible"}:
+            dedupe.record_feedback(job_id, "irrelevant", source="triage")
+    except ValueError:
+        pass
+    return {"job_id": job_id, "decision": normalized, "reason": reason_value, "notes": str(notes)[:2000], "decided_at": timestamp}
+
+
+def resolve_market_job_id(value: str) -> str:
+    connection = _connection()
+    try:
+        rows = connection.execute("SELECT job_id FROM market_jobs WHERE job_id LIKE ? LIMIT 2", (f"{value.strip()}%",)).fetchall()
+    finally:
+        connection.close()
+    if not rows:
+        raise ValueError(f"no market job matches ID {value}")
+    if len(rows) > 1:
+        raise ValueError(f"job ID prefix {value} is ambiguous")
+    return str(rows[0][0])
+
+
+def summary(window: int = 30, role: str | None = None) -> dict[str, Any]:
+    window = window if window in {7, 30, 90} else 30
+    cutoff = (_now() - timedelta(days=window)).isoformat()
+    conditions = ["m.last_seen_at >= ?", "m.country_eligible=1", "m.role_family IN ('backend','python_backend','go_backend','api','platform')", "(m.required_experience IS NULL OR m.required_experience <= 5)"]
+    params: list[Any] = [cutoff]
+    if role:
+        conditions.append("m.role_family=?")
+        params.append(role)
+    where = " AND ".join(conditions)
+    connection = _connection()
+    try:
+        row = connection.execute(
+            f"""SELECT COUNT(*),COUNT(DISTINCT normalized_company),
+                       SUM(description_complete),SUM(matched)
+                FROM market_jobs m WHERE {where}""", params
+        ).fetchone()
+    finally:
+        connection.close()
+    jobs, companies, described, matched = (int(value or 0) for value in row)
+    return {"window_days": window, "jobs": jobs, "companies": companies, "described_jobs": described, "description_coverage": round(described/jobs, 4) if jobs else 0.0, "matched_jobs": matched}
+
+
+def skills(window: int = 30, role: str | None = None) -> dict[str, Any]:
+    stats = summary(window, role)
+    cutoff = (_now() - timedelta(days=stats["window_days"])).isoformat()
+    conditions = ["m.last_seen_at >= ?", "m.country_eligible=1", "m.description_complete=1", "m.role_family IN ('backend','python_backend','go_backend','api','platform')", "(m.required_experience IS NULL OR m.required_experience <= 5)"]
+    params: list[Any] = [cutoff]
+    if role:
+        conditions.append("m.role_family=?")
+        params.append(role)
+    where = " AND ".join(conditions)
+    denominator = int(stats["described_jobs"])
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            f"""SELECT r.normalized_term,r.category,r.requirement_type,COUNT(DISTINCT r.job_id),
+                       COUNT(DISTINCT m.normalized_company)
+                FROM job_requirements r JOIN market_jobs m ON m.job_id=r.job_id
+                WHERE {where}
+                GROUP BY r.normalized_term,r.category,r.requirement_type
+                ORDER BY COUNT(DISTINCT m.normalized_company) DESC,COUNT(DISTINCT r.job_id) DESC,r.normalized_term""", params
+        ).fetchall()
+    finally:
+        connection.close()
+    items = [{"term": row[0], "category": row[1], "requirement_type": row[2], "postings": int(row[3]), "companies": int(row[4]), "posting_frequency": round(int(row[3])/denominator, 4) if denominator else 0.0} for row in rows]
+    return {**stats, "items": items}
+
+
+def backfill_seen_jobs() -> int:
+    """Idempotently import legacy delivered jobs without fabricating fields."""
+    connection = _connection()
+    try:
+        rows = connection.execute("SELECT job_id,title,company,site,first_seen_at,notification_payload FROM seen_jobs").fetchall()
+    finally:
+        connection.close()
+    frame_rows: list[dict[str, Any]] = []
+    for job_id, title, company, site, first_seen, payload in rows:
+        try:
+            item = json.loads(payload or "{}")
+        except (TypeError, json.JSONDecodeError):
+            item = {}
+        item.update({"job_id": job_id, "title": item.get("title") or title, "company": item.get("company") or company, "site": item.get("site") or site, "matched": True, "search_name": "legacy_import", "_legacy_first_seen": first_seen})
+        frame_rows.append(item)
+    # job_id_for reproduces URL IDs; legacy payloads without URLs may differ, so
+    # persist through the normal path only when identity remains stable.
+    if not frame_rows:
+        return 0
+    frame = add_action_scores(pd.DataFrame(frame_rows))
+    imported = persist_evaluated(frame, 0)
+    connection = _connection()
+    try:
+        with connection:
+            for row in frame_rows:
+                if row.get("_legacy_first_seen"):
+                    connection.execute("UPDATE market_jobs SET first_seen_at=? WHERE job_id=?", (row["_legacy_first_seen"], row["job_id"]))
+    finally:
+        connection.close()
+    return imported

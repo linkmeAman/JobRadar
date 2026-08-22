@@ -12,9 +12,25 @@ from typing import Any
 from . import dedupe, notifier, storage
 
 DATABASE_PATH = dedupe.DATABASE_PATH
-ACTIVE_STATUSES = {"applied", "screening", "interview"}
-TERMINAL_STATUSES = {"offer", "rejected", "withdrawn"}
+ACTIVE_STATUSES = {
+    "planned", "submitted", "recruiter_screen", "assessment",
+    "technical_interview", "hiring_manager", "final_interview",
+}
+TERMINAL_STATUSES = {"offer", "rejected", "withdrawn", "ghosted"}
 VALID_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
+STATUS_ALIASES = {
+    "applied": "submitted",
+    "screening": "recruiter_screen",
+    "interview": "technical_interview",
+}
+VALID_CHANNELS = {
+    "cold", "referral", "recruiter_outreach",
+    "hiring_manager_outreach", "agency", "other",
+}
+VALID_REJECTION_REASONS = {
+    "role_filled", "experience", "skills", "location", "work_authorization",
+    "compensation", "assessment", "interview", "culture", "no_reason", "other",
+}
 _UPDATE_OFFSET_KEY = "telegram_application_update_offset"
 _REMINDER_CHECK_KEY = "application_last_reminder_check"
 _UNSET = object()
@@ -55,10 +71,13 @@ def _job_snapshot(connection: sqlite3.Connection, job_id: str) -> dict[str, Any]
 
 
 def mark_applied(
-    job_id_or_prefix: str, *, now: datetime | None = None
+    job_id_or_prefix: str, *, now: datetime | None = None, channel: str = "cold"
 ) -> ApplicationChange:
     """Track an application once and retain its original application time."""
     job_id = dedupe.resolve_job_id(job_id_or_prefix)
+    normalized_channel = channel.strip().lower()
+    if normalized_channel not in VALID_CHANNELS:
+        raise ValueError("invalid application channel")
     timestamp = (now or _now()).isoformat()
     connection = _connect()
     try:
@@ -68,14 +87,16 @@ def mark_applied(
                 """
                 INSERT OR IGNORE INTO applications
                     (job_id, applied_at, status, last_contact,
-                     description_snapshot, updated_at)
-                VALUES (?, ?, 'applied', ?, ?, ?)
+                     description_snapshot, updated_at, channel, submitted_at)
+                VALUES (?, ?, 'submitted', ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
                     timestamp,
                     timestamp,
                     snapshot.get("description"),
+                    timestamp,
+                    normalized_channel,
                     timestamp,
                 ),
             )
@@ -84,7 +105,7 @@ def mark_applied(
                     """
                     INSERT INTO application_events
                         (job_id, event_type, new_status, occurred_at)
-                    VALUES (?, 'applied', 'applied', ?)
+                    VALUES (?, 'submitted', 'submitted', ?)
                     """,
                     (job_id, timestamp),
                 )
@@ -94,7 +115,7 @@ def mark_applied(
     return ApplicationChange(
         job_id=job_id,
         created=cursor.rowcount == 1,
-        status="applied",
+        status="submitted",
     )
 
 
@@ -141,7 +162,7 @@ def set_status(
     now: datetime | None = None,
 ) -> ApplicationChange:
     """Set an application stage and treat the transition as fresh contact."""
-    normalized = status.strip().lower()
+    normalized = STATUS_ALIASES.get(status.strip().lower(), status.strip().lower())
     if normalized not in VALID_STATUSES:
         choices = ", ".join(sorted(VALID_STATUSES))
         raise ValueError(f"status must be one of: {choices}")
@@ -187,6 +208,8 @@ def update_details(
     interview_at: str | None | object = _UNSET,
     resume_version: str | None | object = _UNSET,
     cover_letter_version: str | None | object = _UNSET,
+    channel: str | None | object = _UNSET,
+    rejection_reason: str | None | object = _UNSET,
 ) -> ApplicationChange:
     """Update optional application details without changing its status."""
     job_id = dedupe.resolve_job_id(job_id_or_prefix)
@@ -196,7 +219,17 @@ def update_details(
         "interview_at": interview_at,
         "resume_version": resume_version,
         "cover_letter_version": cover_letter_version,
+        "channel": channel,
+        "rejection_reason": rejection_reason,
     }
+    if channel is not _UNSET and channel is not None and str(channel) not in VALID_CHANNELS:
+        raise ValueError("invalid application channel")
+    if (
+        rejection_reason is not _UNSET
+        and rejection_reason is not None
+        and str(rejection_reason) not in VALID_REJECTION_REASONS
+    ):
+        raise ValueError("invalid rejection reason")
     updates = [(name, value) for name, value in fields.items() if value is not _UNSET]
     if not updates:
         raise ValueError("provide at least one application detail")
@@ -247,7 +280,9 @@ def stale_applications(
                    s.title, s.company, s.notification_payload
             FROM applications a
             JOIN seen_jobs s ON s.job_id = a.job_id
-            WHERE a.status IN ('applied', 'screening', 'interview')
+            WHERE a.status IN ('planned', 'submitted', 'recruiter_screen',
+                               'assessment', 'technical_interview',
+                               'hiring_manager', 'final_interview')
               AND a.last_contact <= ?
             ORDER BY a.last_contact, a.applied_at
             """,
@@ -372,6 +407,25 @@ def _callback_reply(data: str) -> str | None:
         return None
     action, job_id = parts[1], parts[2]
     try:
+        if action in {"apply", "save", "reject"}:
+            from . import application_packets, main, market
+
+            decision = {
+                "apply": "apply", "save": "save", "reject": "reject"
+            }[action]
+            result = market.set_triage(
+                job_id, decision,
+                reason="other" if decision == "reject" else None,
+                actor="telegram",
+            )
+            if decision == "apply":
+                config = main.load_config()
+                resume = config["resume"]
+                application_packets.create_packet(
+                    result["job_id"], resume.get("paths") or resume["path"]
+                )
+                return f"Application packet prepared: {result['job_id'][:12]}"
+            return f"Decision saved: {result['job_id'][:12]} {decision}"
         if action == "applied":
             change = mark_applied(job_id)
             prefix = "Application saved" if change.created else "Already tracked"

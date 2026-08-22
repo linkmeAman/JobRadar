@@ -3,6 +3,15 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-08-22 — Conversion-core workflow
+
+- Added all-job market persistence, 180-day sightings, local requirement
+  extraction, employer-breadth trends, and the eight-job Today queue.
+- Added 09:00 IST digest/urgent notification behavior, canonical hiring stages,
+  funnel metrics, evidence packets, and approval-gated submission.
+- Documented schema version 8, new API routes, configuration, backfill, and
+  review-mode compatibility behavior.
+
 ## 2026-08-22 — Autonomous opportunity pipeline
 
 - Added Naukri discovery, DuckDuckGo Lite fallback, optional Google CSE, and

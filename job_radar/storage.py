@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _TABLES = {
     "seen_jobs": """
@@ -227,6 +227,122 @@ _TABLES = {
             FOREIGN KEY(job_id) REFERENCES seen_jobs(job_id)
         )
     """,
+    "market_jobs": """
+        CREATE TABLE IF NOT EXISTS market_jobs (
+            job_id TEXT PRIMARY KEY,
+            title TEXT,
+            company TEXT,
+            normalized_company TEXT,
+            site TEXT,
+            job_url TEXT,
+            description TEXT,
+            city TEXT,
+            state TEXT,
+            country TEXT,
+            is_remote INTEGER,
+            date_posted TEXT,
+            min_amount REAL,
+            max_amount REAL,
+            currency TEXT,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            role_family TEXT,
+            seniority TEXT,
+            required_experience INTEGER,
+            country_eligible INTEGER,
+            country_eligibility TEXT,
+            match_score REAL,
+            match_reasons TEXT,
+            opportunity_score REAL,
+            opportunity_reasons TEXT,
+            action_priority INTEGER NOT NULL DEFAULT 0,
+            action_reasons TEXT,
+            exclusion_reason TEXT,
+            matched INTEGER NOT NULL DEFAULT 0,
+            description_complete INTEGER NOT NULL DEFAULT 0,
+            data_quality TEXT NOT NULL DEFAULT 'incomplete',
+            extractor_version INTEGER,
+            raw_payload TEXT
+        )
+    """,
+    "job_sightings": """
+        CREATE TABLE IF NOT EXISTS job_sightings (
+            sighting_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            run_id INTEGER NOT NULL,
+            search_name TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            match_score REAL,
+            matched INTEGER NOT NULL DEFAULT 0,
+            exclusion_reason TEXT,
+            UNIQUE(job_id, run_id, search_name),
+            FOREIGN KEY(job_id) REFERENCES market_jobs(job_id) ON DELETE CASCADE
+        )
+    """,
+    "job_requirements": """
+        CREATE TABLE IF NOT EXISTS job_requirements (
+            requirement_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            normalized_term TEXT NOT NULL,
+            category TEXT NOT NULL,
+            requirement_type TEXT NOT NULL
+                CHECK(requirement_type IN ('required', 'preferred', 'mentioned')),
+            confidence REAL NOT NULL,
+            evidence_excerpt TEXT NOT NULL,
+            extractor_version INTEGER NOT NULL,
+            UNIQUE(job_id, normalized_term),
+            FOREIGN KEY(job_id) REFERENCES market_jobs(job_id) ON DELETE CASCADE
+        )
+    """,
+    "job_triage": """
+        CREATE TABLE IF NOT EXISTS job_triage (
+            job_id TEXT PRIMARY KEY,
+            decision TEXT NOT NULL
+                CHECK(decision IN ('apply', 'network_first', 'save',
+                                   'reject', 'ineligible')),
+            reason TEXT,
+            notes TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT 'web',
+            decided_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(job_id) REFERENCES market_jobs(job_id) ON DELETE CASCADE
+        )
+    """,
+    "application_packets": """
+        CREATE TABLE IF NOT EXISTS application_packets (
+            packet_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL,
+            status TEXT NOT NULL
+                CHECK(status IN ('draft', 'approved', 'queued', 'submitted',
+                                 'cancelled')),
+            resume_version TEXT,
+            extractor_version INTEGER NOT NULL,
+            introduction TEXT NOT NULL DEFAULT '',
+            checklist TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            approved_at TEXT,
+            submitted_at TEXT,
+            UNIQUE(job_id),
+            FOREIGN KEY(job_id) REFERENCES market_jobs(job_id) ON DELETE CASCADE
+        )
+    """,
+    "application_packet_items": """
+        CREATE TABLE IF NOT EXISTS application_packet_items (
+            item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            packet_id TEXT NOT NULL,
+            normalized_term TEXT NOT NULL,
+            requirement_type TEXT NOT NULL,
+            evidence_status TEXT NOT NULL
+                CHECK(evidence_status IN ('supported', 'related', 'missing')),
+            evidence_excerpt TEXT NOT NULL DEFAULT '',
+            confirmed INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            UNIQUE(packet_id, normalized_term),
+            FOREIGN KEY(packet_id) REFERENCES application_packets(packet_id)
+                ON DELETE CASCADE
+        )
+    """,
 }
 
 _MISSING_COLUMNS = {
@@ -245,6 +361,10 @@ _MISSING_COLUMNS = {
         "cover_letter_version": "TEXT",
         "description_snapshot": "TEXT",
         "updated_at": "TEXT",
+        "channel": "TEXT",
+        "rejection_reason": "TEXT",
+        "submitted_at": "TEXT",
+        "packet_id": "TEXT",
     },
     "provider_state": {
         "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
@@ -280,6 +400,32 @@ def migrate(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_application_queue_due
         ON application_queue(status, available_at, priority DESC)
         """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_market_jobs_today "
+        "ON market_jobs(country_eligible, required_experience, action_priority DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_market_jobs_seen "
+        "ON market_jobs(last_seen_at, role_family)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_job_sightings_observed "
+        "ON job_sightings(observed_at, job_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_job_requirements_term "
+        "ON job_requirements(normalized_term, requirement_type)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_application_events_stage "
+        "ON application_events(new_status, occurred_at)"
+    )
+    connection.execute(
+        "UPDATE applications SET status = CASE status "
+        "WHEN 'applied' THEN 'submitted' "
+        "WHEN 'screening' THEN 'recruiter_screen' "
+        "WHEN 'interview' THEN 'technical_interview' ELSE status END"
     )
     connection.execute(
         """

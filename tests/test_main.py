@@ -127,13 +127,18 @@ class MainTests(unittest.TestCase):
 
     def test_normal_run_caps_pending_alerts_and_records_history(self) -> None:
         config = _config()
-        scraped = pd.DataFrame([{"title": "Backend Engineer"}])
+        config["market_intelligence"] = {"enabled": True, "retention_days": 180}
+        scraped = pd.DataFrame([
+            {"title": "Backend Engineer"},
+            {"title": "Senior Frontend Engineer"},
+        ])
         evaluated = scraped.assign(
-            match_score=10,
-            match_reasons="backend",
-            exclusion_reason=None,
-            matched=True,
+            match_score=[10, 1],
+            match_reasons=["backend", ""],
+            exclusion_reason=[None, "excluded title: frontend"],
+            matched=[True, False],
         )
+        matched = evaluated.iloc[:1].copy()
         pending = pd.DataFrame(
             [
                 {"job_id": f"job-{index}", "title": f"Role {index}"}
@@ -157,6 +162,8 @@ class MainTests(unittest.TestCase):
         ), patch(
             "job_radar.main._selected_searches", return_value=config["searches"]
         ), patch(
+            "job_radar.main.market.selected_market_searches", return_value=[]
+        ), patch(
             "job_radar.main.scrape_state.start_run", return_value=7
         ), patch(
             "job_radar.main.scraper.run_all", return_value=outcome
@@ -165,9 +172,13 @@ class MainTests(unittest.TestCase):
         ), patch(
             "job_radar.main.matcher.evaluate_jobs", return_value=evaluated
         ), patch(
-            "job_radar.main.matcher.select_matches", return_value=evaluated
+            "job_radar.main.matcher.select_matches", return_value=matched
         ), patch(
-            "job_radar.main.dedupe.filter_new", return_value=evaluated
+            "job_radar.main.market.persist_evaluated", return_value=2
+        ) as persist_market, patch(
+            "job_radar.main.market.prune_sightings", return_value=0
+        ), patch(
+            "job_radar.main.dedupe.filter_new", return_value=matched
         ), patch(
             "job_radar.main.dedupe.expire_pending", return_value=0
         ), patch(
@@ -185,6 +196,8 @@ class MainTests(unittest.TestCase):
         self.assertEqual(len(queued), 10)
         self.assertEqual(queued.iloc[0]["job_id"], "job-0")
         self.assertEqual(complete.call_args.kwargs["sent_count"], 10)
+        self.assertEqual(len(persist_market.call_args.args[0]), 2)
+        self.assertEqual(persist_market.call_args.args[1], 7)
         application_automation.assert_called_once_with(
             config["applications"]
         )

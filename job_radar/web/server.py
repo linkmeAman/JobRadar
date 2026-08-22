@@ -20,12 +20,15 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import (
+    application_packets,
     application_tracker,
     auto_apply,
     dedupe,
     document_library,
     environment,
+    funnel,
     main,
+    market,
     storage,
 )
 
@@ -164,17 +167,18 @@ END
 """
 _JOB_STATUSES = {
     "inactive", "expired", "notified", "pending",
-    "applied", "screening", "interview", "offer", "rejected", "withdrawn",
+    *application_tracker.VALID_STATUSES,
 }
-_APPLICATION_STATUSES = {
-    "applied", "screening", "interview", "offer", "rejected", "withdrawn",
-}
+_APPLICATION_STATUSES = set(application_tracker.VALID_STATUSES)
 
 
 def _job_filters(
     status: str | None,
     query: str | None,
     application_status: str | None,
+    triage_status: str | None = None,
+    role_family: str | None = None,
+    minimum_action_priority: int | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     parameters: list[Any] = []
@@ -184,6 +188,9 @@ def _job_filters(
         clauses.append(f"({_DERIVED_STATUS_SQL}) = ?")
         parameters.append(status)
     if application_status and application_status != "all":
+        application_status = application_tracker.STATUS_ALIASES.get(
+            application_status, application_status
+        )
         if application_status == "none":
             clauses.append("a.job_id IS NULL")
         elif application_status == "tracked":
@@ -193,6 +200,22 @@ def _job_filters(
             parameters.append(application_status)
         else:
             raise ValueError("invalid application status")
+    if triage_status and triage_status != "all":
+        if triage_status == "unreviewed":
+            clauses.append("t.job_id IS NULL")
+        elif triage_status in market.TRIAGE_DECISIONS:
+            clauses.append("t.decision = ?")
+            parameters.append(triage_status)
+        else:
+            raise ValueError("invalid triage status")
+    if role_family and role_family != "all":
+        if role_family not in {"backend", "python_backend", "go_backend", "api", "platform"}:
+            raise ValueError("invalid role family")
+        clauses.append("m.role_family = ?")
+        parameters.append(role_family)
+    if minimum_action_priority is not None:
+        clauses.append("COALESCE(m.action_priority, 0) >= ?")
+        parameters.append(max(0, min(int(minimum_action_priority), 100)))
     normalized_query = str(query or "").strip()
     if normalized_query:
         clauses.append(
@@ -215,9 +238,15 @@ def jobs(
     offset: int = 0,
     query: str | None = None,
     application_status: str | None = None,
+    triage_status: str | None = None,
+    role_family: str | None = None,
+    minimum_action_priority: int | None = None,
     sort: str = "newest",
 ) -> list[dict[str, Any]]:
-    where_sql, parameters = _job_filters(status, query, application_status)
+    where_sql, parameters = _job_filters(
+        status, query, application_status, triage_status,
+        role_family, minimum_action_priority,
+    )
     order_sql = {
         "newest": "s.first_seen_at DESC, s.rowid DESC",
         "score": (
@@ -242,10 +271,15 @@ def jobs(
                    s.is_active, a.applied_at, a.status AS application_status,
                    a.last_contact, f.label AS feedback_label, a.notes,
                    a.next_follow_up_at, a.interview_at, a.resume_version,
-                   a.cover_letter_version, a.description_snapshot
+                   a.cover_letter_version, a.description_snapshot,
+                   m.action_priority,m.action_reasons,m.role_family,
+                   t.decision AS triage_status,t.reason AS triage_reason,
+                   a.channel,a.rejection_reason,a.packet_id
             FROM seen_jobs s
             LEFT JOIN applications a ON a.job_id = s.job_id
             LEFT JOIN job_feedback f ON f.job_id = s.job_id
+            LEFT JOIN market_jobs m ON m.job_id = s.job_id
+            LEFT JOIN job_triage t ON t.job_id = s.job_id
             {where_sql}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
@@ -291,6 +325,14 @@ def jobs(
             "resume_version": row[16],
             "cover_letter_version": row[17],
             "description_snapshot": row[18],
+            "action_priority": row[19],
+            "action_reasons": row[20],
+            "role_family": row[21],
+            "triage_status": row[22] or "unreviewed",
+            "triage_reason": row[23],
+            "channel": row[24],
+            "rejection_reason": row[25],
+            "packet_id": row[26],
             "job_url": payload.get("job_url"),
             "city": payload.get("city"),
             "state": payload.get("state"),
@@ -317,11 +359,17 @@ def jobs_page(
     offset: int = 0,
     query: str | None = None,
     application_status: str | None = None,
+    triage_status: str | None = None,
+    role_family: str | None = None,
+    minimum_action_priority: int | None = None,
     sort: str = "newest",
 ) -> dict[str, Any]:
     page_limit = max(1, min(limit, 250))
     page_offset = max(0, offset)
-    where_sql, parameters = _job_filters(status, query, application_status)
+    where_sql, parameters = _job_filters(
+        status, query, application_status, triage_status,
+        role_family, minimum_action_priority,
+    )
     connection = _connection()
     try:
         total = int(
@@ -330,6 +378,8 @@ def jobs_page(
                 SELECT COUNT(*)
                 FROM seen_jobs s
                 LEFT JOIN applications a ON a.job_id = s.job_id
+                LEFT JOIN market_jobs m ON m.job_id = s.job_id
+                LEFT JOIN job_triage t ON t.job_id = s.job_id
                 {where_sql}
                 """,
                 parameters,
@@ -344,6 +394,9 @@ def jobs_page(
             offset=page_offset,
             query=query,
             application_status=application_status,
+            triage_status=triage_status,
+            role_family=role_family,
+            minimum_action_priority=minimum_action_priority,
             sort=sort,
         ),
         "total": total,
@@ -580,8 +633,38 @@ class RequestHandler(BaseHTTPRequestHandler):
                     offset=int(query.get("offset", [0])[0]),
                     query=query.get("q", [None])[0],
                     application_status=query.get("application_status", [None])[0],
+                    triage_status=query.get("triage_status", [None])[0],
+                    role_family=query.get("role_family", [None])[0],
+                    minimum_action_priority=(
+                        int(query["minimum_action_priority"][0])
+                        if "minimum_action_priority" in query else None
+                    ),
                     sort=query.get("sort", ["newest"])[0],
                 ))
+            elif parsed.path == "/api/today":
+                if not self._guard():
+                    return
+                self._json({"items": market.today(), "limit": 8})
+            elif parsed.path == "/api/market/summary":
+                if not self._guard():
+                    return
+                query = parse_qs(parsed.query)
+                self._json(market.summary(
+                    int(query.get("window", [30])[0]),
+                    query.get("role_family", [None])[0],
+                ))
+            elif parsed.path == "/api/market/skills":
+                if not self._guard():
+                    return
+                query = parse_qs(parsed.query)
+                self._json(market.skills(
+                    int(query.get("window", [30])[0]),
+                    query.get("role_family", [None])[0],
+                ))
+            elif parsed.path == "/api/applications/funnel":
+                if not self._guard():
+                    return
+                self._json(funnel.metrics())
             elif parsed.path == "/api/runs":
                 if not self._guard():
                     return
@@ -593,7 +676,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/metrics":
                 if not self._guard():
                     return
-                self._json(dedupe.metrics())
+                self._json({**dedupe.metrics(), **funnel.metrics()})
             elif parsed.path == "/api/documents":
                 if not self._guard():
                     return
@@ -608,6 +691,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                         status=query.get("status", [None])[0],
                     )
                 )
+            elif parsed.path.startswith("/api/application-packets/"):
+                if not self._guard():
+                    return
+                packet_id = unquote(parsed.path.rsplit("/", 1)[-1])
+                self._json(application_packets.get_packet(packet_id))
             elif parsed.path == "/health":
                 health = _health()
                 self._json(
@@ -647,6 +735,55 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         parts = [unquote(value) for value in path.strip("/").split("/")]
         if (
+            len(parts) == 4
+            and parts[:2] == ["api", "application-packets"]
+            and parts[3] == "approve"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                packet = application_packets.approve_packet(parts[2])
+                _audit("application_packet_approved", packet["job_id"], {"packet_id": packet["packet_id"]})
+                self._json(packet, HTTPStatus.ACCEPTED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if (
+            len(parts) == 4
+            and parts[:2] == ["api", "jobs"]
+            and parts[3] == "application-packet"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                config = main.load_config()
+                resume = config["resume"]
+                packet = application_packets.create_packet(
+                    parts[2], resume.get("paths") or resume["path"],
+                    resume_version=str((self._body()).get("resume_version") or "") or None,
+                )
+                _audit("application_packet_created", packet["job_id"], {"packet_id": packet["packet_id"]})
+                self._json(packet, HTTPStatus.CREATED)
+            except (ValueError, RuntimeError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if (
+            len(parts) == 4
+            and parts[:2] == ["api", "jobs"]
+            and parts[3] == "submitted"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                result = application_packets.mark_manually_submitted(
+                    parts[2], channel=str(self._body().get("channel", "cold"))
+                )
+                _audit("application_manually_submitted", result["job_id"], result)
+                self._json(result, HTTPStatus.CREATED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if (
             len(parts) == 5
             and parts[:2] == ["api", "jobs"]
             and parts[3:] == ["application-queue", "retry"]
@@ -668,6 +805,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self._guard(mutating=True):
                 return
             try:
+                if str(main.load_config().get("applications", {}).get("submission_mode", "review_required")) != "autonomous":
+                    raise ValueError("application queue requires an approved packet")
                 item = auto_apply.queue_job(parts[2], source="web")
                 _audit("application_queued", item["job_id"], {})
                 self._json(item, HTTPStatus.ACCEPTED)
@@ -716,6 +855,43 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         path = urlsplit(self.path).path
         parts = [unquote(value) for value in path.strip("/").split("/")]
+        if (
+            len(parts) == 3
+            and parts[:2] == ["api", "application-packets"]
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                packet = application_packets.update_packet(parts[2], self._body())
+                _audit("application_packet_updated", packet["job_id"], {"packet_id": packet["packet_id"]})
+                self._json(packet)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if (
+            len(parts) == 4
+            and parts[:2] == ["api", "jobs"]
+            and parts[3] == "triage"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                result = market.set_triage(
+                    parts[2], str(body.get("decision", "")),
+                    reason=body.get("reason"), notes=str(body.get("notes", "")),
+                )
+                if result["decision"] == "apply":
+                    config = main.load_config()
+                    resume = config["resume"]
+                    result["application_packet"] = application_packets.create_packet(
+                        result["job_id"], resume.get("paths") or resume["path"]
+                    )
+                _audit("job_triaged", result["job_id"], body)
+                self._json(result)
+            except (ValueError, RuntimeError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
         if len(parts) == 3 and parts[:2] == ["api", "documents"]:
             if not self._guard(mutating=True):
                 return
@@ -795,6 +971,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 "interview_at",
                 "resume_version",
                 "cover_letter_version",
+                "channel",
+                "rejection_reason",
             }
             details = {key: body[key] for key in detail_keys if key in body}
             if details:

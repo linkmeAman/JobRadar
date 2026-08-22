@@ -1,8 +1,9 @@
 # Job Radar Technical Reference
 
-Job Radar is a Python 3.14+ scheduled job-discovery pipeline. It builds
-resume-aligned searches, gathers listings from multiple providers, ranks and
-deduplicates them, sends Telegram alerts, and tracks applications in SQLite.
+Job Radar is a Python 3.14+ job-search workflow. It combines resume-aligned
+discovery with an independent backend/platform market sample, stores every
+evaluated listing, prioritizes a daily decision queue, prepares local evidence
+packets, and tracks the complete hiring funnel in SQLite.
 
 ## Runtime flow
 
@@ -31,7 +32,8 @@ flowchart LR
     resume --> match[Matching and optional semantic score]
     sources --> match
     match --> db[SQLite dedupe and pending queue]
-    db --> telegram[Telegram alerts]
+    db --> market[market trends and Today queue]
+    market --> telegram[daily digest and urgent alerts]
     db --> outbox[application outbox]
     outbox --> worker[signed webhook worker]
     worker --> apps[application status]
@@ -56,6 +58,9 @@ dedupe.py               job identity, delivery state, and feedback
 application_tracker.py  Telegram commands and follow-up reminders
 auto_apply.py            application outbox, retries, leases, webhook dispatch
 application_worker.py    independent asynchronous queue consumer
+market.py                 market storage, local extraction, triage, and trends
+application_packets.py    truthful evidence packets and approval gate
+funnel.py                 stage conversion and cohort analytics
 opportunity.py           freshness and direct-source opportunity ranking
 notifier.py             Telegram Bot API transport and formatting
 run_lock.py             single-instance protection

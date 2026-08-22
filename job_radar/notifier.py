@@ -166,9 +166,9 @@ def job_reply_markup(row: pd.Series) -> dict[str, Any] | None:
     prefix = str(job_id)[:12]
     keyboard = [
         [
-            {"text": "Apply", "callback_data": f"jr:applied:{prefix}"},
-            {"text": "Save", "callback_data": f"jr:relevant:{prefix}"},
-            {"text": "Reject", "callback_data": f"jr:irrelevant:{prefix}"},
+            {"text": "Apply", "callback_data": f"jr:apply:{prefix}"},
+            {"text": "Save", "callback_data": f"jr:save:{prefix}"},
+            {"text": "Reject", "callback_data": f"jr:reject:{prefix}"},
         ],
         [{"text": "Contacted", "callback_data": f"jr:contacted:{prefix}"}],
     ]
@@ -176,7 +176,7 @@ def job_reply_markup(row: pd.Series) -> dict[str, Any] | None:
     if _is_present(job_url):
         keyboard[-1].append({"text": "Open job", "url": str(job_url)})
     keyboard.append(
-        [{"text": "Show fewer like this", "callback_data": f"jr:irrelevant:{prefix}"}]
+        [{"text": "Show fewer like this", "callback_data": f"jr:reject:{prefix}"}]
     )
     return {"inline_keyboard": keyboard}
 

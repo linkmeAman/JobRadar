@@ -1,0 +1,128 @@
+"""Tests for market persistence, extraction, analytics, and daily triage."""
+
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from job_radar import dedupe, market
+
+
+class MarketTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.original_path = dedupe.DATABASE_PATH
+        dedupe.DATABASE_PATH = Path(self.temporary_directory.name) / "jobs.db"
+
+    def tearDown(self) -> None:
+        dedupe.DATABASE_PATH = self.original_path
+        self.temporary_directory.cleanup()
+
+    def _jobs(self, count: int = 1) -> pd.DataFrame:
+        rows = []
+        for index in range(count):
+            rows.append({
+                "title": "Python Backend Engineer",
+                "company": "Acme" if index < 3 else f"Company {index}",
+                "site": "ats:greenhouse",
+                "job_url": f"https://example.test/jobs/{index}",
+                "description": "Required Python, Kubernetes and AWS experience. " * 4,
+                "date_posted": datetime.now(timezone.utc).isoformat(),
+                "country_eligible": True,
+                "country_eligibility": "India",
+                "required_experience": 3,
+                "match_score": 12 - index / 10,
+                "match_reasons": "backend, python",
+                "opportunity_score": 80,
+                "matched": True,
+                "_search_name": "market_python_backend",
+            })
+        return market.add_action_scores(pd.DataFrame(rows))
+
+    def test_token_aware_versioned_extraction(self) -> None:
+        requirements = market.extract_requirements(
+            "We use Google products. Required: Golang and Kubernetes experience. " * 3
+        )
+        terms = {item["normalized_term"]: item for item in requirements}
+        self.assertIn("go", terms)
+        self.assertEqual(terms["go"]["requirement_type"], "required")
+        self.assertIn("kubernetes", terms)
+        self.assertNotIn("gcp", terms)
+        self.assertTrue(all(item["extractor_version"] == market.EXTRACTOR_VERSION for item in requirements))
+
+    def test_persists_all_jobs_sightings_and_company_bounded_today(self) -> None:
+        jobs = self._jobs(10)
+        dedupe.filter_new(jobs)
+        self.assertEqual(market.persist_evaluated(jobs, 7), 10)
+        self.assertEqual(market.persist_evaluated(jobs, 7), 10)
+
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM market_jobs").fetchone()[0], 10)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM job_sightings").fetchone()[0], 10)
+            self.assertGreater(connection.execute("SELECT COUNT(*) FROM job_requirements").fetchone()[0], 0)
+        finally:
+            connection.close()
+        today = market.today()
+        self.assertEqual(len(today), 8)
+        self.assertLessEqual(sum(item["company"] == "Acme" for item in today), 2)
+
+    def test_triage_requires_reason_and_removes_job_from_today(self) -> None:
+        jobs = self._jobs()
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        job_id = dedupe.job_id_for(jobs.iloc[0])
+        with self.assertRaisesRegex(ValueError, "require a valid reason"):
+            market.set_triage(job_id, "reject")
+        decision = market.set_triage(job_id, "reject", reason="stack")
+        self.assertEqual(decision["decision"], "reject")
+        self.assertEqual(market.today(), [])
+
+    def test_analytics_report_posting_and_employer_frequency(self) -> None:
+        jobs = self._jobs(4)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 2)
+        result = market.skills(30, "python_backend")
+        python = next(item for item in result["items"] if item["term"] == "python")
+        self.assertEqual(python["postings"], 4)
+        self.assertEqual(python["companies"], 2)
+        self.assertEqual(result["description_coverage"], 1.0)
+
+    def test_prune_is_daily_and_forceable(self) -> None:
+        old = datetime.now(timezone.utc) - timedelta(days=181)
+        jobs = self._jobs()
+        market.persist_evaluated(jobs, 3, now=old)
+        self.assertEqual(market.prune_sightings(180, force=True), 1)
+        self.assertEqual(market.prune_sightings(180), 0)
+
+    def test_digest_and_urgent_claims_are_restart_safe(self) -> None:
+        before = datetime(2026, 8, 22, 3, 29, tzinfo=timezone.utc)
+        due = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
+        self.assertFalse(market.digest_due(now=before))
+        self.assertTrue(market.digest_due(now=due))
+        market.mark_digest_sent(now=due)
+        self.assertFalse(market.digest_due(now=due))
+        self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
+        self.assertEqual(market.claim_urgent(["one", "two"]), set())
+
+    def test_urgent_requires_every_quality_condition(self) -> None:
+        jobs = self._jobs()
+        self.assertEqual(len(market.urgent_jobs(jobs, 75)), 1)
+        jobs.loc[0, "description"] = None
+        self.assertTrue(market.urgent_jobs(jobs, 75).empty)
+
+    def test_legacy_backfill_is_idempotent(self) -> None:
+        jobs = self._jobs()
+        dedupe.filter_new(jobs)
+        self.assertEqual(market.backfill_seen_jobs(), 1)
+        self.assertEqual(market.backfill_seen_jobs(), 1)
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM market_jobs").fetchone()[0], 1)
+        finally:
+            connection.close()

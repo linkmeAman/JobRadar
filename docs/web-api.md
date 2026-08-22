@@ -77,6 +77,9 @@ Query parameters:
 - `status`: optional exact derived state: `inactive`, an application status,
   `expired`, `notified`, or `pending`; `all` disables filtering;
 - `application_status`: application state, `none`, `tracked`, or `all`;
+- `triage_status`: `unreviewed` or a structured triage decision;
+- `role_family`: backend, Python backend, Go backend, API, or platform;
+- `minimum_action_priority`: integer from 0 through 100;
 - `q`: case-insensitive title/company search text;
 - `sort`: `newest`, `score`, or `company`;
 - `limit`: integer clamped to 1 through 250; default 100;
@@ -89,7 +92,8 @@ Filtering, sorting, counting, and pagination happen in SQLite. The response is:
 ```
 
 Each item contains identity, source, derived state, application data, feedback,
-location, fit and opportunity scores/reasons, description, URL, posting date,
+location, fit, opportunity, and action-priority scores/reasons, triage state,
+role family, description, URL, posting date,
 and salary fields. `sort=score` prefers opportunity score and falls back to fit
 score for older rows.
 
@@ -105,8 +109,23 @@ Returns up to 10,000 manual trigger records, newest first.
 
 ### `GET /api/metrics`
 
-Returns aggregate feedback precision, alert-to-application conversion,
-duplicate rate, and supporting event counts.
+Returns legacy delivery metrics plus recruiter screens, triage completion,
+alert-to-submission time, funnel conversions, and source/channel/resume/cohort
+breakdowns.
+
+### Conversion workflow
+
+- `GET /api/today` returns at most eight company-bounded decisions.
+- `PATCH /api/jobs/{job_id}/triage` stores a structured decision; `apply`
+  creates a draft packet.
+- `GET /api/market/summary` and `GET /api/market/skills` accept `window` and
+  `role_family` filters and report description coverage plus employer breadth.
+- `GET /api/applications/funnel` returns stage and cohort metrics.
+- `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
+- `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
+- `POST /api/application-packets/{packet_id}/approve` is the only review-mode
+  transition into the application queue.
+- `POST /api/jobs/{job_id}/submitted` records a manual submission and channel.
 
 ### Application queue
 
@@ -115,13 +134,12 @@ query parameters are `status` and `limit` (maximum 1,000).
 
 The Applications page displays these rows, supports status filtering, and
 offers Retry only for `needs_review`, `failed`, and `cancelled` items. The Jobs
-page displays opportunity scores and lets an unqueued job be added to the
-application queue. A submitted queue row has a null `last_error`; the backend
+page displays action priority and prepares an evidence packet. A submitted
+queue row has a null `last_error`; the backend
 response message remains available in `application_attempts` for auditing.
 
-`POST /api/jobs/{job_id}/application-queue` idempotently queues a stored job and
-returns HTTP 202. The separate worker performs submission; this route does not
-send personal data or mark the job applied.
+`POST /api/jobs/{job_id}/application-queue` is retained only for explicit
+`autonomous` mode. Review mode rejects it; packet approval queues instead.
 
 After fixing a review or terminal failure,
 `POST /api/jobs/{job_id}/application-queue/retry` explicitly returns it to the
@@ -179,22 +197,24 @@ one or more supported actions:
 ```json
 {
   "active": true,
-  "application_status": "screening",
+  "application_status": "recruiter_screen",
   "contacted": true,
   "notes": "Recruiter call complete",
   "next_follow_up_at": "2026-08-28T09:00:00+05:30",
   "interview_at": null,
   "resume_version": "backend-v3",
-  "cover_letter_version": "acme-v1"
+  "channel": "referral",
+  "rejection_reason": null
 }
 ```
 
 Rules:
 
 - `active` must be JSON boolean;
-- `application_status` must be `applied`, `screening`, `interview`, `offer`,
-  `rejected`, or `withdrawn`;
-- non-`applied` status changes require an existing application;
+- `application_status` uses canonical planned/submitted/screen/assessment/
+  interview/hiring-manager/final/offer/rejected/withdrawn/ghosted stages;
+- legacy `applied`, `screening`, and `interview` inputs map to canonical stages;
+- stage changes require an existing application;
 - `contacted` acts only when exactly `true`;
 - detail updates require an existing application;
 - unknown body keys are ignored, but at least one recognized action is needed;

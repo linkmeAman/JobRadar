@@ -120,6 +120,26 @@ Static ATS targets contain:
 
 Discovered companies are merged with this list at run time.
 
+## Market workflow and notifications
+
+### `market_intelligence`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Persist all evaluated jobs and run the independent market sample. |
+| `interval_hours` | `6` | Minimum interval between market sampling attempts. |
+| `searches_per_run` | `2` | Rotating backend/platform role searches per due attempt. |
+| `site_name` | `[linkedin, naukri]` | Providers used for independent India sampling. |
+| `retention_days` | `180` | Detailed sighting retention; canonical jobs remain. |
+
+`workflow.daily_capacity` defaults to eight decisions and
+`workflow.company_limit` defaults to two roles from one company per day.
+
+`notifications.mode` is `digest_urgent` by default. The daily digest uses
+`digest_hour: 9` and `timezone: Asia/Kolkata`; immediate delivery additionally
+requires a direct source, complete description, country eligibility, a posting
+age of at most 24 hours, and `urgent_priority` (default 75).
+
 ## Applications, monitoring, backups, and semantic scoring
 
 ### `applications`
@@ -127,11 +147,14 @@ Discovered companies are merged with this list at run time.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` when section is used | Enables command polling and reminder checks. |
+| `submission_mode` | `review_required` | `disabled`, approval-gated `review_required`, or explicit `autonomous`. |
 | `stale_after_days` | `7` | No-contact age before an active application is stale. |
 | `reminder_interval_hours` | `24` | Minimum interval between reminder checks. |
 | `max_reminders_per_message` | `10` | Maximum application rows in one reminder. |
 
-`applications.autonomous` controls the durable application worker:
+`applications.autonomous` controls worker policy and retry behavior. Automatic
+eligibility queueing runs only in explicit `autonomous` submission mode;
+approved packets may still be consumed by the worker in `review_required` mode.
 
 | Key | Default | Meaning |
 |---|---|---|

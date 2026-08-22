@@ -71,7 +71,7 @@ class ApplicationTrackerTests(unittest.TestCase):
             connection.close()
         self.assertEqual(
             application,
-            (first_time.isoformat(), "applied", first_time.isoformat()),
+            (first_time.isoformat(), "submitted", first_time.isoformat()),
         )
         self.assertEqual(feedback, ("applied",))
 
