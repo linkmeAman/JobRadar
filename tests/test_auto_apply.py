@@ -62,19 +62,20 @@ class AutoApplyTests(unittest.TestCase):
         assert item is not None
         self.assertEqual(item["status"], "submitted")
         self.assertEqual(item["external_id"], "external-7")
+        self.assertIsNone(item["last_error"])
         connection = sqlite3.connect(dedupe.DATABASE_PATH)
         try:
             application = connection.execute(
                 "SELECT status FROM applications WHERE job_id = ?", (self.job_id,)
             ).fetchone()
             attempt = connection.execute(
-                "SELECT status FROM application_attempts WHERE job_id = ?",
+                "SELECT status, message FROM application_attempts WHERE job_id = ?",
                 (self.job_id,),
             ).fetchone()
         finally:
             connection.close()
         self.assertEqual(application, ("applied",))
-        self.assertEqual(attempt, ("submitted",))
+        self.assertEqual(attempt, ("submitted", "accepted"))
 
     def test_eligible_policy_only_queues_allowed_high_quality_jobs(self) -> None:
         settings = {

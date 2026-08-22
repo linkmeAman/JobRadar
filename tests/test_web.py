@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from job_radar import dedupe, document_library
+from job_radar import auto_apply, dedupe, document_library
 from job_radar.web import server
 
 
@@ -43,6 +43,8 @@ class WebStateTests(unittest.TestCase):
                         "job_url": "https://example.test/1",
                         "match_score": 10,
                         "match_reasons": "backend, python",
+                        "opportunity_score": 74,
+                        "opportunity_reasons": "fit 43/65, direct board +7",
                     }
                 ]
             )
@@ -134,6 +136,62 @@ class WebStateTests(unittest.TestCase):
             web_server.shutdown()
             web_server.server_close()
             thread.join(timeout=2)
+
+    def test_application_queue_http_endpoints(self) -> None:
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
+        job_id = server.jobs()[0]["job_id"]
+        try:
+            request = Request(
+                f"{base_url}/api/jobs/{job_id}/application-queue",
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                self.assertEqual(response.status, 202)
+                queued = json.loads(response.read())
+            self.assertEqual(queued["status"], "queued")
+            self.assertEqual(queued["source"], "web")
+
+            with urlopen(f"{base_url}/api/application-queue") as response:
+                queue = json.loads(response.read())
+            self.assertEqual(len(queue), 1)
+            self.assertEqual(queue[0]["job_id"], job_id)
+
+            processed = auto_apply.process_one(
+                {"autonomous": {"enabled": True}}
+            )
+            assert processed is not None
+            self.assertEqual(processed["status"], "needs_review")
+
+            request = Request(
+                f"{base_url}/api/jobs/{job_id}/application-queue/retry",
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                self.assertEqual(response.status, 202)
+                retried = json.loads(response.read())
+            self.assertEqual(retried["status"], "queued")
+            self.assertEqual(retried["attempts"], 0)
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
+
+    def test_static_ui_exposes_opportunity_and_queue_controls(self) -> None:
+        html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Application queue", html)
+        self.assertIn("Opportunity", html)
+        self.assertIn("Queue application", html)
+        self.assertIn("/api/application-queue", html)
 
     def test_jobs_page_supports_server_side_search_and_pagination(self) -> None:
         page = server.jobs_page(query="backend", limit=1, offset=0)

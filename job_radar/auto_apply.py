@@ -296,6 +296,9 @@ def _finish(
                 available_at = (now + timedelta(minutes=delay)).isoformat()
         if status not in TERMINAL_STATUSES | {"retry"}:
             raise ValueError(f"invalid submission status: {status}")
+        last_error = (
+            None if status == "submitted" else result.message[:1000] or None
+        )
         with connection:
             connection.execute(
                 """
@@ -308,7 +311,7 @@ def _finish(
                 (
                     status,
                     available_at,
-                    result.message[:1000] or None,
+                    last_error,
                     result.external_id,
                     now.isoformat(),
                     job_id,

@@ -113,6 +113,12 @@ duplicate rate, and supporting event counts.
 `GET /api/application-queue` returns up to 250 queue rows by default. Optional
 query parameters are `status` and `limit` (maximum 1,000).
 
+The Applications page displays these rows, supports status filtering, and
+offers Retry only for `needs_review`, `failed`, and `cancelled` items. The Jobs
+page displays opportunity scores and lets an unqueued job be added to the
+application queue. A submitted queue row has a null `last_error`; the backend
+response message remains available in `application_attempts` for auditing.
+
 `POST /api/jobs/{job_id}/application-queue` idempotently queues a stored job and
 returns HTTP 202. The separate worker performs submission; this route does not
 send personal data or mark the job applied.
