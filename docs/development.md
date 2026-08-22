@@ -33,6 +33,7 @@ Examples:
 python -m unittest tests.test_matcher -v
 python -m unittest tests.test_sources -v
 python -m unittest tests.test_web -v
+python -m unittest tests.test_document_library -v
 python -m unittest tests.test_storage -v
 ```
 

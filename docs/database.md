@@ -36,6 +36,8 @@ SQLite's backup API and produces a consistent database image.
 | `audit_log` | Web mutation actor, action, job ID, JSON details, and time. |
 | `scraper_health` | Scrapling adaptive parser health events. |
 | `discovered_companies` | ATS provider/slug cache and discovery/scrape timestamps. |
+| `documents` | Uploaded-file metadata, processing state/error, content hash, and scraping opt-in flag. |
+| `document_keywords` | Extracted or manual phrases, extraction scores, and review-enabled flags. |
 | `schema_version` | Applied compatibility schema version records. |
 
 Most timestamps are stored as UTC ISO-8601 strings. A few SQLite-generated
@@ -80,8 +82,9 @@ successful Telegram response writes `notified_at`. Jobs older than
 `matching.pending_expiry_days` expire and stop retrying.
 
 There is no automatic purge for delivered jobs, applications, event tables,
-run history, audit records, or discovered companies. Plan periodic archival if
-database growth becomes significant.
+run history, audit records, or discovered companies. Deleting a managed
+document removes its keyword rows and stored source file. Plan periodic
+archival if database growth becomes significant.
 
 ## Schema migration model
 

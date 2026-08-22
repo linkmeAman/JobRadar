@@ -27,11 +27,12 @@ prompts for a token after a 401 response and stores it in browser local storage.
 The token is optional for loopback-only serving and mandatory when the server
 binds to any non-loopback address.
 
-POST and PATCH requests reject an `Origin` whose authority differs from the
-request `Host`. Requests without an `Origin` header are accepted, so bearer
+POST, PATCH, and DELETE requests reject an `Origin` whose authority differs
+from the request `Host`. Requests without an `Origin` header are accepted, so bearer
 authentication remains important when the server is reachable by other hosts.
 
-JSON request bodies must be objects and cannot exceed 10,000 bytes.
+JSON request bodies must be objects and cannot exceed 10,000 bytes. Document
+uploads use `multipart/form-data` and allow one supported file up to 25 MiB.
 
 ## Endpoints
 
@@ -104,6 +105,37 @@ Returns up to 10,000 manual trigger records, newest first.
 
 Returns aggregate feedback precision, alert-to-application conversion,
 duplicate rate, and supporting event counts.
+
+### Document library
+
+`GET /api/documents` returns documents newest first, including processing
+state, errors, the `use_for_scraping` flag, and nested keyword rows.
+
+`POST /api/documents` accepts exactly one multipart field named `document`.
+PDF, DOCX, Markdown, and UTF-8 text files are accepted. A valid upload is stored
+in the queued state, returns HTTP 202, and is processed by a single background
+worker. Interrupted queued/processing work is resumed when the UI server
+starts.
+
+`PATCH /api/documents/{document_id}` accepts:
+
+```json
+{"use_for_scraping": true}
+```
+
+Keyword review routes are:
+
+- `POST /api/documents/{document_id}/keywords` with `keyword` and optional
+  boolean `enabled`;
+- `PATCH /api/documents/{document_id}/keywords/{keyword_id}` with `keyword`,
+  `enabled`, or both;
+- `DELETE /api/documents/{document_id}/keywords/{keyword_id}`;
+- `DELETE /api/documents/{document_id}` to remove its source file and all
+  keywords.
+
+Extracted candidates start disabled. Only enabled keywords belonging to a
+ready document with `use_for_scraping` enabled are loaded into the next scraper
+run. All mutations write audit-log events.
 
 ### `POST /api/triggers`
 

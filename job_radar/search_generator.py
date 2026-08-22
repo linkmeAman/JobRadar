@@ -31,6 +31,11 @@ def generate_searches(
 
     profile_roles = [str(role).lower() for role in profile.get("roles", [])]
     profile_skills = {str(skill).lower() for skill in profile.get("skills", [])}
+    document_keywords = [
+        str(keyword).strip().lower()
+        for keyword in profile.get("document_keywords", [])
+        if str(keyword).strip()
+    ]
     always_run: list[dict[str, Any]] = []
     for configured in configured_searches:
         if not configured.get("always_run"):
@@ -88,7 +93,16 @@ def generate_searches(
         ][:3]
         if not skills:
             skills = list(candidates[:2])
-        search_term = " ".join([role, *skills])
+        base_terms = [role, *skills]
+        base_text = " ".join(base_terms).lower()
+        supplemental: list[str] = []
+        for keyword in document_keywords:
+            if keyword in base_text or keyword in supplemental:
+                continue
+            supplemental.append(keyword)
+            if len(supplemental) == 3:
+                break
+        search_term = " ".join([*base_terms, *supplemental])
         generated.append(
             {
                 "name": f"resume_{_slug(role)}",

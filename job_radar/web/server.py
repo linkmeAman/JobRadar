@@ -11,13 +11,22 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import application_tracker, dedupe, environment, main, storage
+from .. import (
+    application_tracker,
+    dedupe,
+    document_library,
+    environment,
+    main,
+    storage,
+)
 
 STATIC_DIR = Path(__file__).with_name("static")
 
@@ -447,11 +456,17 @@ class JobRadarServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int]):
         self.trigger_executor = ThreadPoolExecutor(max_workers=1)
+        self.document_executor = ThreadPoolExecutor(max_workers=1)
         self.last_trigger_at = 0.0
         super().__init__(address, RequestHandler)
+        for document_id in document_library.pending_document_ids():
+            self.document_executor.submit(
+                document_library.process_document, document_id
+            )
 
     def server_close(self) -> None:
         self.trigger_executor.shutdown(wait=False, cancel_futures=True)
+        self.document_executor.shutdown(wait=False, cancel_futures=True)
         super().server_close()
 
 
@@ -506,6 +521,37 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("request body must be a JSON object")
         return value
 
+    def _uploaded_document(self) -> tuple[str, bytes]:
+        content_type = self.headers.get("Content-Type", "")
+        if not content_type.lower().startswith("multipart/form-data;"):
+            raise ValueError("document upload must use multipart/form-data")
+        length = int(self.headers.get("Content-Length", 0))
+        maximum = document_library.MAX_UPLOAD_BYTES + 1024 * 1024
+        if length <= 0 or length > maximum:
+            raise ValueError("document exceeds the 25 MiB upload limit")
+        raw = self.rfile.read(length)
+        message = BytesParser(policy=policy.default).parsebytes(
+            (
+                f"Content-Type: {content_type}\r\n"
+                "MIME-Version: 1.0\r\n\r\n"
+            ).encode("utf-8")
+            + raw
+        )
+        uploads = [
+            part
+            for part in message.iter_parts()
+            if part.get_content_disposition() == "form-data"
+            and part.get_param("name", header="content-disposition") == "document"
+            and part.get_filename()
+        ]
+        if len(uploads) != 1:
+            raise ValueError("provide exactly one document upload")
+        filename = str(uploads[0].get_filename())
+        content = uploads[0].get_payload(decode=True)
+        if not isinstance(content, bytes):
+            raise ValueError("could not read uploaded document")
+        return filename, content
+
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         if parsed.path == "/":
@@ -540,6 +586,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json(dedupe.metrics())
+            elif parsed.path == "/api/documents":
+                if not self._guard():
+                    return
+                self._json(document_library.list_documents())
             elif parsed.path == "/health":
                 health = _health()
                 self._json(
@@ -552,7 +602,54 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error(str(exc), HTTPStatus.BAD_REQUEST)
 
     def do_POST(self) -> None:
-        if self.path != "/api/triggers":
+        path = urlsplit(self.path).path
+        if path == "/api/documents":
+            if not self._guard(mutating=True):
+                return
+            try:
+                filename, content = self._uploaded_document()
+                document = document_library.create_document(filename, content)
+                self.server.document_executor.submit(
+                    document_library.process_document,
+                    document["document_id"],
+                )
+                _audit(
+                    "document_uploaded",
+                    None,
+                    {
+                        "document_id": document["document_id"],
+                        "original_name": document["original_name"],
+                        "size_bytes": document["size_bytes"],
+                    },
+                )
+                self._json(document, HTTPStatus.ACCEPTED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+
+        parts = [unquote(value) for value in path.strip("/").split("/")]
+        if len(parts) == 4 and parts[:2] == ["api", "documents"] and parts[3] == "keywords":
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                enabled = body.get("enabled", True)
+                if not isinstance(enabled, bool):
+                    raise ValueError("enabled must be true or false")
+                keyword = document_library.add_keyword(
+                    parts[2], str(body.get("keyword", "")), enabled=enabled
+                )
+                _audit(
+                    "document_keyword_added",
+                    None,
+                    {"document_id": parts[2], "keyword_id": keyword["keyword_id"]},
+                )
+                self._json(keyword, HTTPStatus.CREATED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+
+        if path != "/api/triggers":
             self._error("not found", HTTPStatus.NOT_FOUND)
             return
         if not self._guard(mutating=True):
@@ -571,13 +668,61 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_PATCH(self) -> None:
+        path = urlsplit(self.path).path
+        parts = [unquote(value) for value in path.strip("/").split("/")]
+        if len(parts) == 3 and parts[:2] == ["api", "documents"]:
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                enabled = body.get("use_for_scraping")
+                if not isinstance(enabled, bool):
+                    raise ValueError("use_for_scraping must be true or false")
+                document = document_library.set_document_enabled(parts[2], enabled)
+                _audit(
+                    "document_updated",
+                    None,
+                    {"document_id": parts[2], "use_for_scraping": enabled},
+                )
+                self._json(document)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if (
+            len(parts) == 5
+            and parts[:2] == ["api", "documents"]
+            and parts[3] == "keywords"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                enabled = body.get("enabled")
+                if enabled is not None and not isinstance(enabled, bool):
+                    raise ValueError("enabled must be true or false")
+                keyword = document_library.update_keyword(
+                    parts[2],
+                    int(parts[4]),
+                    keyword=(str(body["keyword"]) if "keyword" in body else None),
+                    enabled=enabled,
+                )
+                _audit(
+                    "document_keyword_updated",
+                    None,
+                    {"document_id": parts[2], "keyword_id": int(parts[4])},
+                )
+                self._json(keyword)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+
         prefix = "/api/jobs/"
-        if not self.path.startswith(prefix):
+        if not path.startswith(prefix):
             self._error("not found", HTTPStatus.NOT_FOUND)
             return
         if not self._guard(mutating=True):
             return
-        job_id = unquote(self.path[len(prefix) :]).strip()
+        job_id = unquote(path[len(prefix) :]).strip()
         try:
             body = self._body()
             response: dict[str, Any] = {"job_id": job_id}
@@ -618,6 +763,35 @@ class RequestHandler(BaseHTTPRequestHandler):
         except sqlite3.Error as exc:
             self._error(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def do_DELETE(self) -> None:
+        path = urlsplit(self.path).path
+        parts = [unquote(value) for value in path.strip("/").split("/")]
+        if not self._guard(mutating=True):
+            return
+        try:
+            if len(parts) == 3 and parts[:2] == ["api", "documents"]:
+                document_library.delete_document(parts[2])
+                _audit("document_deleted", None, {"document_id": parts[2]})
+                self._json({"document_id": parts[2], "deleted": True})
+                return
+            if (
+                len(parts) == 5
+                and parts[:2] == ["api", "documents"]
+                and parts[3] == "keywords"
+            ):
+                keyword_id = int(parts[4])
+                document_library.delete_keyword(parts[2], keyword_id)
+                _audit(
+                    "document_keyword_deleted",
+                    None,
+                    {"document_id": parts[2], "keyword_id": keyword_id},
+                )
+                self._json({"keyword_id": keyword_id, "deleted": True})
+                return
+            self._error("not found", HTTPStatus.NOT_FOUND)
+        except (ValueError, sqlite3.Error) as exc:
+            self._error(str(exc))
+
     def _static(self, name: str) -> None:
         if name != "index.html":
             self._error("not found", HTTPStatus.NOT_FOUND)
@@ -635,6 +809,9 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 def run_server(host: str = "127.0.0.1", port: int = 8765) -> None:
     environment.load_env_file()
+    document_library.DOCUMENTS_DIR = Path(
+        os.environ.get("JOB_RADAR_DOCUMENTS_PATH", "data/documents")
+    )
     nonlocal_bind = host not in {"127.0.0.1", "localhost", "::1"}
     if nonlocal_bind:
         if os.environ.get("JOB_RADAR_ALLOW_NONLOCAL_UI") != "1":

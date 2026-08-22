@@ -147,13 +147,15 @@ Optional path and UI settings:
 - `JOB_RADAR_CONFIG_PATH`: configuration file (default `config.yaml`).
 - `JOB_RADAR_DATABASE_PATH`: SQLite database (default `data/jobs.db`).
 - `JOB_RADAR_LOCK_PATH`: run lock (default `data/job-radar.lock`).
+- `JOB_RADAR_DOCUMENTS_PATH`: uploaded document storage (default
+  `data/documents`).
 - `JOB_RADAR_UI_TOKEN`: bearer token for UI API requests when set; required
   whenever the UI binds outside loopback.
 
 ## Local UI
 
-The UI is a localhost-only, standard-library report page. Use the four tabs to
-navigate between Dashboard, Jobs, Applications, and History:
+The UI is a localhost-only, standard-library report page. Use the five tabs to
+navigate between Dashboard, Jobs, Applications, Documents, and History:
 
 - **Dashboard** gives the current counts, five most recent jobs, and the latest
   run summary.
@@ -164,6 +166,9 @@ navigate between Dashboard, Jobs, Applications, and History:
   contacted.
 - **Applications** shows tracked applications and highlights follow-ups due
   after seven days without contact.
+- **Documents** accepts PDF, DOCX, Markdown, and UTF-8 text uploads. Docling and
+  Tesseract extract text, KeyBERT proposes keyword phrases, and review controls
+  decide which terms can affect scraping and matching.
 - **History** shows scraper runs and every manual UI trigger, including errors.
 
 Application details can be saved from the job dialog: notes, follow-up date,
@@ -193,6 +198,12 @@ When `dynamic_searches.enabled` is `true`, up to
 from that current profile. The always-run Indeed query is also refreshed with
 the strongest detected backend skills. Static non-always entries under
 `searches` are fallbacks for `dynamic_searches.enabled: false`.
+
+Reviewed keywords from documents marked “Use for scraping” augment this profile
+at the start of every run. All enabled terms participate in matching, while up
+to three highest-priority terms extend each generated role query. Extracted
+terms start disabled; manual terms are prioritized. Saving changes does not
+automatically trigger provider traffic.
 
 Indeed entries continue to obey JobSpy's constraint: they include
 `country_indeed` and do not combine `hours_old` with both `job_type` and
@@ -501,7 +512,8 @@ docker compose logs -f scheduler
 ```
 
 Open the UI at http://127.0.0.1:8765. SQLite state, resume-derived profile
-data, and backups persist in the repository's `data/` directory. To use other
+data, uploaded documents, and backups persist in the repository's `data/`
+directory. To use other
 resume filenames or a different cadence, set these in `.env`:
 
 ```dotenv
@@ -511,6 +523,7 @@ JOB_RADAR_BACKUP_INTERVAL_SECONDS=86400
 JOB_RADAR_BACKUP_RETENTION_DAYS=14
 JOB_RADAR_UI_TOKEN=choose_a_local_token
 JOB_RADAR_DATABASE_PATH=/app/data/jobs.db
+JOB_RADAR_DOCUMENTS_PATH=/app/data/documents
 ```
 
 Do not run the Docker scheduler and the systemd timer at the same time; choose

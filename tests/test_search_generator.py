@@ -46,3 +46,22 @@ class SearchGeneratorTests(unittest.TestCase):
             self.configured,
         )
         self.assertEqual(searches, self.configured)
+
+    def test_dynamic_queries_use_at_most_three_document_keywords(self) -> None:
+        searches = search_generator.generate_searches(
+            {
+                "roles": ["backend engineer"],
+                "skills": ["python", "go", "aws", "kubernetes"],
+                "document_keywords": [
+                    "kubernetes",
+                    "postgresql",
+                    "event driven",
+                    "observability",
+                ],
+            },
+            self.settings,
+            self.configured,
+        )
+        query = searches[0]["search_term"]
+        self.assertIn("kubernetes postgresql event driven", query)
+        self.assertNotIn("observability", query)

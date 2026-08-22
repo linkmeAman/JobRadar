@@ -6,6 +6,7 @@ data/jobs.db
 data/*.db-shm
 data/*.db-wal
 data/backups/
+data/documents/
 data/resume_profile.json
 data/job-radar.lock
 data/scraper-stdout.log

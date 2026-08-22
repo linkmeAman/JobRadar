@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-08-22 — Managed document keyword library
+
+- Added asynchronous PDF, DOCX, Markdown, and text upload processing through
+  Docling, Tesseract OCR, and KeyBERT.
+- Documented reviewed keyword flags, dynamic-query and matcher integration,
+  local/Docker OCR setup, persistent storage, API endpoints, and recovery.
+
 ## 2026-08-22 — Reliability and API hardening
 
 - Made offline freshness tests deterministic with an injected reference time.

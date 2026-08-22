@@ -15,6 +15,10 @@ invalid type or number normally fails at run time with a conversion error.
 `JOB_RADAR_RESUME_PATHS` is the only environment variable that mutates the
 loaded YAML structure: it replaces `resume.paths` with a comma-separated list.
 
+Managed documents are not YAML configuration. Their metadata and reviewed
+keywords live in SQLite, while source files live under
+`JOB_RADAR_DOCUMENTS_PATH` (default `data/documents`).
+
 ## Required sections
 
 ### `telegram`
@@ -169,6 +173,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_DATABASE_PATH` | `data/jobs.db` | SQLite consumers. Read when their modules are imported. |
 | `JOB_RADAR_LOCK_PATH` | `data/job-radar.lock` | Single-instance lock. |
 | `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
+| `JOB_RADAR_DOCUMENTS_PATH` | `data/documents` | Writable source-file storage for UI-managed documents. |
 | `JOB_RADAR_UI_TOKEN` | empty | Bearer token for UI API routes; required for non-loopback binds. |
 | `JOB_RADAR_ALLOW_NONLOCAL_UI` | unset | Must equal `1` to bind the UI outside loopback. |
 | `JOB_RADAR_INTERVAL_SECONDS` | `1800` | Docker scheduler scrape interval; must be positive. |

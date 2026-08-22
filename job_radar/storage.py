@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _TABLES = {
     "seen_jobs": """
@@ -162,6 +162,39 @@ _TABLES = {
             discovered_at TEXT NOT NULL,
             last_scraped_at TEXT,
             PRIMARY KEY(provider, slug)
+        )
+    """,
+    "documents": """
+        CREATE TABLE IF NOT EXISTS documents (
+            document_id TEXT PRIMARY KEY,
+            original_name TEXT NOT NULL,
+            stored_name TEXT NOT NULL UNIQUE,
+            media_type TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            status TEXT NOT NULL
+                CHECK(status IN ('queued', 'processing', 'ready', 'failed')),
+            error TEXT,
+            use_for_scraping INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            processed_at TEXT
+        )
+    """,
+    "document_keywords": """
+        CREATE TABLE IF NOT EXISTS document_keywords (
+            keyword_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id TEXT NOT NULL,
+            keyword TEXT NOT NULL,
+            normalized_keyword TEXT NOT NULL,
+            source TEXT NOT NULL CHECK(source IN ('extracted', 'manual')),
+            score REAL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(document_id, normalized_keyword),
+            FOREIGN KEY(document_id) REFERENCES documents(document_id)
+                ON DELETE CASCADE
         )
     """,
 }

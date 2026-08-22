@@ -33,6 +33,7 @@ flowchart TD
 | `main.py` | Configuration loading, orchestration, CLI, and run-level error recording. |
 | `run_lock.py` | Cross-platform advisory lock preventing overlapping runs. |
 | `resume_profile.py` | PDF hashing, text extraction, fixed skill detection, and cache refresh. |
+| `document_library.py` | Upload validation, Docling/Tesseract conversion, KeyBERT candidates, and reviewed keyword state. |
 | `search_generator.py` | Resume-derived JobSpy searches and Indeed query refresh. |
 | `scraper.py` | Per-site JobSpy isolation, search validation, cooldown handling, and status reporting. |
 | `sources/runner.py` | External-source scheduling, isolation, merging, and status reporting. |
@@ -54,7 +55,7 @@ flowchart TD
 3. Validate semantic configuration and Telegram delivery credentials.
 4. Process authorized Telegram commands and the daily reminder check.
 5. Hash configured resume PDFs and refresh `resume_profile.json` if necessary.
-6. Generate resume-aligned searches and advance the persisted rotation cursor.
+6. Merge enabled document keywords, generate aligned searches, and advance the persisted rotation cursor.
 7. Execute each selected JobSpy site independently.
 8. Execute due external adapters independently.
 9. Merge results into one JobSpy-compatible data frame.

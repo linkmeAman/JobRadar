@@ -15,6 +15,7 @@ import yaml
 from . import (
     application_tracker,
     dedupe,
+    document_library,
     environment,
     matcher,
     notifier,
@@ -145,6 +146,23 @@ def _selected_searches(
     ]
 
 
+def _add_document_keywords(profile: dict[str, Any]) -> dict[str, Any]:
+    """Merge reviewed document terms into the current in-memory profile."""
+    keywords = document_library.active_keywords()
+    if not keywords:
+        return profile
+    augmented = dict(profile)
+    skills = [str(value) for value in profile.get("skills", [])]
+    seen = {value.strip().lower() for value in skills}
+    for keyword in keywords:
+        if keyword.strip().lower() not in seen:
+            skills.append(keyword)
+            seen.add(keyword.strip().lower())
+    augmented["skills"] = skills
+    augmented["document_keywords"] = keywords
+    return augmented
+
+
 def run(
     *, dry_run: bool = False, explain: bool = False, mode: str = "normal"
 ) -> dict[str, Any] | None:
@@ -170,6 +188,7 @@ def run(
             resume.get("cache_path", "data/resume_profile.json"),
             write_cache=not dry_run,
         )
+        profile = _add_document_keywords(profile)
         selected = _selected_searches(config, profile, advance=not dry_run)
         external_names = source_runner.configured_names(
             config.get("external_sources", {})

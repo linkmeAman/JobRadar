@@ -10,6 +10,7 @@ Requirements:
 - Python 3.14 or later;
 - network access to selected job sources and Telegram;
 - readable resume PDFs;
+- Tesseract with English language data for scanned document uploads;
 - browser/runtime dependencies required by Scrapling when Hirist is enabled;
 - SQLite command-line client only for optional manual inspection.
 
@@ -20,6 +21,18 @@ python3.14 -m venv .venv
 . .venv/bin/activate
 python -m pip install -U -r requirements.txt
 ```
+
+On macOS, install the OCR system dependency and expose its language data:
+
+```bash
+brew install tesseract leptonica pkg-config
+export TESSDATA_PREFIX="$(brew --prefix)/share/tessdata/"
+```
+
+Docker installs `tesseract-ocr` and `tesseract-ocr-eng` automatically. The
+first document extraction can download Docling layout models and the
+`all-MiniLM-L6-v2` KeyBERT embedding model, so start the UI once with network
+access before relying on offline processing.
 
 Copy `.env.example` to `.env` and set at least:
 
@@ -264,6 +277,15 @@ sidecars.
 Verify every configured PDF path, delete only the derived
 `data/resume_profile.json` cache if a forced rebuild is needed, and run dry-run.
 The PDFs remain the source; the cache is disposable.
+
+### Document extraction fails
+
+Open Documents in the UI and inspect the stored failure message. Verify
+`tesseract --version`, confirm `TESSDATA_PREFIX` ends in `/`, and confirm the
+process can write `JOB_RADAR_DOCUMENTS_PATH`. Re-upload after correcting the
+runtime; failed uploads never affect scraping or matching. Source documents and
+their extracted keywords can contain private information, so include
+`data/documents` in the same access and backup policy as resume files.
 
 ### Semantic scoring fails
 

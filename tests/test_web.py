@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -13,7 +14,7 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from job_radar import dedupe
+from job_radar import dedupe, document_library
 from job_radar.web import server
 
 
@@ -26,7 +27,12 @@ class WebStateTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.original_database_path = dedupe.DATABASE_PATH
+        self.original_documents_dir = document_library.DOCUMENTS_DIR
+        self.original_ui_token = os.environ.pop("JOB_RADAR_UI_TOKEN", None)
         dedupe.DATABASE_PATH = Path(self.temporary_directory.name) / "jobs.db"
+        document_library.DOCUMENTS_DIR = (
+            Path(self.temporary_directory.name) / "documents"
+        )
         dedupe.filter_new(
             pd.DataFrame(
                 [
@@ -44,6 +50,11 @@ class WebStateTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         dedupe.DATABASE_PATH = self.original_database_path
+        document_library.DOCUMENTS_DIR = self.original_documents_dir
+        if self.original_ui_token is not None:
+            os.environ["JOB_RADAR_UI_TOKEN"] = self.original_ui_token
+        else:
+            os.environ.pop("JOB_RADAR_UI_TOKEN", None)
         self.temporary_directory.cleanup()
 
     def test_summary_and_active_filter_share_sqlite_state(self) -> None:
@@ -133,6 +144,69 @@ class WebStateTests(unittest.TestCase):
         empty = server.jobs_page(query="frontend", limit=1, offset=0)
         self.assertEqual(empty["total"], 0)
         self.assertEqual(empty["items"], [])
+
+    def test_document_upload_and_review_endpoints(self) -> None:
+        boundary = "----job-radar-test"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="document"; '
+            'filename="skills.txt"\r\n'
+            "Content-Type: text/plain\r\n\r\n"
+            "Python backend Kubernetes\r\n"
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
+        with patch(
+            "job_radar.web.server.document_library.process_document"
+        ):
+            try:
+                web_server = server.JobRadarServer(("127.0.0.1", 0))
+            except PermissionError:
+                self.skipTest("local TCP sockets are unavailable in this sandbox")
+            thread = Thread(target=web_server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
+            try:
+                request = Request(
+                    f"{base_url}/api/documents",
+                    data=body,
+                    method="POST",
+                    headers={
+                        "Content-Type": f"multipart/form-data; boundary={boundary}"
+                    },
+                )
+                with urlopen(request) as response:
+                    self.assertEqual(response.status, 202)
+                    document = json.loads(response.read())
+                document_id = document["document_id"]
+
+                request = Request(
+                    f"{base_url}/api/documents/{document_id}/keywords",
+                    data=b'{"keyword":"Kubernetes","enabled":true}',
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urlopen(request) as response:
+                    self.assertEqual(response.status, 201)
+                    keyword = json.loads(response.read())
+
+                request = Request(
+                    f"{base_url}/api/documents/{document_id}/keywords/"
+                    f"{keyword['keyword_id']}",
+                    data=b'{"keyword":"Kubernetes platform","enabled":true}',
+                    method="PATCH",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urlopen(request) as response:
+                    updated = json.loads(response.read())
+                self.assertEqual(updated["keyword"], "kubernetes platform")
+
+                with urlopen(f"{base_url}/api/documents") as response:
+                    documents = json.loads(response.read())
+                self.assertEqual(documents[0]["original_name"], "skills.txt")
+            finally:
+                web_server.shutdown()
+                web_server.server_close()
+                thread.join(timeout=2)
 
     def test_health_reports_database_failure(self) -> None:
         with patch(

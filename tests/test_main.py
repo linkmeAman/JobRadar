@@ -87,6 +87,19 @@ class MainTests(unittest.TestCase):
             ["/app/resumes/one.pdf", "/app/resumes/two.pdf"],
         )
 
+    def test_reviewed_document_keywords_augment_in_memory_profile(self) -> None:
+        profile = {"skills": ["python"], "roles": ["backend engineer"]}
+        with patch(
+            "job_radar.main.document_library.active_keywords",
+            return_value=["kubernetes", "python"],
+        ):
+            augmented = main._add_document_keywords(profile)
+        self.assertEqual(augmented["skills"], ["python", "kubernetes"])
+        self.assertEqual(
+            augmented["document_keywords"], ["kubernetes", "python"]
+        )
+        self.assertNotIn("document_keywords", profile)
+
     def test_provider_alert_sends_once_for_degraded_provider(self) -> None:
         with patch(
             "job_radar.main.scrape_state.degraded_providers",
