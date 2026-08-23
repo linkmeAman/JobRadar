@@ -806,7 +806,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 if str(main.load_config().get("applications", {}).get("submission_mode", "review_required")) != "autonomous":
-                    raise ValueError("application queue requires an approved packet")
+                    raise ValueError(
+                        "direct application queueing requires "
+                        "applications.submission_mode: autonomous"
+                    )
                 item = auto_apply.queue_job(parts[2], source="web")
                 _audit("application_queued", item["job_id"], {})
                 self._json(item, HTTPStatus.ACCEPTED)

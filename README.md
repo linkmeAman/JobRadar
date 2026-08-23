@@ -154,6 +154,8 @@ Optional path and UI settings:
 - `JOB_RADAR_LOCK_PATH`: run lock (default `data/job-radar.lock`).
 - `JOB_RADAR_DOCUMENTS_PATH`: uploaded document storage (default
   `data/documents`).
+- `JOB_RADAR_TESSERACT_CMD`: optional Tesseract executable override for scanned
+  document OCR; common Homebrew paths are detected automatically.
 - `JOB_RADAR_UI_TOKEN`: bearer token for UI API requests when set; required
   whenever the UI binds outside loopback.
 

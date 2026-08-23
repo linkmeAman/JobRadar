@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pandas as pd
@@ -147,15 +148,23 @@ class WebStateTests(unittest.TestCase):
         base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
         job_id = server.jobs()[0]["job_id"]
         try:
-            request = Request(
-                f"{base_url}/api/jobs/{job_id}/application-queue",
-                data=b"{}",
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
-            with urlopen(request) as response:
-                self.assertEqual(response.status, 202)
-                queued = json.loads(response.read())
+            # Direct queueing is an explicit autonomous-mode operation. The
+            # normal config is review_required, so make this contract explicit
+            # instead of coupling the test to the repository config file.
+            with patch.object(
+                server.main,
+                "load_config",
+                return_value={"applications": {"submission_mode": "autonomous"}},
+            ):
+                request = Request(
+                    f"{base_url}/api/jobs/{job_id}/application-queue",
+                    data=b"{}",
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urlopen(request) as response:
+                    self.assertEqual(response.status, 202)
+                    queued = json.loads(response.read())
             self.assertEqual(queued["status"], "queued")
             self.assertEqual(queued["source"], "web")
 
@@ -181,6 +190,36 @@ class WebStateTests(unittest.TestCase):
                 retried = json.loads(response.read())
             self.assertEqual(retried["status"], "queued")
             self.assertEqual(retried["attempts"], 0)
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
+
+    def test_direct_application_queue_requires_autonomous_mode(self) -> None:
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://{web_server.server_address[0]}:{web_server.server_address[1]}"
+        job_id = server.jobs()[0]["job_id"]
+        try:
+            request = Request(
+                f"{base_url}/api/jobs/{job_id}/application-queue",
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with patch.object(
+                server.main,
+                "load_config",
+                return_value={"applications": {"submission_mode": "review_required"}},
+            ):
+                with self.assertRaises(HTTPError) as context:
+                    urlopen(request)
+            self.assertEqual(context.exception.code, 400)
+            self.assertIn("autonomous", context.exception.read().decode("utf-8"))
         finally:
             web_server.shutdown()
             web_server.server_close()

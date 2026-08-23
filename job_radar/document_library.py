@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import shutil
 import sqlite3
 import uuid
 import zipfile
@@ -27,6 +28,10 @@ ALLOWED_TYPES = {
 }
 _DOCUMENT_CONVERTER: Any | None = None
 _KEYWORD_MODEL: Any | None = None
+_COMMON_TESSERACT_COMMANDS = (
+    "/opt/homebrew/bin/tesseract",
+    "/usr/local/bin/tesseract",
+)
 
 
 def _now() -> str:
@@ -117,6 +122,23 @@ def create_document(filename: str, content: bytes) -> dict[str, Any]:
     return get_document(document_id)
 
 
+def _tesseract_command() -> str | None:
+    configured = os.environ.get("JOB_RADAR_TESSERACT_CMD", "").strip()
+    commands = (configured,) if configured else (
+        "tesseract",
+        *_COMMON_TESSERACT_COMMANDS,
+    )
+    for command in commands:
+        if resolved := shutil.which(command):
+            return resolved
+    if configured:
+        raise RuntimeError(
+            "JOB_RADAR_TESSERACT_CMD does not point to an executable "
+            "Tesseract command"
+        )
+    return None
+
+
 def _convert_document(path: Path) -> str:
     global _DOCUMENT_CONVERTER
     if path.suffix.lower() == ".txt":
@@ -131,17 +153,37 @@ def _convert_document(path: Path) -> str:
     except ImportError as exc:
         raise RuntimeError("Docling is required to process uploaded documents") from exc
 
+    tesseract_command = _tesseract_command()
     options = PdfPipelineOptions()
-    options.do_ocr = True
-    options.ocr_options = TesseractCliOcrOptions(lang=["eng"])
+    options.do_ocr = tesseract_command is not None
+    if tesseract_command is not None:
+        options.ocr_options = TesseractCliOcrOptions(
+            lang=["eng"],
+            tesseract_cmd=tesseract_command,
+        )
     if _DOCUMENT_CONVERTER is None:
         _DOCUMENT_CONVERTER = DocumentConverter(
             format_options={
                 InputFormat.PDF: PdfFormatOption(pipeline_options=options)
             }
         )
-    result = _DOCUMENT_CONVERTER.convert(path)
-    return str(result.document.export_to_markdown())
+    try:
+        result = _DOCUMENT_CONVERTER.convert(path)
+    except RuntimeError as exc:
+        if "Tesseract is not available" not in str(exc):
+            raise
+        raise RuntimeError(
+            "Tesseract OCR is unavailable. Install Tesseract or set "
+            "JOB_RADAR_TESSERACT_CMD to its executable path."
+        ) from exc
+    text = str(result.document.export_to_markdown())
+    if path.suffix.lower() == ".pdf" and not text.strip() and not tesseract_command:
+        raise RuntimeError(
+            "No readable PDF text was found and Tesseract OCR is unavailable. "
+            "Install Tesseract, set JOB_RADAR_TESSERACT_CMD, or upload a "
+            "searchable PDF."
+        )
+    return text
 
 
 def _extract_keywords(text: str) -> list[tuple[str, float]]:

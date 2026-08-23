@@ -19,10 +19,12 @@ class DocumentLibraryTests(unittest.TestCase):
         self.original_documents_dir = document_library.DOCUMENTS_DIR
         dedupe.DATABASE_PATH = root / "jobs.db"
         document_library.DOCUMENTS_DIR = root / "documents"
+        document_library._DOCUMENT_CONVERTER = None
 
     def tearDown(self) -> None:
         dedupe.DATABASE_PATH = self.original_database_path
         document_library.DOCUMENTS_DIR = self.original_documents_dir
+        document_library._DOCUMENT_CONVERTER = None
         self.temporary_directory.cleanup()
 
     def test_schema_migration_creates_document_tables(self) -> None:
@@ -75,14 +77,16 @@ class DocumentLibraryTests(unittest.TestCase):
             document_library.active_keywords(), ["kubernetes", "python"]
         )
 
-    def test_pdf_converter_is_configured_for_tesseract(self) -> None:
-        document_library._DOCUMENT_CONVERTER = None
+    def test_pdf_converter_uses_discovered_tesseract_command(self) -> None:
         result = MagicMock()
         result.document.export_to_markdown.return_value = "Python backend"
         with patch(
             "docling.document_converter.DocumentConverter",
             return_value=MagicMock(convert=MagicMock(return_value=result)),
-        ) as converter:
+        ) as converter, patch(
+            "job_radar.document_library.shutil.which",
+            return_value="/opt/homebrew/bin/tesseract",
+        ):
             text = document_library._convert_document(Path("profile.pdf"))
 
         self.assertEqual(text, "Python backend")
@@ -90,7 +94,43 @@ class DocumentLibraryTests(unittest.TestCase):
         pdf_options = next(iter(options.values())).pipeline_options
         self.assertTrue(pdf_options.do_ocr)
         self.assertEqual(pdf_options.ocr_options.lang, ["eng"])
-        document_library._DOCUMENT_CONVERTER = None
+        self.assertEqual(
+            pdf_options.ocr_options.tesseract_cmd,
+            "/opt/homebrew/bin/tesseract",
+        )
+
+    def test_text_pdf_does_not_require_tesseract(self) -> None:
+        result = MagicMock()
+        result.document.export_to_markdown.return_value = "Python backend"
+        with patch(
+            "docling.document_converter.DocumentConverter",
+            return_value=MagicMock(convert=MagicMock(return_value=result)),
+        ) as converter, patch(
+            "job_radar.document_library.shutil.which",
+            return_value=None,
+        ):
+            text = document_library._convert_document(Path("profile.pdf"))
+
+        self.assertEqual(text, "Python backend")
+        options = converter.call_args.kwargs["format_options"]
+        pdf_options = next(iter(options.values())).pipeline_options
+        self.assertFalse(pdf_options.do_ocr)
+
+    def test_scanned_pdf_without_tesseract_has_actionable_error(self) -> None:
+        result = MagicMock()
+        result.document.export_to_markdown.return_value = ""
+        with patch(
+            "docling.document_converter.DocumentConverter",
+            return_value=MagicMock(convert=MagicMock(return_value=result)),
+        ), patch(
+            "job_radar.document_library.shutil.which",
+            return_value=None,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Tesseract OCR is unavailable",
+            ):
+                document_library._convert_document(Path("scan.pdf"))
 
     def test_processing_failure_is_visible_and_safe(self) -> None:
         document = document_library.create_document("notes.md", b"# Notes")

@@ -29,6 +29,13 @@ brew install tesseract leptonica pkg-config
 export TESSDATA_PREFIX="$(brew --prefix)/share/tessdata/"
 ```
 
+The checked-in UI LaunchAgent and `run-ui.sh` include the Apple Silicon and
+Intel Homebrew binary directories. If Tesseract is installed elsewhere, set
+`JOB_RADAR_TESSERACT_CMD` in `.env` to its absolute executable path. An
+interactive shell's `PATH` is not inherited by an already running LaunchAgent.
+Searchable PDFs continue without OCR when Tesseract is unavailable; scanned
+PDFs still require Tesseract and English language data.
+
 Docker installs `tesseract-ocr` and `tesseract-ocr-eng` automatically. The
 first document extraction can download Docling layout models and the
 `all-MiniLM-L6-v2` KeyBERT embedding model, so start the UI once with network
@@ -304,11 +311,13 @@ The PDFs remain the source; the cache is disposable.
 ### Document extraction fails
 
 Open Documents in the UI and inspect the stored failure message. Verify
-`tesseract --version`, confirm `TESSDATA_PREFIX` ends in `/`, and confirm the
-process can write `JOB_RADAR_DOCUMENTS_PATH`. Re-upload after correcting the
-runtime; failed uploads never affect scraping or matching. Source documents and
-their extracted keywords can contain private information, so include
-`data/documents` in the same access and backup policy as resume files.
+`tesseract --version`, set `JOB_RADAR_TESSERACT_CMD` when the executable is not
+on the service `PATH`, confirm `TESSDATA_PREFIX` ends in `/`, and confirm the
+process can write `JOB_RADAR_DOCUMENTS_PATH`. Restart the UI service and
+re-upload after correcting the runtime; failed uploads never affect scraping or
+matching. Source documents and their extracted keywords can contain private
+information, so include `data/documents` in the same access and backup policy
+as resume files.
 
 ### Semantic scoring fails
 
