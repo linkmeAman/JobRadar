@@ -363,20 +363,37 @@ def prune_sightings(retention_days: int = 180, *, now: datetime | None = None, f
         connection.close()
 
 
-def today(limit: int = 8, company_limit: int = 2) -> list[dict[str, Any]]:
-    """Return a stable, bounded daily decision queue."""
+def today(
+    limit: int = 8,
+    company_limit: int = 2,
+    *,
+    pending_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Return a stable, bounded daily decision queue.
+
+    The local Today view includes every unreviewed match.  Digest delivery can
+    opt into ``pending_only`` so a job already delivered in an earlier digest
+    cannot displace an older pending notification.
+    """
+    delivery_join = ""
+    delivery_filter = ""
+    if pending_only:
+        delivery_join = "JOIN seen_jobs s ON s.job_id = m.job_id"
+        delivery_filter = " AND s.notified_at IS NULL AND s.expired_at IS NULL AND s.is_active = 1"
     connection = _connection()
     try:
         rows = connection.execute(
-            """
+            f"""
             SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
                    m.date_posted,m.is_remote,m.match_score,m.match_reasons,
                    m.action_priority,m.action_reasons,m.role_family,
                    m.required_experience,m.country_eligibility,m.first_seen_at
             FROM market_jobs m
+            {delivery_join}
             LEFT JOIN job_triage t ON t.job_id=m.job_id
             WHERE t.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
               AND (m.required_experience IS NULL OR m.required_experience <= 5)
+              {delivery_filter}
             ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id
             LIMIT 250
             """
@@ -397,6 +414,44 @@ def today(limit: int = 8, company_limit: int = 2) -> list[dict[str, Any]]:
         if len(selected) >= max(1, min(limit, 50)):
             break
     return selected
+
+
+def pending_urgent_jobs(
+    threshold: int = 75,
+    *,
+    now: datetime | None = None,
+) -> pd.DataFrame:
+    """Return all still-pending jobs that satisfy the urgent alert contract."""
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
+                   m.city,m.state,m.country,m.is_remote,m.date_posted,
+                   m.min_amount,m.max_amount,m.currency,m.match_score,
+                   m.match_reasons,m.opportunity_score,m.opportunity_reasons,
+                   m.action_priority,m.action_reasons,m.country_eligible
+            FROM market_jobs m
+            JOIN seen_jobs s ON s.job_id = m.job_id
+            WHERE s.notified_at IS NULL AND s.expired_at IS NULL
+              AND s.is_active = 1 AND m.matched = 1
+            ORDER BY m.action_priority DESC,m.first_seen_at DESC
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+    columns = [
+        "job_id", "title", "company", "site", "job_url", "description",
+        "city", "state", "country", "is_remote", "date_posted",
+        "min_amount", "max_amount", "currency", "match_score",
+        "match_reasons", "opportunity_score", "opportunity_reasons",
+        "action_priority", "action_reasons", "country_eligible",
+    ]
+    jobs = pd.DataFrame(
+        [dict(zip(columns, row)) for row in rows],
+        columns=columns,
+    )
+    return urgent_jobs(jobs, threshold, now=now)
 
 
 def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
@@ -466,10 +521,28 @@ def claim_urgent(job_ids: Iterable[str]) -> set[str]:
     return claimed
 
 
+def release_urgent(job_ids: Iterable[str]) -> None:
+    """Release claims for urgent messages that Telegram did not accept."""
+    values = [str(job_id) for job_id in job_ids]
+    if not values:
+        return
+    connection = _connection()
+    try:
+        with connection:
+            connection.executemany(
+                "DELETE FROM runtime_state WHERE key = ?",
+                [(f"urgent_alert:{job_id}",) for job_id in values],
+            )
+    finally:
+        connection.close()
+
+
 def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> str:
     lines = [f"📡 Job Radar today: {len(items)} decisions · {followups} follow-ups due"]
     for item in items[:8]:
         lines.append(f"• {item.get('title') or 'Untitled'} — {item.get('company') or 'Unknown'} · priority {item.get('action_priority', 0)} · 🆔 {str(item.get('job_id'))[:12]}")
+        if item.get("job_url"):
+            lines.append(f"  {item['job_url']}")
     if not items:
         lines.append("No eligible unreviewed jobs are waiting.")
     lines.append(f"Review: {ui_url}")

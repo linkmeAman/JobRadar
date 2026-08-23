@@ -81,6 +81,12 @@ acceptance creates a canonical `submitted` application. Every evaluated job is
 stored in `market_jobs` before match selection, while `seen_jobs` remains the
 notification delivery contract.
 
+JobSpy offsets are persisted per provider/search and advance after successful
+pages. In `digest_urgent` mode, urgent selection reads the complete pending
+market queue so failed urgent sends can retry, while the 09:00 digest selects
+only undelivered jobs and marks its daily slot only after Telegram accepts the
+message.
+
 An unhandled error after a run record is created changes that record to
 `failed` and stores a bounded error string before the exception is re-raised.
 

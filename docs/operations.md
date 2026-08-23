@@ -84,6 +84,19 @@ must exist before any run.
 Dry run makes live source requests. Avoid repeating it rapidly when providers
 are rate-limiting.
 
+In the History tab, `scraped` is the number of listings returned by providers,
+`new alerts` is the number of new notification identities, `sent jobs` is the
+number of listings successfully delivered (including jobs listed in a digest),
+and `deferred` is the remaining pending notification backlog. A run can scrape
+many listings and still show `new alerts 0` when providers return jobs already
+known to SQLite. The default digest sends normal matches at 09:00 IST; only
+fresh, complete, direct-source jobs above the urgent threshold are immediate.
+
+If a provider repeatedly returns the same page, inspect `provider_status` and
+the persisted `search_offset:<provider>:<search>` keys in `runtime_state`.
+Naukri may return zero listings when its anti-bot challenge is active; LinkedIn
+and the external adapters continue independently in that case.
+
 ## Local helper scripts
 
 `run-scraper.sh`, `run-ui.sh`, and `run-application-worker.sh` start the local

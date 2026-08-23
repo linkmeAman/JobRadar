@@ -190,6 +190,11 @@ Every evaluated listing is stored before resume filtering. Requirement
 extraction is local, token-aware, evidence-backed, and versioned. Normal
 Telegram delivery is one 09:00 Asia/Kolkata digest; only fresh, complete,
 country-eligible direct-source jobs at priority 75+ alert immediately.
+Provider pages advance independently across runs, so LinkedIn searches do not
+remain pinned to the first 20 results. In History, `new alerts` means new
+notification identities, while `sent jobs` means listings accepted by
+Telegram; existing matched listings can therefore produce `new alerts 0` while
+still being stored in Market and Today.
 
 Start it from the repository root:
 

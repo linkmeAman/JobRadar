@@ -377,10 +377,7 @@ def run(
             notification_settings = config.get("notifications", {})
             notification_mode = str(notification_settings.get("mode", "realtime"))
             if notification_mode == "digest_urgent":
-                urgent = market.urgent_jobs(
-                    new_jobs.assign(
-                        job_id=[dedupe.job_id_for(row) for _, row in new_jobs.iterrows()]
-                    ),
+                urgent = market.pending_urgent_jobs(
                     int(notification_settings.get("urgent_priority", 75)),
                 )
                 claimed = market.claim_urgent(
@@ -391,9 +388,13 @@ def run(
                 urgent = urgent[urgent["job_id"].astype(str).isin(claimed)]
                 counts["queued_count"] = len(urgent)
                 counts["deferred_count"] = max(0, len(all_pending) - len(urgent))
-                counts["sent_count"] = notifier.send_all(
-                    urgent, on_sent=dedupe.mark_notified
-                )
+                try:
+                    counts["sent_count"] = notifier.send_all(
+                        urgent, on_sent=dedupe.mark_notified
+                    )
+                except Exception:
+                    market.release_urgent(claimed)
+                    raise
                 digest_hour = int(notification_settings.get("digest_hour", 9))
                 digest_timezone = str(
                     notification_settings.get("timezone", "Asia/Kolkata")
@@ -404,15 +405,13 @@ def run(
                     daily = market.today(
                         int(config.get("workflow", {}).get("daily_capacity", 8)),
                         int(config.get("workflow", {}).get("company_limit", 2)),
+                        pending_only=True,
                     )
                     followups = len(
                         application_tracker.stale_applications(
                             int(config.get("applications", {}).get("stale_after_days", 7))
                         )
                     )
-                    # Claim before delivery to guarantee at-most-once behavior
-                    # across a crash or manual/scheduled-run overlap.
-                    market.mark_digest_sent(timezone_name=digest_timezone)
                     notifier.send_text(
                         market.format_digest(
                             daily,
@@ -420,12 +419,15 @@ def run(
                             str(notification_settings.get("ui_url", "http://127.0.0.1:8765")),
                         )
                     )
+                    # Mark the day only after Telegram accepts the digest. A
+                    # failed send must remain eligible for the next run.
+                    market.mark_digest_sent(timezone_name=digest_timezone)
                     for item in daily:
                         try:
                             dedupe.mark_notified(str(item["job_id"]))
                         except (ValueError, sqlite3.Error):
                             pass
-                    counts["sent_count"] += 1
+                    counts["sent_count"] += len(daily)
             else:
                 pending = all_pending.head(max_alerts)
                 counts["queued_count"] = len(pending)

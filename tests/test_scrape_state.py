@@ -79,6 +79,18 @@ class ScrapeStateTests(unittest.TestCase):
         self.assertEqual(second[0]["name"], "one")
         self.assertFalse(scrape_state.DATABASE_PATH.exists())
 
+    def test_search_offsets_persist_per_provider_and_search(self) -> None:
+        self.assertEqual(scrape_state.search_offset("linkedin", "backend"), 0)
+        scrape_state.set_search_offset("linkedin", "backend", 20)
+        self.assertEqual(
+            scrape_state.search_offset("linkedin", "backend"), 20
+        )
+        self.assertEqual(scrape_state.search_offset("google", "backend"), 0)
+        scrape_state.set_search_offset("linkedin", "backend", 5000)
+        self.assertEqual(
+            scrape_state.search_offset("linkedin", "backend"), 1000
+        )
+
     def test_run_history_tracks_counts_and_failure_streak_alert(self) -> None:
         started = datetime(2026, 7, 27, tzinfo=timezone.utc)
         first = scrape_state.start_run([{"name": "one"}])
@@ -305,4 +317,3 @@ class ScrapeStateTests(unittest.TestCase):
         newly_deg4, newly_rec4 = scrape_state.evaluate_provider_alert_transitions(status_healthy, failure_threshold=3)
         self.assertEqual(newly_deg4, [])
         self.assertEqual(newly_rec4, [])
-

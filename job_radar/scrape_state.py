@@ -565,6 +565,51 @@ def select_searches(
     return selected + list(always_run)
 
 
+def search_offset(
+    site: str,
+    search_name: str,
+    *,
+    default: int = 0,
+    read_only: bool = False,
+) -> int:
+    """Return the persisted pagination offset for one provider/search pair."""
+    fallback = max(0, int(default))
+    if not DATABASE_PATH.exists():
+        return fallback
+    connection = _connect_read_only() if read_only else _connect()
+    key = f"search_offset:{site.lower()}:{search_name}"
+    try:
+        row = connection.execute(
+            "SELECT value FROM runtime_state WHERE key = ?", (key,)
+        ).fetchone()
+        if not row:
+            return fallback
+        try:
+            return max(0, int(row[0]))
+        except (TypeError, ValueError):
+            return fallback
+    finally:
+        connection.close()
+
+
+def set_search_offset(site: str, search_name: str, offset: int) -> None:
+    """Persist the next provider page while keeping offsets bounded."""
+    bounded = max(0, min(int(offset), 1000))
+    key = f"search_offset:{site.lower()}:{search_name}"
+    connection = _connect()
+    try:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO runtime_state(key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, str(bounded)),
+            )
+    finally:
+        connection.close()
+
+
 def source_due(
     source: str,
     interval_hours: float,
@@ -887,4 +932,3 @@ def is_company_discovered(provider: str, slug: str) -> bool:
         return bool(row)
     finally:
         connection.close()
-

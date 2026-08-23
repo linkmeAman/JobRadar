@@ -412,7 +412,8 @@ def runs(limit: int = 10000) -> list[dict[str, Any]]:
             """
             SELECT run_id, started_at, completed_at, duration_seconds, mode,
                    provider_status, scraped_count, matched_count, new_count,
-                   pending_count, sent_count, status, error
+                   pending_count, queued_count, deferred_count, sent_count,
+                   status, error
             FROM scrape_runs ORDER BY run_id DESC LIMIT ?
             """,
             (max(1, min(limit, 10000)),),

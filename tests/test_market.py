@@ -109,6 +109,26 @@ class MarketTests(unittest.TestCase):
         self.assertFalse(market.digest_due(now=due))
         self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
         self.assertEqual(market.claim_urgent(["one", "two"]), set())
+        market.release_urgent(["one", "two"])
+        self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
+
+    def test_pending_today_excludes_already_delivered_jobs(self) -> None:
+        jobs = self._jobs(1)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        self.assertEqual(len(market.today(pending_only=True)), 1)
+        dedupe.mark_notified(dedupe.job_id_for(jobs.iloc[0]))
+        self.assertEqual(market.today(pending_only=True), [])
+        self.assertEqual(len(market.today()), 1)
+
+    def test_pending_urgent_jobs_are_retryable_from_previous_runs(self) -> None:
+        jobs = self._jobs(1)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        urgent = market.pending_urgent_jobs(75)
+        self.assertEqual(len(urgent), 1)
+        dedupe.mark_notified(str(urgent.iloc[0]["job_id"]))
+        self.assertTrue(market.pending_urgent_jobs(75).empty)
 
     def test_urgent_requires_every_quality_condition(self) -> None:
         jobs = self._jobs()

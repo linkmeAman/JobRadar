@@ -140,6 +140,11 @@ Discovered companies are merged with this list at run time.
 requires a direct source, complete description, country eligibility, a posting
 age of at most 24 hours, and `urgent_priority` (default 75).
 
+JobSpy provider pages advance independently for each search and provider. The
+next page offset is persisted in `runtime_state`, so repeated LinkedIn runs do
+not keep requesting only the same first result page. Empty pages reset that
+search to the first page for the next successful attempt.
+
 ## Applications, monitoring, backups, and semantic scoring
 
 ### `applications`

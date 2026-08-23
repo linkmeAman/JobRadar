@@ -133,6 +133,22 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(outcome.provider_status["google"]["status"], "success")
         self.assertFalse(scrape_state.DATABASE_PATH.exists())
 
+    def test_successful_pages_advance_provider_offset(self) -> None:
+        calls: list[int] = []
+
+        def fake_scrape_jobs(**params):
+            calls.append(int(params["offset"]))
+            return pd.DataFrame(
+                [{"title": "Backend Engineer", "company": "Acme"}]
+            )
+
+        search = [dict(self.searches[0], site_name=["linkedin"], results_wanted=1)]
+        with patch("job_radar.scraper.scrape_jobs", side_effect=fake_scrape_jobs):
+            scraper.run_all(search)
+            scraper.run_all(search)
+
+        self.assertEqual(calls, [0, 1])
+
     def test_scheduled_skip_does_not_count_as_provider_failure(self) -> None:
         outcome = scraper.ScrapeOutcome(
             pd.DataFrame(),

@@ -123,6 +123,13 @@ def run_all(
 
             site_search = dict(search)
             site_search["site_name"] = [site]
+            configured_offset = int(site_search.get("offset", 0) or 0)
+            site_search["offset"] = scrape_state.search_offset(
+                site,
+                name,
+                default=configured_offset,
+                read_only=not persist_state,
+            )
             if "hours_old" not in site_search:
                 if not (
                     site == "indeed"
@@ -159,6 +166,8 @@ def run_all(
                         "status": current_st,
                         "results": 0,
                     }
+                    if persist_state:
+                        scrape_state.set_search_offset(site, name, 0)
                     print(f"search={name} site={site} scraped=0")
                     continue
 
@@ -178,6 +187,12 @@ def run_all(
                         max_cooldown_minutes=max_cooldown_minutes,
                         empty_run_circuit_breaker=empty_run_circuit_breaker,
                     )
+                    current_offset = int(site_search.get("offset", 0) or 0)
+                    next_offset = current_offset + len(jobs)
+                    requested = int(site_search.get("results_wanted", 15) or 15)
+                    if len(jobs) < requested:
+                        next_offset = 0
+                    scrape_state.set_search_offset(site, name, next_offset)
                 state = state_for(site)
                 state["status"] = "success"
                 state["results"] = int(state["results"]) + len(jobs)

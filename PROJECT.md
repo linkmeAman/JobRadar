@@ -205,6 +205,11 @@ retains the configured number of days. Monitoring tracks each provider's
 failure streak separately from the all-provider outage streak, so a provider
 can trigger a Telegram degradation alert even while other sources succeed.
 
+Provider pagination offsets are persisted per search/provider in `runtime_state`
+and advance after successful pages. Digest delivery selects only pending
+`seen_jobs`, marks the daily slot only after Telegram accepts the message, and
+counts delivered listings rather than digest messages.
+
 ## Scheduling
 
 `deploy/job-radar.timer` runs approximately every 30 minutes after activation,

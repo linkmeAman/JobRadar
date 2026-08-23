@@ -70,6 +70,12 @@ Returns total, active, pending, and applied counts plus the latest run summary.
 }
 ```
 
+`sent_count` is a count of job listings accepted for delivery. In
+`digest_urgent` mode, a digest containing four jobs contributes four; a digest
+message with no jobs contributes zero. `new_count` counts new notification
+identities, not every scraped listing, and `pending_count` is the undelivered
+backlog after the run.
+
 ### `GET /api/jobs`
 
 Query parameters:

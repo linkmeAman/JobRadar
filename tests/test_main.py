@@ -6,7 +6,7 @@ import os
 import sys
 import types
 import unittest
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from unittest.mock import patch
 
 import pandas as pd
@@ -201,6 +201,74 @@ class MainTests(unittest.TestCase):
         application_automation.assert_called_once_with(
             config["applications"]
         )
+
+    def test_digest_failure_does_not_consume_the_daily_slot(self) -> None:
+        config = _config()
+        config["notifications"] = {
+            "mode": "digest_urgent",
+            "digest_hour": 9,
+            "timezone": "Asia/Kolkata",
+        }
+        scraped = pd.DataFrame(
+            [{"title": "Backend Engineer", "company": "Acme", "site": "linkedin"}]
+        )
+        evaluated = scraped.assign(match_score=9, matched=True)
+        outcome = scraper.ScrapeOutcome(
+            scraped, {"linkedin": {"status": "success", "results": 1}}
+        )
+        empty_urgent = pd.DataFrame(columns=["job_id"])
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("job_radar.main.load_config", return_value=config))
+            stack.enter_context(
+                patch("job_radar.main.run_lock.single_instance", return_value=nullcontext())
+            )
+            stack.enter_context(patch("job_radar.main.notifier.validate_delivery_target"))
+            stack.enter_context(
+                patch("job_radar.main.application_tracker.run_automation", return_value=(0, 0))
+            )
+            stack.enter_context(
+                patch(
+                    "job_radar.main.resume_profile.load_or_refresh",
+                    return_value={"skills": ["python"], "roles": ["backend engineer"]},
+                )
+            )
+            stack.enter_context(
+                patch("job_radar.main._selected_searches", return_value=config["searches"])
+            )
+            stack.enter_context(
+                patch("job_radar.main.market.selected_market_searches", return_value=[])
+            )
+            stack.enter_context(patch("job_radar.main.scrape_state.start_run", return_value=8))
+            stack.enter_context(patch("job_radar.main.scraper.run_all", return_value=outcome))
+            stack.enter_context(patch("job_radar.main.dedupe.feedback_adjustments", return_value={}))
+            stack.enter_context(patch("job_radar.main.matcher.evaluate_jobs", return_value=evaluated))
+            stack.enter_context(patch("job_radar.main.matcher.select_matches", return_value=evaluated))
+            stack.enter_context(patch("job_radar.main.dedupe.filter_new", return_value=evaluated))
+            stack.enter_context(patch("job_radar.main.auto_apply.enqueue_eligible", return_value=[]))
+            stack.enter_context(patch("job_radar.main.dedupe.expire_pending", return_value=0))
+            stack.enter_context(
+                patch("job_radar.main.dedupe.pending_notifications", return_value=pd.DataFrame())
+            )
+            stack.enter_context(
+                patch("job_radar.main.market.pending_urgent_jobs", return_value=empty_urgent)
+            )
+            stack.enter_context(patch("job_radar.main.market.claim_urgent", return_value=set()))
+            stack.enter_context(patch("job_radar.main.market.digest_due", return_value=True))
+            today = stack.enter_context(patch("job_radar.main.market.today", return_value=[]))
+            stack.enter_context(
+                patch(
+                    "job_radar.main.notifier.send_text",
+                    side_effect=RuntimeError("Telegram unavailable"),
+                )
+            )
+            mark_digest = stack.enter_context(patch("job_radar.main.market.mark_digest_sent"))
+            stack.enter_context(patch("job_radar.main.scrape_state.complete_run"))
+            with self.assertRaisesRegex(RuntimeError, "Telegram unavailable"):
+                main.run()
+
+        today.assert_called_once_with(8, 2, pending_only=True)
+        mark_digest.assert_not_called()
 
     def test_dry_run_does_not_validate_send_or_write_sqlite(self) -> None:
         config = _config()
