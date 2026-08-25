@@ -51,9 +51,10 @@ dynamic_searches:
 resume:
   # Replace either file when your resume changes. Their hashes are checked
   # every run, so Job Radar automatically rebuilds its profile and ranking.
+  # Keep personal absolute paths out of this tracked file: set
+  # JOB_RADAR_RESUME_PATHS in .env (comma-separated) on your own machine.
   paths:
-    - "/Users/tr/Documents/re/Aman_Singh_Resume.pdf"
-    - "/Users/tr/Documents/re/Aman_Singh_Resume_.pdf"
+    - "resumes/resume.pdf"
   cache_path: "data/resume_profile.json"
 
 matching:

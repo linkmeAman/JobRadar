@@ -14,6 +14,8 @@ invalid type or number normally fails at run time with a conversion error.
 
 `JOB_RADAR_RESUME_PATHS` is the only environment variable that mutates the
 loaded YAML structure: it replaces `resume.paths` with a comma-separated list.
+Keep personal absolute paths there rather than in the tracked `config.yaml`,
+which ships a generic relative placeholder.
 
 Managed documents are not YAML configuration. Their metadata and reviewed
 keywords live in SQLite, while source files live under

@@ -81,7 +81,7 @@ prove.
 4. **DDG adapter etiquette**: hardcoded Chrome UA overrides the honest session UA, anomaly/captcha pages return HTTP 200 and parse as zero results silently, and the polite delay sleeps after the final request too. Functional, but behind current best practice; consider anomaly detection and honest UA rotation.
 5. **No robots.txt handling, ETag caching, proxy support, or retry jitter anywhere**: resilience currently rests on persisted cooldowns and source intervals. Fine for a single-operator tool; add these if volume grows.
 6. **Floating base image tag** (`python:3.14-slim`) and fat single-stage image: pin by digest and/or split a builder stage when convenient.
-7. **config.yaml contains personal absolute paths** (`/Users/tr/Documents/re/...`) and is tracked in a public GitHub remote. Not a credential leak, but it discloses your username and directory layout; templating the resume paths via `JOB_RADAR_RESUME_PATHS` would scrub it.
+7. **~~config.yaml contained personal absolute paths~~ — resolved 2026-08-25**: the tracked config now ships a generic relative placeholder under `resumes/`, real paths moved to this machine's `.env` via `JOB_RADAR_RESUME_PATHS`, and offline resolution was verified against both local files. History before this commit still exposes the old paths; rewrite history only if that matters to you.
 8. **Dependency CVE sweep not performed offline**: pins were reviewed structurally (mixed `==` vs range pins; JobSpy installed `--no-deps`). Run `pip-audit` once network use is acceptable to close this gap.
 
 ## Residual risks
