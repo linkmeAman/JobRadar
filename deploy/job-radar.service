@@ -7,3 +7,11 @@ Type=oneshot
 WorkingDirectory=/opt/job-radar
 EnvironmentFile=/opt/job-radar/.env
 ExecStart=/opt/job-radar/.venv/bin/python -m job_radar.main
+
+# Sandbox: only the state directory stays writable.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/job-radar/data
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

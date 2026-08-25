@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 
 from .. import scrape_state
 from . import ats_apis
-from .common import frame
+from .common import SLUG_PATTERN, bounded_json, bounded_text, frame
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,9 @@ def extract_slug_from_url(url: str) -> tuple[str, str] | None:
             return None
 
         slug = path_parts[0].lower().strip()
-        if not slug:
+        if not slug or not SLUG_PATTERN.fullmatch(slug):
+            # Reject anything that is not a plain board identifier before it
+            # can reach ATS API URL construction.
             return None
 
         if "greenhouse.io" in netloc:
@@ -140,7 +142,7 @@ def _ddg_site_search(
                 response=resp,
             )
 
-        soup = BeautifulSoup(resp.text, "lxml")
+        soup = BeautifulSoup(bounded_text(resp), "lxml")
         urls: list[str] = []
         for a in soup.select("a.result__a, a.result-link"):
             href = str(a.get("href") or "")
@@ -169,8 +171,9 @@ def _google_cse_site_search(
     search_engine_id = os.environ.get("GOOGLE_CSE_ID", "").strip()
     if not key or not search_engine_id:
         return []
+    # The API key travels in a header so it can never leak into request URLs,
+    # exception messages, persisted run errors, or alerts.
     search_params: dict[str, str | int] = {
-        "key": key,
         "cx": search_engine_id,
         "q": f'site:{domain} "{term}"',
         "num": 10,
@@ -178,12 +181,13 @@ def _google_cse_site_search(
     response = session.get(
         _GOOGLE_CSE_URL,
         params=search_params,
+        headers={"X-goog-api-key": key},
         timeout=timeout,
     )
     response.raise_for_status()
     return [
         str(item["link"])
-        for item in (response.json() or {}).get("items", [])
+        for item in (bounded_json(response) or {}).get("items", [])
         if item.get("link")
     ]
 

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import requests
 
 from job_radar import scrape_state
 from job_radar.sources import discovery
+from job_radar.sources.common import MAX_RESPONSE_BYTES
 
 # Minimal DDG HTML response containing two ATS result links
 _DDG_HTML_RESPONSE = """
@@ -26,9 +29,24 @@ _DDG_HTML_RESPONSE = """
 
 
 class FakeHTTPResponse:
-    def __init__(self, text: str = "", status_code: int = 200):
+    def __init__(
+        self,
+        text: str = "",
+        status_code: int = 200,
+        json_payload: Any | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         self.text = text
         self.status_code = status_code
+        self._json_payload = json_payload
+        self.headers = headers or {}
+
+    def json(self) -> Any:
+        return self._json_payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -155,3 +173,44 @@ class DiscoveryTests(unittest.TestCase):
             )
 
         self.assertEqual(urls, ["https://jobs.ashbyhq.com/linear/abc"])
+
+    def test_extract_slug_rejects_unsafe_identifiers(self) -> None:
+        """Encoded traversal, query injection, and odd slugs are discarded."""
+        for url in (
+            "https://boards.greenhouse.io/stripe%2F..%2Fv1/jobs/1",
+            "https://boards.greenhouse.io/a=b/c",
+            "https://jobs.lever.co/has%20space/jobs/1",
+            "https://jobs.lever.co/x*y/jobs/1",
+        ):
+            self.assertIsNone(discovery.extract_slug_from_url(url))
+
+    def test_google_cse_uses_header_not_url_for_api_key(self) -> None:
+        """The CSE key must never appear in the request URL or its params."""
+        session = MagicMock()
+        session.get.return_value = FakeHTTPResponse(
+            json_payload={"items": [{"link": "https://jobs.lever.co/acme"}]}
+        )
+
+        with patch.dict(
+            os.environ,
+            {"GOOGLE_CSE_KEY": "test-key-123456", "GOOGLE_CSE_ID": "engine"},
+        ):
+            discovery._google_cse_site_search(
+                session, "jobs.lever.co", "backend", timeout=5
+            )
+            _, kwargs = session.get.call_args
+            self.assertEqual(kwargs["headers"]["X-goog-api-key"], "test-key-123456")
+            self.assertNotIn("key", kwargs["params"])
+            self.assertNotIn("test-key-123456", kwargs["params"].get("q", ""))
+
+    def test_bounded_text_rejects_declared_oversize_body(self) -> None:
+        response = FakeHTTPResponse(
+            text="ok", headers={"Content-Length": str(10 * 1024 * 1024)}
+        )
+        with self.assertRaises(ValueError):
+            discovery.bounded_text(response)
+
+    def test_bounded_text_rejects_actual_oversize_body(self) -> None:
+        response = FakeHTTPResponse(text="x" * (MAX_RESPONSE_BYTES + 1))
+        with self.assertRaises(ValueError):
+            discovery.bounded_text(response)

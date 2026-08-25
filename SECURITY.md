@@ -46,6 +46,11 @@ optional on loopback and mandatory for every non-loopback bind.
   strong authentication, and keep firewall scope narrow.
 - Remember that `/` and `/health` remain unauthenticated.
 
+Mutating requests are additionally protected against DNS rebinding: on a
+loopback bind the presented `Host` header must itself be a loopback name even
+when it matches the `Origin` header, so rebinding pages cannot reach mutation
+endpoints by echoing their own host.
+
 The UI stores its bearer token in browser local storage. Do not use it from an
 untrusted browser profile.
 
@@ -69,6 +74,19 @@ The application calls third-party public pages and APIs. Keep request volume
 bounded, respect source terms and applicable law, and disable an adapter when
 you are not authorized to use it. Cooldowns and source intervals reduce load
 but do not replace an operator's compliance review.
+
+Additional hardening in this area:
+
+- ATS company slugs taken from search results are validated against a strict
+  identifier pattern before any API URL is built; invalid slugs are discarded.
+- HTTP response bodies are capped at 5 MiB per request before parsing.
+- The Google Programmable Search key is sent in the `X-goog-api-key` header,
+  never in URLs.
+- Provider failure messages are redacted against configured secret values
+  (`TELEGRAM_BOT_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_CSE_KEY`,
+  `JOB_RADAR_UI_TOKEN`, `JOB_RADAR_APPLICATION_WEBHOOK_SECRET`) before they
+  are persisted to `provider_state`, `scrape_runs`, or sent as alerts.
+- Backups are written with owner-only permissions (`0600`) regardless of umask.
 
 ## Incident response
 

@@ -14,8 +14,30 @@ from . import storage
 
 DATABASE_PATH = Path(os.environ.get("JOB_RADAR_DATABASE_PATH", "data/jobs.db"))
 
+# Secret values that must never reach persisted errors or Telegram alerts.
+_REDACTED_ENV_KEYS = (
+    "TELEGRAM_BOT_TOKEN",
+    "OPENAI_API_KEY",
+    "GOOGLE_CSE_KEY",
+    "JOB_RADAR_UI_TOKEN",
+    "JOB_RADAR_APPLICATION_WEBHOOK_SECRET",
+)
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def redact_secrets(text: str | None) -> str | None:
+    """Mask configured secret values before persisting or alerting."""
+    if not text:
+        return text
+    redacted = str(text)
+    for key in _REDACTED_ENV_KEYS:
+        value = os.environ.get(key, "").strip()
+        if len(value) >= 8 and value in redacted:
+            redacted = redacted.replace(value, "[redacted]")
+    return redacted
 
 
 def _connect(*, read_only: bool = False) -> sqlite3.Connection:
@@ -237,6 +259,7 @@ def record_success(
 
 def record_failure(provider: str, status: str, now: datetime | None = None) -> None:
     """Record a non-rate-limit provider failure without starting a cooldown."""
+    status = redact_secrets(status) or ""
     current = now or _now()
     connection = _connect()
     try:
@@ -442,6 +465,7 @@ def evaluate_provider_alert_transitions(
                     )[-1]
                     if is_empty_degraded and not err_msg:
                         err_msg = "successful runs returned zero listings"
+                    err_msg = redact_secrets(err_msg)
                     newly_degraded.append(
                         {
                             "provider": provider,
@@ -705,6 +729,7 @@ def complete_run(
     """Finalize a run with counts and provider-level outcomes."""
     completed_at = _now()
     duration = max(0.0, (completed_at - started_at).total_seconds())
+    redacted_error = redact_secrets(error)
     connection = _connect()
     try:
         with connection:
@@ -721,7 +746,9 @@ def complete_run(
                 (
                     completed_at.isoformat(),
                     duration,
-                    json.dumps(provider_status, default=str, sort_keys=True),
+                    redact_secrets(
+                        json.dumps(provider_status, default=str, sort_keys=True)
+                    ),
                     scraped_count,
                     matched_count,
                     new_count,
@@ -732,7 +759,7 @@ def complete_run(
                     sent_count,
                     int(all_providers_failed),
                     status,
-                    error[:1000] if error else None,
+                    redacted_error[:1000] if redacted_error else None,
                     run_id,
                 ),
             )

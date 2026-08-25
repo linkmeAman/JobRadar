@@ -25,6 +25,10 @@ Missing columns are added with null values by `sources.common.frame`. External
 rows are de-duplicated by exact `job_url` before joining JobSpy rows. The later
 SQLite identity stage performs stronger URL normalization.
 
+All `requests`-based HTTP reads go through `sources.common.bounded_text` or
+`bounded_json`, which refuse any response body larger than 5 MiB before it is
+parsed.
+
 ## Source matrix
 
 | Source | Mechanism | Default configured cadence | Credentials |
@@ -119,6 +123,11 @@ Supported providers:
 | Ashby | job-board slug | `ats:ashby` |
 | SmartRecruiters | company identifier | `ats:smartrecruiters` |
 
+Board slugs must match `^[a-z0-9][a-z0-9._-]{0,80}$`. Slugs outside that
+pattern — including anything derived from search results — raise `ValueError`
+and are recorded as that company's failure rather than being interpolated into
+provider API URLs.
+
 Unknown providers are logged and skipped. Individual companies are isolated;
 a missing board or failed company request does not stop the remaining targets.
 Results older than `max_posting_age_days` are filtered where the provider
@@ -126,22 +135,25 @@ supplies a parseable date.
 
 ## ATS discovery
 
-The current adapter uses DuckDuckGo's HTML endpoint. For up to three role terms
-derived from configured searches, it searches these domains:
+When `GOOGLE_CSE_KEY` and `GOOGLE_CSE_ID` are configured, discovery uses the
+Google Programmable Search API with the key sent in the `X-goog-api-key`
+header so it never appears in request URLs or recorded error messages.
+Without those variables it falls back to DuckDuckGo HTML, then DuckDuckGo Lite
+when the HTML endpoint answers 202. For up to three role terms derived from
+configured searches, it searches these domains:
 
 - `boards.greenhouse.io`;
 - `jobs.lever.co`;
-- `jobs.ashbyhq.com`.
+- `jobs.ashbyhq.com`;
+- `jobs.smartrecruiters.com`.
 
-It waits 1.5 seconds after each DuckDuckGo request, extracts provider/company
+It waits 1.5 seconds after each search request, extracts provider/company
 slugs, stores unseen slugs in `discovered_companies`, and fetches jobs from
-newly discovered companies during that run. Previously discovered companies
-are included later by the regular ATS API adapter.
-
-SmartRecruiters is supported by static ATS configuration but is not currently
-included in automatic discovery.
-
-`GOOGLE_CSE_KEY` and `GOOGLE_CSE_ID` are not consumed by the current adapter.
+newly discovered companies during that run. Extracted slugs must satisfy the
+strict identifier pattern described under ATS APIs; encoded traversal, query
+characters, or other unsafe segments cause the result URL to be discarded.
+Previously discovered companies are included later by the regular ATS API
+adapter.
 
 ## Adapter status values
 

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from job_radar import scrape_state
 
@@ -317,3 +319,97 @@ class ScrapeStateTests(unittest.TestCase):
         newly_deg4, newly_rec4 = scrape_state.evaluate_provider_alert_transitions(status_healthy, failure_threshold=3)
         self.assertEqual(newly_deg4, [])
         self.assertEqual(newly_rec4, [])
+
+    def test_record_failure_redacts_configured_secrets(self) -> None:
+        secret = "super-secret-cse-key-value"
+        with patch.dict(
+            os.environ, {"GOOGLE_CSE_KEY": secret}
+        ):
+            scrape_state.record_failure(
+                "discovery",
+                f"DDG failed for https://example.test/?key={secret}",
+            )
+            connection = scrape_state._connect()
+            try:
+                row = connection.execute(
+                    "SELECT last_status FROM provider_state WHERE provider = 'discovery'"
+                ).fetchone()
+            finally:
+                connection.close()
+        self.assertIsNotNone(row)
+        self.assertNotIn(secret, row[0])
+        self.assertIn("[redacted]", row[0])
+
+    def test_complete_run_redacts_secrets_in_error_and_status(self) -> None:
+        secret = "another-secret-token-123"
+        start = datetime(2026, 7, 27, tzinfo=timezone.utc)
+        run_id = scrape_state.start_run([{"name": "google"}])
+        with patch.dict(os.environ, {"OPENAI_API_KEY": secret}):
+            scrape_state.complete_run(
+                run_id,
+                started_at=start,
+                provider_status={
+                    "google": {
+                        "status": "failure",
+                        "error": f"boom {secret}",
+                    }
+                },
+                scraped_count=0,
+                matched_count=0,
+                new_count=0,
+                pending_count=0,
+                queued_count=0,
+                deferred_count=0,
+                expired_count=0,
+                sent_count=0,
+                all_providers_failed=True,
+                status="failed",
+                error=f"run failed with {secret}",
+            )
+            connection = scrape_state._connect()
+            try:
+                row = connection.execute(
+                    "SELECT provider_status, error FROM scrape_runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+            finally:
+                connection.close()
+        self.assertNotIn(secret, row[0])
+        self.assertNotIn(secret, row[1])
+        self.assertIn("[redacted]", row[0])
+        self.assertIn("[redacted]", row[1])
+
+    def test_degraded_alert_error_is_redacted(self) -> None:
+        secret = "alert-secret-value-999"
+        start = datetime(2026, 7, 27, tzinfo=timezone.utc)
+        for _ in range(3):
+            run_id = scrape_state.start_run([{"name": "linkedin"}])
+            scrape_state.record_failure("linkedin", "transient")
+            scrape_state.complete_run(
+                run_id,
+                started_at=start,
+                provider_status={"linkedin": {"status": "failure", "results": 0}},
+                scraped_count=0,
+                matched_count=0,
+                new_count=0,
+                pending_count=0,
+                queued_count=0,
+                deferred_count=0,
+                expired_count=0,
+                sent_count=0,
+                all_providers_failed=True,
+                status="failed",
+            )
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": secret}):
+            degraded, _ = scrape_state.evaluate_provider_alert_transitions(
+                {
+                    "linkedin": {
+                        "status": "failure",
+                        "results": 0,
+                        "error": f"failed near {secret}",
+                    }
+                },
+                failure_threshold=3,
+            )
+        self.assertEqual(len(degraded), 1)
+        self.assertNotIn(secret, str(degraded[0].get("error")))

@@ -34,6 +34,21 @@ from .. import (
 
 STATIC_DIR = Path(__file__).with_name("static")
 
+# Host header values a browser may legitimately present for loopback binds.
+# Anything else paired with a matching Origin indicates DNS rebinding.
+_LOOPBACK_HOST_NAMES = ("127.0.0.1", "localhost", "::1")
+
+
+def _loopback_host_allowlist(host: str, port: int) -> set[str] | None:
+    """Return acceptable Host headers for loopback binds, else None."""
+    if host not in _LOOPBACK_HOST_NAMES:
+        return None
+    variants: set[str] = set()
+    for name in _LOOPBACK_HOST_NAMES:
+        display = f"[{name}]" if ":" in name else name
+        variants.update({display, f"{display}:{port}"})
+    return variants
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -521,6 +536,10 @@ class JobRadarServer(ThreadingHTTPServer):
         self.document_executor = ThreadPoolExecutor(max_workers=1)
         self.last_trigger_at = 0.0
         super().__init__(address, RequestHandler)
+        # Compute after binding so ephemeral ports resolve to the real value.
+        self.allowed_hosts = _loopback_host_allowlist(
+            str(self.server_address[0]), int(self.server_address[1])
+        )
         for document_id in document_library.pending_document_ids():
             self.document_executor.submit(
                 document_library.process_document, document_id
@@ -562,7 +581,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        return urlsplit(origin).netloc == self.headers.get("Host", "")
+        host = self.headers.get("Host", "")
+        if urlsplit(origin).netloc != host:
+            return False
+        # DNS-rebinding guard: on loopback binds the presented Host must
+        # itself be a loopback name; rebinding pages cannot produce one.
+        allowed_hosts = getattr(self.server, "allowed_hosts", None)
+        if allowed_hosts is not None and host.lower() not in allowed_hosts:
+            return False
+        return True
 
     def _guard(self, *, mutating: bool = False) -> bool:
         if not self._authorized():

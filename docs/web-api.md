@@ -28,7 +28,12 @@ The token is optional for loopback-only serving and mandatory when the server
 binds to any non-loopback address.
 
 POST, PATCH, and DELETE requests reject an `Origin` whose authority differs
-from the request `Host`. Requests without an `Origin` header are accepted, so bearer
+from the request `Host`. On loopback binds the presented `Host` must itself be
+a loopback name (`127.0.0.1`, `localhost`, `[::1]`, each optionally followed
+by the bound port); mutations presenting any other host are rejected with HTTP
+403 even when the origin matches, closing the DNS-rebinding path. A reverse
+proxy in front of the UI must forward matching loopback `Host` headers for
+mutations to pass. Requests without an `Origin` header are accepted, so bearer
 authentication remains important when the server is reachable by other hosts.
 
 JSON request bodies must be objects and cannot exceed 10,000 bytes. Document

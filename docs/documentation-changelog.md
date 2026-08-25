@@ -3,6 +3,19 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-08-25 — Security audit hardening
+
+- Added the dated security audit reference (security-audit.md) covering the
+  scraping pipeline, web UI, persistence, and deployment surface.
+- Documented strict ATS slug validation, the Google CSE key moving to the
+  `X-goog-api-key` header, 5 MiB response caps for requests-based adapters,
+  secret redaction in persisted errors and alerts, and 0600 backup modes.
+- Corrected the discovery chapter: Google CSE is consumed when configured,
+  SmartRecruiters is part of automatic discovery, and unsafe result URLs are
+  discarded before ATS fetches.
+- Documented the DNS-rebinding guard that rejects non-loopback `Host` headers
+  for UI mutations on loopback binds, including the reverse-proxy requirement.
+
 ## 2026-08-22 — Conversion-core workflow
 
 - Added all-job market persistence, 180-day sightings, local requirement

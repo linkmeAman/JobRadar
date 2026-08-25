@@ -11,7 +11,7 @@ import requests
 from scrapling.parser import Adaptor
 
 from . import is_within_window
-from .common import frame
+from .common import bounded_json, frame
 
 ASK_STORIES_URL = "https://hacker-news.firebaseio.com/v0/askstories.json"
 ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
@@ -26,7 +26,7 @@ def _get_item(
         ITEM_URL.format(item_id=item_id), timeout=timeout
     )
     response.raise_for_status()
-    return response.json() or {}
+    return bounded_json(response) or {}
 
 
 def _find_thread(
@@ -49,7 +49,7 @@ def _find_thread(
             timeout=timeout,
         )
         search_response.raise_for_status()
-        hits = list((search_response.json() or {}).get("hits") or [])
+        hits = list((bounded_json(search_response) or {}).get("hits") or [])
     except (requests.RequestException, ValueError):
         hits = []
     exact_hits = [
@@ -67,7 +67,7 @@ def _find_thread(
     # caught up with the current monthly thread.
     response = session.get(ASK_STORIES_URL, timeout=timeout)
     response.raise_for_status()
-    story_ids = list(response.json() or [])[:200]
+    story_ids = list(bounded_json(response) or [])[:200]
     with ThreadPoolExecutor(max_workers=8) as executor:
         stories = list(
             executor.map(

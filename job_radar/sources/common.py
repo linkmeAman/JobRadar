@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -16,6 +17,47 @@ try:
     _scrapling_fp.chrome_version = 141
 except (ImportError, AttributeError):
     pass
+
+
+# ATS board slugs are short public identifiers; anything else coming from
+# search results or configuration must be rejected before URL construction.
+SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$")
+
+# Hard ceiling for any single HTTP response body an adapter will parse.
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
+
+def validate_slug(slug: str) -> str:
+    """Return a normalized slug or raise ValueError for unsafe values."""
+    normalized = str(slug).strip().lower()
+    if not SLUG_PATTERN.fullmatch(normalized):
+        raise ValueError(f"invalid ATS slug: {slug!r}")
+    return normalized
+
+
+def bounded_text(response: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> str:
+    """Return response.text while refusing oversized bodies early when possible."""
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        try:
+            declared = int(headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        if declared > max_bytes:
+            raise ValueError("response exceeds the download size limit")
+    text = str(response.text)
+    if len(text.encode("utf-8", "ignore")) > max_bytes:
+        raise ValueError("response exceeds the download size limit")
+    return text
+
+
+def bounded_json(response: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> Any:
+    """Parse response.json() while refusing oversized payloads."""
+    data = response.json()
+    serialized = json.dumps(data, default=str).encode("utf-8")
+    if len(serialized) > max_bytes:
+        raise ValueError("response exceeds the download size limit")
+    return data
 
 
 JOB_COLUMNS = (

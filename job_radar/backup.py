@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +41,9 @@ def backup_database(
     finally:
         target_connection.close()
         source_connection.close()
+    # Backups contain application history and resume-derived state; keep them
+    # private regardless of the process umask.
+    os.chmod(temporary, 0o600)
     temporary.replace(target)
     if storage.integrity_check(target) != "ok":
         target.unlink(missing_ok=True)
@@ -72,8 +76,9 @@ def restore_database(source: Path, destination: Path | None = None) -> Path:
         source_connection.backup(target_connection)
         target_connection.commit()
     finally:
-        target_connection.close()
         source_connection.close()
+        target_connection.close()
+    os.chmod(temporary, 0o600)
     temporary.replace(target)
     if storage.integrity_check(target) != "ok":
         raise sqlite3.DatabaseError(f"restored database failed integrity check: {target}")

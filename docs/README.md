@@ -24,6 +24,8 @@ overview; these documents explain the contracts behind it.
   corrections, validation status, and maintenance checklist.
 - [Security](../SECURITY.md): secrets, private data, UI exposure, and incident
   response.
+- [Security audit](security-audit.md): dated vulnerability review of the
+  scraping pipeline, web UI, and deployment surface with fix status.
 
 ## Source of truth
 

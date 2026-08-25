@@ -11,7 +11,7 @@ import pandas as pd
 import requests
 
 from . import is_within_window
-from .common import frame, infer_remote_restriction
+from .common import bounded_json, frame, infer_remote_restriction, validate_slug
 
 logger = logging.getLogger(__name__)
 
@@ -26,21 +26,22 @@ def fetch_greenhouse(
     """Fetch jobs from Greenhouse public JSON API."""
     if not slug or not slug.strip():
         return []
-    url = f"https://boards-api.greenhouse.io/v1/boards/{slug.strip()}/jobs?content=true"
+    normalized_slug = validate_slug(slug)
+    url = f"https://boards-api.greenhouse.io/v1/boards/{normalized_slug}/jobs?content=true"
     try:
         response = session.get(url, timeout=timeout)
         if response.status_code == 404:
             logger.warning("Greenhouse board not found for slug=%s", slug)
             return []
         response.raise_for_status()
-        data = response.json() or {}
+        data = bounded_json(response) or {}
     except Exception as exc:
         raise RuntimeError(
-            f"Greenhouse fetch failed for slug={slug}: {exc}"
+            f"Greenhouse fetch failed for slug={normalized_slug}: {exc}"
         ) from exc
 
     jobs_data = data.get("jobs") or []
-    company = company_name or slug.strip().capitalize()
+    company = company_name or normalized_slug.capitalize()
     rows: list[dict[str, Any]] = []
 
     for item in jobs_data:
@@ -98,20 +99,23 @@ def fetch_lever(
     """Fetch jobs from Lever public JSON API."""
     if not slug or not slug.strip():
         return []
-    url = f"https://api.lever.co/v0/postings/{slug.strip()}?mode=json"
+    normalized_slug = validate_slug(slug)
+    url = f"https://api.lever.co/v0/postings/{normalized_slug}?mode=json"
     try:
         response = session.get(url, timeout=timeout)
         if response.status_code == 404:
             logger.warning("Lever postings not found for slug=%s", slug)
             return []
         response.raise_for_status()
-        data = response.json()
+        data = bounded_json(response)
         if not isinstance(data, list):
             data = []
     except Exception as exc:
-        raise RuntimeError(f"Lever fetch failed for slug={slug}: {exc}") from exc
+        raise RuntimeError(
+            f"Lever fetch failed for slug={normalized_slug}: {exc}"
+        ) from exc
 
-    company = company_name or slug.strip().capitalize()
+    company = company_name or normalized_slug.capitalize()
     rows: list[dict[str, Any]] = []
 
     for item in data:
@@ -181,19 +185,22 @@ def fetch_ashby(
     """Fetch jobs from Ashby public JSON API."""
     if not slug or not slug.strip():
         return []
-    url = f"https://api.ashbyhq.com/posting-api/job-board/{slug.strip()}"
+    normalized_slug = validate_slug(slug)
+    url = f"https://api.ashbyhq.com/posting-api/job-board/{normalized_slug}"
     try:
         response = session.get(url, timeout=timeout)
         if response.status_code == 404:
             logger.warning("Ashby board not found for slug=%s", slug)
             return []
         response.raise_for_status()
-        data = response.json() or {}
+        data = bounded_json(response) or {}
     except Exception as exc:
-        raise RuntimeError(f"Ashby fetch failed for slug={slug}: {exc}") from exc
+        raise RuntimeError(
+            f"Ashby fetch failed for slug={normalized_slug}: {exc}"
+        ) from exc
 
     jobs_data = data.get("jobs") or []
-    company = company_name or slug.strip().capitalize()
+    company = company_name or normalized_slug.capitalize()
     rows: list[dict[str, Any]] = []
 
     for item in jobs_data:
@@ -251,7 +258,8 @@ def fetch_smartrecruiters(
     """Fetch jobs from SmartRecruiters public JSON API."""
     if not slug or not slug.strip():
         return []
-    url = f"https://api.smartrecruiters.com/v1/companies/{slug.strip()}/postings"
+    normalized_slug = validate_slug(slug)
+    url = f"https://api.smartrecruiters.com/v1/companies/{normalized_slug}/postings"
     try:
         response = session.get(url, timeout=timeout)
         if response.status_code == 404:
@@ -260,14 +268,14 @@ def fetch_smartrecruiters(
             )
             return []
         response.raise_for_status()
-        data = response.json() or {}
+        data = bounded_json(response) or {}
     except Exception as exc:
         raise RuntimeError(
-            f"SmartRecruiters fetch failed for slug={slug}: {exc}"
+            f"SmartRecruiters fetch failed for slug={normalized_slug}: {exc}"
         ) from exc
 
     items = data.get("content") or []
-    company = company_name or slug.strip().capitalize()
+    company = company_name or normalized_slug.capitalize()
     rows: list[dict[str, Any]] = []
 
     for item in items:
@@ -281,7 +289,7 @@ def fetch_smartrecruiters(
 
         job_id = str(item.get("id", "")).strip()
         job_url = (
-            f"https://jobs.smartrecruiters.com/{slug.strip()}/{job_id}"
+            f"https://jobs.smartrecruiters.com/{normalized_slug}/{job_id}"
             if job_id
             else ""
         )

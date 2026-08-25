@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sqlite3
@@ -323,3 +324,53 @@ class WebStateTests(unittest.TestCase):
             clear=True,
         ), self.assertRaisesRegex(ValueError, "JOB_RADAR_UI_TOKEN"):
             server.run_server("0.0.0.0", 8765)
+
+    def test_mutations_reject_rebound_host_on_loopback_bind(self) -> None:
+        """A matching attacker Origin/Host pair must not pass the origin check."""
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        port = web_server.server_address[1]
+        job_id = server.jobs()[0]["job_id"]
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", port)
+            try:
+                # DNS-rebinding shape: Origin matches the presented Host, but
+                # the Host is not a loopback name.
+                connection.request(
+                    "PATCH",
+                    f"/api/jobs/{job_id}",
+                    body=b'{"active": false}',
+                    headers={
+                        "Host": f"rebound.example:{port}",
+                        "Origin": f"http://rebound.example:{port}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+
+                # Legitimate local browser traffic keeps working.
+                connection.request(
+                    "PATCH",
+                    f"/api/jobs/{job_id}",
+                    body=b'{"active": true}',
+                    headers={
+                        "Host": f"127.0.0.1:{port}",
+                        "Origin": f"http://127.0.0.1:{port}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                response.read()
+            finally:
+                connection.close()
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)

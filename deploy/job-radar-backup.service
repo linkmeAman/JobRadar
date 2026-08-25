@@ -5,3 +5,11 @@ Description=Back up Job Radar SQLite state
 Type=oneshot
 WorkingDirectory=/opt/job-radar
 ExecStart=/opt/job-radar/.venv/bin/python -m job_radar.backup --destination /opt/job-radar/data/backups --retention-days 14
+
+# Sandbox: only the state directory stays writable; no network needed.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/job-radar/data
+RestrictAddressFamilies=AF_UNIX

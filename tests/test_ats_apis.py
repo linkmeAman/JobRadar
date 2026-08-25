@@ -186,3 +186,29 @@ class AtsApisTests(unittest.TestCase):
 
         jobs_lever = ats_apis.fetch_lever("nonexistent", session, timeout=10)
         self.assertEqual(jobs_lever, [])
+
+    def test_ats_fetchers_reject_unsafe_slugs(self) -> None:
+        """Slugs from untrusted discovery results cannot alter request URLs."""
+        session = RoutingSession({})
+        for slug in ("stripe/jobs", "..%2Fv1", "a?content=false", "x y"):
+            with self.assertRaises(ValueError):
+                ats_apis.fetch_greenhouse(slug, session, timeout=10)
+            with self.assertRaises(ValueError):
+                ats_apis.fetch_lever(slug, session, timeout=10)
+            with self.assertRaises(ValueError):
+                ats_apis.fetch_ashby(slug, session, timeout=10)
+            with self.assertRaises(ValueError):
+                ats_apis.fetch_smartrecruiters(slug, session, timeout=10)
+
+    def test_ats_fetchers_normalize_slug_case(self) -> None:
+        captured: dict[str, str] = {}
+
+        class CaptureSession(RoutingSession):
+            def get(self, url: str, **kwargs):
+                captured["url"] = url
+                return super().get(url, **kwargs)
+
+        ats_apis.fetch_greenhouse(
+            "Stripe", CaptureSession({"boards-api.greenhouse.io": FakeResponse(payload={"jobs": []})}), timeout=10
+        )
+        self.assertIn("/boards/stripe/", captured["url"])

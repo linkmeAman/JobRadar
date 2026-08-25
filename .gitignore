@@ -16,6 +16,12 @@ data/*.log
 # ── Resume PDFs (personal; never commit) ──────────────────────────────────────
 resumes/
 
+# ── Generated outputs (resume renders, packets) ───────────────────────────────
+output/
+
+# ── Render scratch space (resume previews; never commit) ────────────────────
+tmp/
+
 # ── Python ────────────────────────────────────────────────────────────────────
 .venv/
 __pycache__/

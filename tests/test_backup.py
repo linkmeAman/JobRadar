@@ -40,6 +40,12 @@ class BackupTests(unittest.TestCase):
             )
             self.assertTrue(target.exists())
             self.assertFalse(old.exists())
+            # Backups hold application history; they must stay private even
+            # when the process umask would normally create group-readable files.
+            import stat
+
+            mode = stat.S_IMODE(target.stat().st_mode)
+            self.assertEqual(mode, 0o600)
             copy = sqlite3.connect(target)
             self.assertEqual(
                 copy.execute("SELECT title FROM jobs").fetchone()[0],
