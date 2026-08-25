@@ -82,7 +82,11 @@ prove.
 5. **No robots.txt handling, ETag caching, proxy support, or retry jitter anywhere**: resilience currently rests on persisted cooldowns and source intervals. Fine for a single-operator tool; add these if volume grows.
 6. **Floating base image tag** (`python:3.14-slim`) and fat single-stage image: pin by digest and/or split a builder stage when convenient.
 7. **~~config.yaml contained personal absolute paths~~ — resolved 2026-08-25**: the tracked config now ships a generic relative placeholder under `resumes/`, real paths moved to this machine's `.env` via `JOB_RADAR_RESUME_PATHS`, and offline resolution was verified against both local files. History before this commit still exposes the old paths; rewrite history only if that matters to you.
-8. **Dependency CVE sweep not performed offline**: pins were reviewed structurally (mixed `==` vs range pins; JobSpy installed `--no-deps`). Run `pip-audit` once network use is acceptable to close this gap.
+8. **Dependency CVE sweep — performed 2026-08-25 (`pip-audit -l`)**:
+   - Fixed by pin bump + venv upgrade: `markdownify` 0.13.1→0.14.1 (PYSEC-2026-1604), `pypdf` 6.14.2→6.15.0 (PYSEC-2026-3655/-3656); `pip` tooling upgraded to 26.2.1 (PYSEC-2026-3721).
+   - Known-vulnerable, deliberately not bumped: `transformers` 4.57.6 carries five advisories whose fixes start at 5.0.0 and complete at **5.5.0**. That is a major-version leap interacting with the pinned `keybert==0.9.0` / `sentence-transformers` stack; apply it in a dedicated pass that re-verifies keyword extraction against real models, not mocked tests.
+   - `python-jobspy` declares `markdownify<0.14` but is installed `--no-deps` by design; 0.14.1 is API-compatible for its description conversion path.
+   - Re-audit after upgrades: 5 findings remaining, all `transformers`.
 
 ## Residual risks
 
