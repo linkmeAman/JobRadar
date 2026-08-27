@@ -18,6 +18,8 @@ overview; these documents explain the contracts behind it.
   and rate limits.
 - [Operations](operations.md): installation, scheduling, monitoring, backup,
   recovery, and troubleshooting runbook.
+- [macOS services](macos-services.md): quick reference for restarting,
+  checking, and troubleshooting the three LaunchAgents.
 - [Development](development.md): test workflow, extension points, and change
   checklist.
 - [Documentation change log](documentation-changelog.md): documentation audit,
@@ -39,4 +41,3 @@ the discrepancy:
 5. Summary prose in `README.md` and `PROJECT.md`.
 
 Document any intentional behavior change in the same commit as the code.
-

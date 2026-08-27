@@ -107,6 +107,9 @@ deployment interface.
 
 ## macOS LaunchAgents
 
+For a concise restart and status checklist, see the [macOS service quick
+reference](macos-services.md).
+
 This Mac installation uses three per-user LaunchAgents. Versioned definitions
 live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 
