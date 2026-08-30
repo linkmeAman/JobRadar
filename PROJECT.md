@@ -150,14 +150,19 @@ TELEGRAM_CHAT_ID
 Each job message includes a 12-character ID. Supported commands are:
 
 ```text
+/help
+/today
+/saved
 /applied <id>
 /contacted <id>
 /status <id> <applied|screening|interview|offer|rejected|withdrawn>
 ```
 
-Job alerts also expose inline buttons for `Apply`, `Save`, `Reject`, `Show fewer
-like this`, `Contacted`, and `Open job`. Button presses use the same SQLite-backed
-feedback and application paths as the commands above.
+Job alerts show fit and action-priority context and expose inline buttons for
+preparing an application packet, saving, skipping, networking first, recording
+an application, opening the listing, and showing fewer similar jobs. Link
+previews are disabled for compact cards. Button presses use the same
+SQLite-backed feedback and application paths as the commands above.
 
 Commands are accepted only from `TELEGRAM_CHAT_ID`. The persisted Bot API
 offset prevents replay after restarts. Active applications with no contact for

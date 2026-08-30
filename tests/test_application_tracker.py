@@ -189,6 +189,22 @@ class ApplicationTrackerTests(unittest.TestCase):
             connection.close()
         self.assertEqual(label, "irrelevant")
 
+    def test_new_job_commands_and_buttons_use_existing_workflow(self) -> None:
+        self.assertIn("/saved", application_tracker._command_reply("/help"))
+
+        with patch(
+            "job_radar.market.set_triage",
+            return_value={"job_id": self.job_id, "decision": "network_first"},
+        ) as set_triage:
+            network_reply = application_tracker._callback_reply(
+                f"jr:network:{self.job_id[:12]}"
+            )
+
+        self.assertIn("Networking-first saved", network_reply or "")
+        set_triage.assert_called_once_with(
+            self.job_id[:12], "network_first", actor="telegram"
+        )
+
     def test_stale_summary_is_sent_only_once_per_interval(self) -> None:
         applied_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
         check_time = applied_at + timedelta(days=8)

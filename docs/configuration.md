@@ -142,6 +142,13 @@ Discovered companies are merged with this list at run time.
 requires a direct source, complete description, country eligibility, a posting
 age of at most 24 hours, and `urgent_priority` (default 75).
 
+Telegram job cards include fit score, action priority, match reasons, source,
+posting age, and experience when available. Their inline actions are backed by
+the same triage/application state as the local UI. `/help`, `/today`, and
+`/saved` provide compact command views; `/today` reads the undelivered queue,
+while `/saved` reads jobs whose triage decision is `save`. Telegram link
+previews are disabled for Job Radar messages to keep cards readable on mobile.
+
 JobSpy provider pages advance independently for each search and provider. The
 next page offset is persisted in `runtime_state`, so repeated LinkedIn runs do
 not keep requesting only the same first result page. Empty pages reset that

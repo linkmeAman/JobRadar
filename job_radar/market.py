@@ -416,6 +416,60 @@ def today(
     return selected
 
 
+def saved_jobs(limit: int = 10) -> list[dict[str, Any]]:
+    """Return the user's saved jobs, newest decision first."""
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.match_score,
+                   m.action_priority,m.action_reasons,t.updated_at
+            FROM job_triage t
+            JOIN market_jobs m ON m.job_id = t.job_id
+            WHERE t.decision = 'save'
+            ORDER BY t.updated_at DESC, m.action_priority DESC
+            LIMIT ?
+            """,
+            (max(1, min(int(limit), 50)),),
+        ).fetchall()
+    finally:
+        connection.close()
+    columns = [
+        "job_id", "title", "company", "site", "job_url", "match_score",
+        "action_priority", "action_reasons", "updated_at",
+    ]
+    return [dict(zip(columns, row)) for row in rows]
+
+
+def _format_job_list_item(number: int, item: dict[str, Any]) -> list[str]:
+    title = str(item.get("title") or "Untitled role")[:90]
+    company = str(item.get("company") or "Unknown company")[:60]
+    fit = item.get("match_score")
+    priority = item.get("action_priority")
+    scores = []
+    if fit is not None:
+        scores.append(f"fit {fit}")
+    if priority is not None:
+        scores.append(f"priority {priority}/100")
+    source = str(item.get("site") or "unknown")
+    lines = [f"{number}. {title} — {company}"]
+    lines.append(f"   🎯 {' · '.join(scores) or 'score unavailable'} · 🔎 {source}")
+    if item.get("job_url"):
+        lines.append(f"   🔗 {item['job_url']}")
+    lines.append(f"   🆔 {str(item.get('job_id', ''))[:12]}")
+    return lines
+
+
+def format_saved_jobs(items: list[dict[str, Any]]) -> str:
+    """Format saved jobs for a compact Telegram command response."""
+    lines = [f"💾 Saved jobs: {len(items)}"]
+    if not items:
+        lines.append("No saved jobs yet. Tap 💾 Save on a job card.")
+    for number, item in enumerate(items, start=1):
+        lines.extend(_format_job_list_item(number, item))
+    return "\n".join(lines)
+
+
 def pending_urgent_jobs(
     threshold: int = 75,
     *,
@@ -538,14 +592,16 @@ def release_urgent(job_ids: Iterable[str]) -> None:
 
 
 def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> str:
-    lines = [f"📡 Job Radar today: {len(items)} decisions · {followups} follow-ups due"]
-    for item in items[:8]:
-        lines.append(f"• {item.get('title') or 'Untitled'} — {item.get('company') or 'Unknown'} · priority {item.get('action_priority', 0)} · 🆔 {str(item.get('job_id'))[:12]}")
-        if item.get("job_url"):
-            lines.append(f"  {item['job_url']}")
+    lines = [
+        f"📡 Job Radar today: {len(items)} decisions · "
+        f"{followups} follow-ups due"
+    ]
+    for number, item in enumerate(items[:8], start=1):
+        lines.extend(_format_job_list_item(number, item))
     if not items:
         lines.append("No eligible unreviewed jobs are waiting.")
-    lines.append(f"Review: {ui_url}")
+    if ui_url:
+        lines.append(f"📊 Dashboard: {ui_url}")
     return "\n".join(lines)
 
 

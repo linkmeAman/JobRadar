@@ -84,6 +84,22 @@ class NotifierTests(unittest.TestCase):
         message = notifier.format_job_message(self.job.iloc[0])
         self.assertIn("🆔 job-1", message)
 
+    def test_job_message_explains_fit_and_action_context(self) -> None:
+        job = self.job.iloc[0].copy()
+        job["match_score"] = 11
+        job["match_reasons"] = "api, python, django"
+        job["action_priority"] = 59
+        job["required_experience"] = 4
+        job["site"] = "linkedin"
+
+        message = notifier.format_job_message(job)
+
+        self.assertIn("🎯 Fit score: 11", message)
+        self.assertIn("🧩 Match: api, python, django", message)
+        self.assertIn("⚡ Action priority: 59/100", message)
+        self.assertIn("🔎 LinkedIn", message)
+        self.assertIn("💼 Experience: up to 4 years", message)
+
     def test_send_all_adds_inline_job_actions(self) -> None:
         with patch(
             "job_radar.notifier.requests.post",
@@ -100,6 +116,15 @@ class NotifierTests(unittest.TestCase):
             payload["reply_markup"]["inline_keyboard"][1][1]["url"],
             "https://example.test/job-1",
         )
+        self.assertEqual(
+            payload["reply_markup"]["inline_keyboard"][0][2]["callback_data"],
+            "jr:skip:job-1",
+        )
+        self.assertEqual(
+            payload["reply_markup"]["inline_keyboard"][1][0]["callback_data"],
+            "jr:network:job-1",
+        )
+        self.assertTrue(payload["disable_web_page_preview"])
 
     def test_health_alert_uses_same_bot_api(self) -> None:
         with patch(

@@ -121,6 +121,18 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(market.today(pending_only=True), [])
         self.assertEqual(len(market.today()), 1)
 
+    def test_saved_jobs_are_available_for_telegram_command(self) -> None:
+        jobs = self._jobs(1)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        market.set_triage(dedupe.job_id_for(jobs.iloc[0]), "save")
+
+        saved = market.saved_jobs()
+
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["title"], "Python Backend Engineer")
+        self.assertIn("Saved jobs: 1", market.format_saved_jobs(saved))
+
     def test_pending_urgent_jobs_are_retryable_from_previous_runs(self) -> None:
         jobs = self._jobs(1)
         dedupe.filter_new(jobs)

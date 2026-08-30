@@ -380,6 +380,21 @@ Every Telegram job alert includes a short ID:
 🆔 1a2b3c4d5e6f
 ```
 
+Job cards show fit score, action priority, match reasons, source, posting age,
+and experience when available. Their buttons are `✅ Prepare` (build a review
+packet), `💾 Save`, `⏭️ Skip`, `🤝 Network first`, `📝 I applied`, `🔗 Open job`,
+and `🙅 Show fewer like this` (plus `📩 Contacted` for tracked applications).
+Link previews are disabled so a job stays a
+compact card instead of expanding into a large LinkedIn or Cutshort preview.
+
+The bot also supports these quick views:
+
+```text
+/help
+/today
+/saved
+```
+
 Send `/applied <id>` to the bot after applying. Job Radar records the original
 application time, stores the canonical `submitted` stage, and uses the
 application as positive relevance feedback. Repeating `/applied` is safe and

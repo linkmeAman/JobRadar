@@ -8,6 +8,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
@@ -102,8 +103,32 @@ def _display(value: Any, fallback: str) -> str:
     return str(value) if _is_present(value) else fallback
 
 
+def _source_name(value: Any) -> str:
+    source = str(value).strip() if _is_present(value) else "Unknown"
+    if source.startswith("ats:"):
+        source = f"ATS · {source.removeprefix('ats:')}"
+    return source.replace("linkedin", "LinkedIn").replace("naukri", "Naukri")
+
+
+def _posted_age(value: Any) -> str | None:
+    if not _is_present(value):
+        return None
+    try:
+        posted = pd.to_datetime(value, utc=True).to_pydatetime()
+    except (TypeError, ValueError, OverflowError):
+        return None
+    age_hours = max(
+        0.0, (datetime.now(timezone.utc) - posted).total_seconds() / 3600
+    )
+    if age_hours < 1:
+        return "just now"
+    if age_hours < 24:
+        return f"{int(age_hours)}h ago"
+    return f"{int(age_hours // 24)}d ago"
+
+
 def format_job_message(row: pd.Series) -> str:
-    """Format one JobSpy listing using the project-defined Telegram layout."""
+    """Format one listing as a compact decision-ready Telegram card."""
     title = _display(_value(row, "title"), "Untitled role")
     company = _display(_value(row, "company"), "Unknown company")
     city = _value(row, "city")
@@ -116,13 +141,28 @@ def format_job_message(row: pd.Series) -> str:
         location_parts = [str(value) for value in (city, state) if _is_present(value)]
         location = ", ".join(location_parts) or "Location not listed"
 
-    lines = [f"🆕 {title}", f"🏢 {company} | 📍 {location}"]
+    lines = [f"🆕 {title}", f"🏢 {company} · 📍 {location}"]
 
     match_score = _value(row, "match_score")
     match_reasons = _value(row, "match_reasons")
     if _is_present(match_score):
-        reasons = f" · {match_reasons}" if _is_present(match_reasons) else ""
-        lines.append(f"🎯 Match score: {match_score}{reasons}")
+        lines.append(f"🎯 Fit score: {match_score}")
+    if _is_present(match_reasons):
+        lines.append(f"🧩 Match: {match_reasons}")
+
+    action_priority = _value(row, "action_priority")
+    if _is_present(action_priority):
+        lines.append(f"⚡ Action priority: {action_priority}/100")
+
+    source_line = f"🔎 {_source_name(_value(row, 'site'))}"
+    posted = _posted_age(_value(row, "date_posted"))
+    if posted:
+        source_line += f" · 🕒 {posted}"
+    lines.append(source_line)
+
+    required_experience = _value(row, "required_experience")
+    if _is_present(required_experience):
+        lines.append(f"💼 Experience: up to {required_experience} years")
 
     min_amount = _value(row, "min_amount")
     max_amount = _value(row, "max_amount")
@@ -131,10 +171,11 @@ def format_job_message(row: pd.Series) -> str:
         minimum = str(min_amount) if _is_present(min_amount) else ""
         maximum = str(max_amount) if _is_present(max_amount) else ""
         currency_text = f" {currency}" if _is_present(currency) else ""
-        lines.append(f"💰 {minimum}-{maximum}{currency_text}")
+        lines.append(f"💰 Salary: {minimum}-{maximum}{currency_text}")
 
     job_url = _display(_value(row, "job_url"), "")
-    lines.append(f"🔗 {job_url}")
+    if job_url:
+        lines.append(f"🔗 {job_url}")
     job_id = _value(row, "job_id")
     if _is_present(job_id):
         lines.append(f"🆔 {str(job_id)[:12]}")
@@ -159,24 +200,41 @@ def _retry_delay(response: requests.Response | None, attempt: int) -> float:
 
 
 def job_reply_markup(row: pd.Series) -> dict[str, Any] | None:
-    """Return inline actions for one job alert."""
+    """Return inline actions that map to the review and application funnel."""
     job_id = _value(row, "job_id")
     if not _is_present(job_id):
         return None
     prefix = str(job_id)[:12]
     keyboard = [
         [
-            {"text": "Apply", "callback_data": f"jr:apply:{prefix}"},
-            {"text": "Save", "callback_data": f"jr:save:{prefix}"},
-            {"text": "Reject", "callback_data": f"jr:reject:{prefix}"},
+            {"text": "✅ Prepare", "callback_data": f"jr:apply:{prefix}"},
+            {"text": "💾 Save", "callback_data": f"jr:save:{prefix}"},
+            {"text": "⏭️ Skip", "callback_data": f"jr:skip:{prefix}"},
         ],
-        [{"text": "Contacted", "callback_data": f"jr:contacted:{prefix}"}],
     ]
     job_url = _value(row, "job_url")
     if _is_present(job_url):
-        keyboard[-1].append({"text": "Open job", "url": str(job_url)})
+        keyboard.append(
+            [
+                {
+                    "text": "🤝 Network first",
+                    "callback_data": f"jr:network:{prefix}",
+                },
+                {"text": "🔗 Open job", "url": str(job_url)},
+            ]
+        )
+    else:
+        keyboard.append(
+            [{"text": "🤝 Network first", "callback_data": f"jr:network:{prefix}"}]
+        )
     keyboard.append(
-        [{"text": "Show fewer like this", "callback_data": f"jr:reject:{prefix}"}]
+        [
+            {"text": "📝 I applied", "callback_data": f"jr:applied:{prefix}"},
+            {"text": "📩 Contacted", "callback_data": f"jr:contacted:{prefix}"},
+        ]
+    )
+    keyboard.append(
+        [{"text": "🙅 Show fewer like this", "callback_data": f"jr:less:{prefix}"}]
     )
     return {"inline_keyboard": keyboard}
 
@@ -186,6 +244,8 @@ def _send_message(
     chat_id: str,
     text: str,
     reply_markup: dict[str, Any] | None = None,
+    *,
+    disable_web_page_preview: bool = False,
 ) -> None:
     """Send one message, retrying only temporary Telegram/network failures."""
     response: requests.Response | None = None
@@ -193,6 +253,8 @@ def _send_message(
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if disable_web_page_preview:
+            payload["disable_web_page_preview"] = True
         try:
             response = requests.post(
                 url,
@@ -242,7 +304,13 @@ def send_all(
     url = TELEGRAM_API_URL.format(token=token)
     rows = list(df.iterrows())
     for position, (_, row) in enumerate(rows):
-        _send_message(url, chat_id, format_job_message(row), job_reply_markup(row))
+        _send_message(
+            url,
+            chat_id,
+            format_job_message(row),
+            job_reply_markup(row),
+            disable_web_page_preview=True,
+        )
 
         sent += 1
         if on_sent is not None:
@@ -256,7 +324,12 @@ def send_all(
 def send_text(text: str) -> None:
     """Send one non-job message to the configured Telegram chat."""
     token, chat_id = get_credentials()
-    _send_message(TELEGRAM_API_URL.format(token=token), chat_id, text)
+    _send_message(
+        TELEGRAM_API_URL.format(token=token),
+        chat_id,
+        text,
+        disable_web_page_preview=True,
+    )
 
 
 def answer_callback_query(callback_query_id: str, text: str) -> None:

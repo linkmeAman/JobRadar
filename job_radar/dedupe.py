@@ -36,6 +36,9 @@ _NOTIFICATION_FIELDS = (
     "match_reasons",
     "opportunity_score",
     "opportunity_reasons",
+    "required_experience",
+    "action_priority",
+    "action_reasons",
 )
 
 _TRACKING_QUERY_KEYS = {

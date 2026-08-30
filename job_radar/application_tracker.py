@@ -377,6 +377,26 @@ def _command_reply(text: str) -> str | None:
         return None
     command = parts[0].split("@", 1)[0].lower()
     try:
+        if command in {"/start", "/help"}:
+            return (
+                "🤖 Job Radar commands\n"
+                "/today — show the next jobs to review\n"
+                "/saved — show saved jobs\n"
+                "/applied <id> — record an application\n"
+                "/contacted <id> — reset follow-up clock\n"
+                "/status <id> <status> — update hiring stage\n\n"
+                "Buttons on each job card prepare applications, save or skip "
+                "jobs, and record networking or applications."
+            )
+        if command == "/today":
+            from . import market
+
+            items = market.today(limit=8, company_limit=2, pending_only=True)
+            return market.format_digest(items, 0, "")
+        if command == "/saved":
+            from . import market
+
+            return market.format_saved_jobs(market.saved_jobs())
         if command == "/applied":
             if len(parts) != 2:
                 return "Usage: /applied <job_id>"
@@ -426,6 +446,28 @@ def _callback_reply(data: str) -> str | None:
                 )
                 return f"Application packet prepared: {result['job_id'][:12]}"
             return f"Decision saved: {result['job_id'][:12]} {decision}"
+        if action == "skip":
+            from . import market
+
+            result = market.set_triage(
+                job_id,
+                "reject",
+                reason="other",
+                actor="telegram",
+            )
+            return f"Skipped: {result['job_id'][:12]}"
+        if action == "network":
+            from . import market
+
+            result = market.set_triage(
+                job_id,
+                "network_first",
+                actor="telegram",
+            )
+            return f"Networking-first saved: {result['job_id'][:12]}"
+        if action == "less":
+            saved = dedupe.record_feedback(job_id, "irrelevant", source="telegram")
+            return f"Got it — showing fewer like this ({saved[:12]})"
         if action == "applied":
             change = mark_applied(job_id)
             prefix = "Application saved" if change.created else "Already tracked"
