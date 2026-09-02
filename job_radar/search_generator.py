@@ -20,6 +20,23 @@ def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
+def _optional_text(value: Any) -> str | None:
+    """Return an optional search value without converting null to ``"None"``."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _variants(settings: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return bounded generated-search variants, or the legacy single variant."""
+    configured = settings.get("search_variants")
+    if not isinstance(configured, Sequence) or isinstance(configured, str):
+        return [settings]
+    variants = [item for item in configured if isinstance(item, Mapping)]
+    return variants or [settings]
+
+
 def generate_searches(
     profile: Mapping[str, Any],
     settings: Mapping[str, Any],
@@ -71,15 +88,8 @@ def generate_searches(
     if not selected_roles:
         selected_roles = ["backend engineer", "software engineer"][:role_limit]
 
-    location = str(settings.get("location", "India"))
     results_wanted = int(settings.get("results_wanted", 20))
     hours_old = int(settings.get("hours_old", 6))
-    configured_sites = settings.get("site_name", ["linkedin", "google"])
-    sites = (
-        [configured_sites]
-        if isinstance(configured_sites, str)
-        else list(configured_sites)
-    )
     generated: list[dict[str, Any]] = []
 
     for role in selected_roles:
@@ -102,21 +112,44 @@ def generate_searches(
             supplemental.append(keyword)
             if len(supplemental) == 3:
                 break
-        search_term = " ".join([*base_terms, *supplemental])
-        generated.append(
-            {
-                "name": f"resume_{_slug(role)}",
-                "site_name": sites,
-                "search_term": search_term,
-                "google_search_term": (
-                    f"{search_term} jobs {location} remote"
-                ),
-                "location": location,
-                "is_remote": bool(settings.get("is_remote", True)),
-                "job_type": str(settings.get("job_type", "fulltime")),
-                "hours_old": hours_old,
-                "results_wanted": results_wanted,
-            }
-        )
+        base_search_term = " ".join([*base_terms, *supplemental])
+        for variant in _variants(settings):
+            configured_sites = variant.get(
+                "site_name", settings.get("site_name", ["linkedin", "google"])
+            )
+            sites = (
+                [configured_sites]
+                if isinstance(configured_sites, str)
+                else list(configured_sites)
+            )
+            suffix = _optional_text(variant.get("query_suffix"))
+            search_term = " ".join(
+                value for value in (base_search_term, suffix) if value
+            )
+            location = _optional_text(variant.get("location", settings.get("location")))
+            variant_name = _slug(str(variant.get("name", "")))
+            name_suffix = f"_{variant_name}" if variant_name else ""
+            global_suffix = " ".join(
+                value for value in ("jobs", location, suffix) if value
+            )
+            generated.append(
+                {
+                    "name": f"resume_{_slug(role)}{name_suffix}",
+                    "site_name": sites,
+                    "search_term": search_term,
+                    "google_search_term": f"{base_search_term} {global_suffix}",
+                    "location": location,
+                    "is_remote": bool(
+                        variant.get("is_remote", settings.get("is_remote", True))
+                    ),
+                    "job_type": str(
+                        variant.get("job_type", settings.get("job_type", "fulltime"))
+                    ),
+                    "hours_old": int(variant.get("hours_old", hours_old)),
+                    "results_wanted": int(
+                        variant.get("results_wanted", results_wanted)
+                    ),
+                }
+            )
 
     return generated + always_run

@@ -267,6 +267,126 @@ class MatcherTests(unittest.TestCase):
             evaluated.iloc[0]["exclusion_reason"],
         )
 
+    def test_global_remote_accepts_worldwide_restrictions_when_enabled(
+        self,
+    ) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "location": "Remote - Worldwide",
+                    "is_remote": True,
+                    "remote_restriction": "Worldwide",
+                }
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_global_remote=True,
+        )
+        row = evaluated.iloc[0]
+        self.assertTrue(bool(row["country_eligible"]))
+        self.assertEqual(row["country_eligibility"], "remote restriction: Worldwide")
+        self.assertTrue(bool(row["matched"]))
+
+    def test_global_remote_keeps_foreign_region_restrictions_ineligible(
+        self,
+    ) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "location": "Remote - United States",
+                    "is_remote": True,
+                    "remote_restriction": "United States",
+                }
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_global_remote=True,
+        )
+        row = evaluated.iloc[0]
+        self.assertFalse(bool(row["country_eligible"]))
+        self.assertIn("country not allowed", row["exclusion_reason"])
+
+    def test_relocation_signal_allows_foreign_hybrid_or_onsite_job(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer (Hybrid)",
+                    "description": (
+                        "Python and FastAPI. Visa sponsorship and relocation "
+                        "assistance are available."
+                    ),
+                    "location": "New York, United States · Hybrid",
+                    "is_remote": False,
+                }
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_relocation=True,
+        )
+        row = evaluated.iloc[0]
+        self.assertTrue(bool(row["country_eligible"]))
+        self.assertTrue(bool(row["matched"]))
+
+    def test_foreign_hybrid_job_requires_relocation_signal(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer (Hybrid)",
+                    "description": "Python and FastAPI",
+                    "location": "New York, United States · Hybrid",
+                    "is_remote": False,
+                }
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_relocation=True,
+        )
+        row = evaluated.iloc[0]
+        self.assertFalse(bool(row["country_eligible"]))
+        self.assertIn("country not allowed", row["exclusion_reason"])
+
+    def test_india_hybrid_job_remains_eligible_without_relocation(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer (Hybrid)",
+                    "description": "Python and FastAPI",
+                    "location": "Bengaluru, India · Hybrid",
+                    "is_remote": False,
+                }
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_relocation=True,
+        )
+        row = evaluated.iloc[0]
+        self.assertTrue(bool(row["country_eligible"]))
+        self.assertTrue(bool(row["matched"]))
+
     def test_remote_location_aliases_are_normalized(self) -> None:
         self.assertEqual(
             infer_remote_restriction("Remote (U.S.)"), "United States"

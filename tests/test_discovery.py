@@ -173,6 +173,101 @@ class DiscoveryTests(unittest.TestCase):
             )
 
         self.assertEqual(urls, ["https://jobs.ashbyhq.com/linear/abc"])
+        session.get.assert_called_once()
+        self.assertEqual(
+            session.get.call_args.args[0], discovery._DDG_LITE_URL
+        )
+
+    def test_ddg_202_lite_success_is_not_a_provider_failure(self) -> None:
+        """A 202 HTML response followed by Lite 200 returns normally."""
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(status_code=202)
+        session.get.return_value = FakeHTTPResponse(
+            text=(
+                '<a class="result-link" href="'
+                "https://boards.greenhouse.io/acme/jobs/123"
+                '">Acme</a>'
+            )
+        )
+
+        with patch("job_radar.sources.discovery.time.sleep"):
+            urls = discovery._ddg_site_search(
+                session, "boards.greenhouse.io", "backend engineer"
+            )
+
+        self.assertEqual(urls, ["https://boards.greenhouse.io/acme/jobs/123"])
+        self.assertEqual(session.post.call_count, 1)
+        self.assertEqual(session.get.call_count, 1)
+
+    def test_ddg_202_lite_failure_is_propagated(self) -> None:
+        """A failed fallback remains a source error with Lite's status."""
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(status_code=202)
+        lite_response = FakeHTTPResponse(text="blocked", status_code=503)
+        session.get.return_value = lite_response
+
+        with patch("job_radar.sources.discovery.time.sleep"), self.assertRaises(
+            requests.HTTPError
+        ) as context:
+            discovery._ddg_site_search(
+                session, "boards.greenhouse.io", "backend engineer"
+            )
+
+        error = context.exception
+        self.assertIs(error.response, lite_response)
+        self.assertIn("Lite GET endpoint returned HTTP 503", str(error))
+        session.get.assert_called_once()
+
+    def test_ddg_202_lite_202_retries_html_get_once(self) -> None:
+        """A Lite challenge gets one bounded HTML GET recovery attempt."""
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(status_code=202)
+        session.get.side_effect = [
+            FakeHTTPResponse(status_code=202),
+            FakeHTTPResponse(
+                text=(
+                    '<a class="result__a" href="'
+                    "https://jobs.lever.co/acme/abc"
+                    '">Acme</a>'
+                )
+            ),
+        ]
+
+        with patch("job_radar.sources.discovery.time.sleep"):
+            urls = discovery._ddg_site_search(
+                session, "jobs.lever.co", "backend engineer"
+            )
+
+        self.assertEqual(urls, ["https://jobs.lever.co/acme/abc"])
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(
+            session.get.call_args_list[0].args[0], discovery._DDG_LITE_URL
+        )
+        self.assertEqual(
+            session.get.call_args_list[1].args[0], discovery._DDG_HTML_URL
+        )
+
+    def test_ddg_202_lite_202_retry_failure_is_propagated(self) -> None:
+        """A failed bounded retry remains a source error."""
+        session = MagicMock()
+        session.post.return_value = FakeHTTPResponse(status_code=202)
+        retry_response = FakeHTTPResponse(text="blocked", status_code=503)
+        session.get.side_effect = [
+            FakeHTTPResponse(status_code=202),
+            retry_response,
+        ]
+
+        with patch("job_radar.sources.discovery.time.sleep"), self.assertRaises(
+            requests.HTTPError
+        ) as context:
+            discovery._ddg_site_search(
+                session, "jobs.lever.co", "backend engineer"
+            )
+
+        error = context.exception
+        self.assertIs(error.response, retry_response)
+        self.assertIn("HTML GET retry endpoint returned HTTP 503", str(error))
+        self.assertEqual(session.get.call_count, 2)
 
     def test_extract_slug_rejects_unsafe_identifiers(self) -> None:
         """Encoded traversal, query injection, and odd slugs are discarded."""

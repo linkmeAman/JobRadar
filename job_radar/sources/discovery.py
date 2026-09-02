@@ -111,7 +111,16 @@ def _ddg_site_search(
     term: str,
     timeout: int = 30,
 ) -> list[str]:
-    """POST a site-dork query to DuckDuckGo HTML and return result URLs."""
+    """Search DuckDuckGo, falling back to Lite when HTML returns 202.
+
+    DuckDuckGo's HTML surface can return ``202 Accepted`` for a bot-check
+    response without yielding usable search results.  A 202 is therefore not
+    a successful empty search: switch to the separate Lite surface and use
+    that response for parsing.  If Lite also returns 202, make one bounded
+    HTML GET retry.  Only a final non-200 response is raised, so a successful
+    fallback is indistinguishable from a normal HTML search to the source
+    runner and cannot increment its failure streak.
+    """
     query = f'site:{domain} "{term}"'
     headers = {
         "User-Agent": (
@@ -127,6 +136,7 @@ def _ddg_site_search(
             headers=headers,
             timeout=timeout,
         )
+        endpoint = "HTML POST"
         if resp.status_code == 202:
             # The HTML endpoint increasingly responds with a bot-check page.
             # The lightweight endpoint is a separate, public HTML surface.
@@ -136,9 +146,25 @@ def _ddg_site_search(
                 headers=headers,
                 timeout=timeout,
             )
+            endpoint = "Lite GET"
+            if resp.status_code == 202:
+                # Lite can be challenged too.  This is intentionally one
+                # retry: repeated retries would amplify rate limiting and
+                # make a source failure harder to diagnose.
+                resp = session.get(
+                    _DDG_HTML_URL,
+                    params={"q": query, "kl": "us-en"},
+                    headers=headers,
+                    timeout=timeout,
+                )
+                endpoint = "HTML GET retry"
         if resp.status_code != 200:
             raise requests.HTTPError(
-                f"DDG returned HTTP {resp.status_code} for query={query}",
+                "DDG {} endpoint returned HTTP {} for query={}".format(
+                    endpoint,
+                    resp.status_code,
+                    query,
+                ),
                 response=resp,
             )
 
@@ -153,7 +179,12 @@ def _ddg_site_search(
             if href.startswith("http"):
                 urls.append(href)
 
-        logger.debug("DDG query=%r returned %d result URLs", query, len(urls))
+        logger.debug(
+            "DDG %s query=%r returned %d result URLs",
+            endpoint,
+            query,
+            len(urls),
+        )
         return urls
     finally:
         # Polite delay to avoid hammering DDG

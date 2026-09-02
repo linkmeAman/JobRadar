@@ -47,7 +47,11 @@ external adapters regardless of interval and does not update their state.
 
 `searches[]` and generated searches are split by `site_name`. Each site is
 called independently and receives the search fields accepted by JobSpy; local
-metadata such as `name` and `always_run` is removed first.
+metadata such as `name` and `always_run` is removed first. The production
+dynamic-search configuration uses LinkedIn and Naukri to avoid frequent Google
+rate limits. The static Google-backed searches remain available as a fallback
+when `dynamic_searches.enabled` is disabled; ATS discovery is a separate,
+slower source with its own cadence and optional Google CSE credentials.
 
 Important rules:
 

@@ -49,6 +49,18 @@ _COUNTRY_ALIASES = {
     "canada": ("canada",),
     "australia": ("australia",),
 }
+_GLOBAL_REMOTE_TERMS = ("worldwide", "global", "anywhere")
+_REMOTE_REGION_PATTERN = re.compile(
+    r"\b(?:united states|u\.s\.|usa|us|united kingdom|u\.k\.|uk|canada|"
+    r"india|europe|eu|americas?|apac|emea|worldwide|global|anywhere)\b",
+    re.IGNORECASE,
+)
+_RELOCATION_PATTERN = re.compile(
+    r"\b(?:relocation(?:\s+(?:assistance|support|package|available|provided))?"
+    r"|relocate|visa sponsorship|sponsorship available|work visa"
+    r"|immigration support)\b",
+    re.IGNORECASE,
+)
 
 
 def _text(row: pd.Series, fields: tuple[str, ...]) -> str:
@@ -92,47 +104,67 @@ def _required_years(text: str) -> int | None:
     return max(requirements) if requirements else None
 
 
+def _country_matches(text: str, countries: list[str]) -> bool:
+    """Whether a raw country or JobSpy location mentions an allowed country."""
+    normalized = text.lower()
+    for country in {value.strip().lower() for value in countries}:
+        for alias in _COUNTRY_ALIASES.get(country, (country,)):
+            if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", normalized):
+                return True
+    return False
+
+
+def _relocation_signal(row: pd.Series) -> bool:
+    return bool(
+        _RELOCATION_PATTERN.search(
+            _text(row, ("title", "description", "location"))
+        )
+    )
+
+
 def _country_eligibility(
     row: pd.Series,
     allowed_countries: list[str],
+    *,
+    allow_global_remote: bool,
+    allow_relocation: bool,
 ) -> tuple[bool, str]:
     is_remote = row.get("is_remote")
+    location_text = _text(row, ("location",))
     remote = pd.notna(is_remote) and bool(is_remote)
+    if not remote and allow_global_remote:
+        remote = bool(re.search(r"\b(remote|distributed|work from home)\b", location_text))
     country = row.get("country")
+    country_text = _text(row, ("country", "location"))
+    allowed = {value.strip().lower() for value in allowed_countries}
     if remote:
         restriction = row.get("remote_restriction")
+        if (
+            (pd.isna(restriction) or not str(restriction).strip())
+            and _REMOTE_REGION_PATTERN.search(location_text)
+        ):
+            restriction = location_text
         if pd.notna(restriction) and str(restriction).strip():
             restriction_text = str(restriction).strip()
             normalized_restriction = restriction_text.lower()
-            allowed = {value.strip().lower() for value in allowed_countries}
-            allowed_aliases = {
-                alias
-                for value in allowed
-                for alias in _COUNTRY_ALIASES.get(value, (value,))
-            }
             eligible = (
                 not allowed
-                or any(
-                    re.search(
-                        rf"(?<!\w){re.escape(country_name)}(?!\w)",
-                        normalized_restriction,
-                    )
-                    for country_name in allowed_aliases
-                )
-                or any(
-                    term in normalized_restriction
-                    for term in ("worldwide", "global", "anywhere")
+                or _country_matches(normalized_restriction, allowed_countries)
+                or (
+                    allow_global_remote
+                    and any(term in normalized_restriction for term in _GLOBAL_REMOTE_TERMS)
                 )
             )
             return eligible, f"remote restriction: {restriction_text}"
         return True, "remote"
-    if pd.isna(country) or not str(country).strip():
+    if not country_text:
         return True, "country not listed"
 
-    normalized_country = str(country).strip().lower()
-    allowed = {value.strip().lower() for value in allowed_countries}
-    eligible = not allowed or normalized_country in allowed
-    return eligible, str(country)
+    if not allowed or _country_matches(country_text, allowed_countries):
+        return True, str(country or row.get("location"))
+    if allow_relocation and _relocation_signal(row):
+        return True, f"relocation offered: {country or row.get('location')}"
+    return False, str(country or row.get("location"))
 
 
 def _exclusion_reason(
@@ -257,6 +289,8 @@ def evaluate_jobs(
     company_allowlist: list[str] | None = None,
     minimum_salary: float = 0,
     excluded_seniority_title_terms: list[str] | None = None,
+    allow_global_remote: bool = False,
+    allow_relocation: bool = False,
 ) -> pd.DataFrame:
     """Explain every scraped row and flag jobs that pass deterministic matching."""
     if df.empty:
@@ -300,7 +334,12 @@ def evaluate_jobs(
         for _, row in ranked.iterrows()
     ]
     eligibility = [
-        _country_eligibility(row, allowed_countries)
+        _country_eligibility(
+            row,
+            allowed_countries,
+            allow_global_remote=allow_global_remote,
+            allow_relocation=allow_relocation,
+        )
         for _, row in ranked.iterrows()
     ]
     ranked["required_experience"] = requirements
@@ -363,6 +402,8 @@ def filter_and_rank(
     company_allowlist: list[str] | None = None,
     minimum_salary: float = 0,
     excluded_seniority_title_terms: list[str] | None = None,
+    allow_global_remote: bool = False,
+    allow_relocation: bool = False,
 ) -> pd.DataFrame:
     """Keep resume-matched jobs, ordered from strongest to weakest fit."""
     evaluated = evaluate_jobs(
@@ -378,5 +419,7 @@ def filter_and_rank(
         company_allowlist,
         minimum_salary,
         excluded_seniority_title_terms,
+        allow_global_remote,
+        allow_relocation,
     )
     return select_matches(evaluated, minimum_score)

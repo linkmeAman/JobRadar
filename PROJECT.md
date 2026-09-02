@@ -106,8 +106,11 @@ The deterministic matcher evaluates:
 - stored relevance feedback.
 
 Remote listings with explicit region restrictions are checked against
-`matching.allowed_countries`. Optional semantic scoring applies only to
-borderline jobs and adds a bounded bonus.
+`matching.allowed_countries`. The configured LinkedIn variants also discover
+global remote work plus foreign hybrid roles that explicitly offer relocation
+or visa sponsorship; discovery does not override a country-specific work
+restriction. Optional semantic scoring applies only to borderline jobs and
+adds a bounded bonus.
 
 ## Job identity and delivery
 

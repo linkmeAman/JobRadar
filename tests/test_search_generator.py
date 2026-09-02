@@ -65,3 +65,37 @@ class SearchGeneratorTests(unittest.TestCase):
         query = searches[0]["search_term"]
         self.assertIn("kubernetes postgresql event driven", query)
         self.assertNotIn("observability", query)
+
+    def test_variants_generate_global_remote_and_hybrid_searches(self) -> None:
+        searches = search_generator.generate_searches(
+            {"roles": ["backend engineer"], "skills": ["python", "go"]},
+            {
+                **self.settings,
+                "search_variants": [
+                    {
+                        "name": "global_remote",
+                        "site_name": ["linkedin"],
+                        "location": None,
+                        "is_remote": True,
+                        "query_suffix": "remote",
+                    },
+                    {
+                        "name": "global_hybrid_relocation",
+                        "site_name": ["linkedin"],
+                        "location": None,
+                        "is_remote": False,
+                        "query_suffix": "hybrid OR relocation",
+                    },
+                ],
+            },
+            self.configured,
+        )
+        rotating = [search for search in searches if not search.get("always_run")]
+
+        self.assertEqual(len(rotating), 2)
+        self.assertEqual(rotating[0]["name"], "resume_backend_engineer_global_remote")
+        self.assertTrue(rotating[0]["is_remote"])
+        self.assertIsNone(rotating[0]["location"])
+        self.assertIn("remote", rotating[0]["search_term"])
+        self.assertFalse(rotating[1]["is_remote"])
+        self.assertIn("hybrid OR relocation", rotating[1]["search_term"])

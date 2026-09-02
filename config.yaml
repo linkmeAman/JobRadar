@@ -39,11 +39,19 @@ dynamic_searches:
   # The static non-always searches below remain as a disabled-mode fallback.
   enabled: true
   role_limit: 4
-  # LinkedIn remains the broad feed; Naukri adds a high-volume India-native
-  # source. Google is retained for recovery/health visibility.
-  site_name: [linkedin, naukri, google]
-  location: "India"
-  is_remote: true
+  # LinkedIn is used for global opportunities. Naukri stays in the separate
+  # India-focused always-run search below; Google remains fallback-only.
+  search_variants:
+    - name: global_remote
+      site_name: [linkedin]
+      location:
+      is_remote: true
+      query_suffix: "remote"
+    - name: global_hybrid_relocation
+      site_name: [linkedin]
+      location:
+      is_remote: false
+      query_suffix: "hybrid OR relocation OR visa sponsorship"
   job_type: fulltime
   hours_old: 72
   results_wanted: 20
@@ -67,7 +75,12 @@ matching:
   minimum_salary: 0
   company_blacklist: []
   company_allowlist: []
+  # India remains the home-country baseline. Worldwide/unrestricted remote
+  # roles are included; foreign hybrid/on-site roles need relocation or visa
+  # sponsorship wording before they are considered eligible.
   allowed_countries: [India]
+  allow_global_remote: true
+  allow_relocation: true
   # These are hard exclusions; a strong skills overlap must not override them.
   excluded_seniority_title_terms:
     - senior

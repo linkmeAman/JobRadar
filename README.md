@@ -310,7 +310,10 @@ The summary fields are:
 ## Matching and feedback
 
 Deterministic matching evaluates role, resume skills, title exclusions,
-seniority, required years, remote status, and country. `config.yaml` controls
+seniority, required years, remote status, and country. The default global
+LinkedIn searches include remote roles and foreign hybrid roles that explicitly
+offer relocation or visa sponsorship; country-specific work restrictions still
+apply. `config.yaml` controls
 the threshold and exclusions.
 
 Telegram messages contain a short ID:
@@ -517,7 +520,11 @@ The configured model receives a compact resume profile and limited job text.
 - `applications.reminder_interval_hours`: minimum reminder-check interval.
 - `applications.max_reminders_per_message`: application rows in one reminder.
 - `matching.maximum_required_years`: experience ceiling.
-- `matching.allowed_countries`: allowed non-remote job countries.
+- `matching.allowed_countries`: home-country baseline for ordinary on-site and
+  hybrid roles, plus country-specific remote restrictions.
+- `matching.allow_global_remote`: permits explicitly worldwide remote roles.
+- `matching.allow_relocation`: permits foreign hybrid/on-site roles only when
+  relocation or visa sponsorship is explicitly offered.
 - `matching.excluded_title_terms`: immediate title exclusions.
 - `monitoring.all_provider_failure_alert_runs`: outage alert threshold.
 - `monitoring.provider_failure_alert_runs`: per-provider degradation threshold.

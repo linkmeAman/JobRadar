@@ -60,7 +60,9 @@ rebuilds the cache. Skill extraction uses a fixed vocabulary in
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
-| `allowed_countries` | list | `[India]` | Exact non-remote country allowlist and remote-restriction terms. Empty allows all. |
+| `allowed_countries` | list | `[India]` | Home-country allowlist for ordinary on-site/hybrid roles and remote-region restrictions. Empty allows all. |
+| `allow_global_remote` | boolean | `false` | Accept explicitly worldwide/global remote listings; a listing restricted to a different country remains excluded. |
+| `allow_relocation` | boolean | `false` | Accept foreign on-site or hybrid listings only when the title, location, or description explicitly offers relocation or visa sponsorship. |
 | `excluded_seniority_title_terms` | list | built-in seniority list | Hard title exclusions evaluated first. |
 | `excluded_title_terms` | list | empty | Additional hard, token-aware title exclusions. |
 | `seniority_penalty_terms` | list | empty | First matching term subtracts two points when not already hard-excluded. |
@@ -77,11 +79,20 @@ high. See [Architecture](architecture.md) for lifecycle order.
 | `enabled` | boolean | `true` | Generate searches from the resume profile; false uses static searches. |
 | `role_limit` | integer | `4` | Maximum generated roles, with a minimum effective value of one. |
 | `site_name` | string or list | `[linkedin, google]` | Sites used by each generated search. |
+| `search_variants` | list | none | Optional named, provider-specific generated-search variants. Each can override `site_name`, `location`, `is_remote`, `job_type`, `hours_old`, `results_wanted`, and add a `query_suffix`. |
 | `location` | string | `India` | Search location and Google-query suffix. |
 | `is_remote` | boolean | `true` | JobSpy remote filter. |
 | `job_type` | string | `fulltime` | JobSpy job type. |
 | `hours_old` | integer | `6` | Freshness for generated searches. |
 | `results_wanted` | integer | `20` | Requested results per site and search. |
+
+The production configuration uses two LinkedIn variants: an unbounded global
+remote search and a global hybrid/relocation search. A null `location` leaves
+the provider location unbounded. Naukri remains the India-focused always-run
+feed because its upstream API is India-specific. Job Radar still rejects a
+remote job that explicitly restricts work to a country outside
+`matching.allowed_countries`; global discovery is not a claim of work
+authorization.
 
 ### `searches[]`
 
