@@ -47,6 +47,7 @@ class WebStateTests(unittest.TestCase):
                         "match_reasons": "backend, python",
                         "opportunity_score": 74,
                         "opportunity_reasons": "fit 43/65, direct board +7",
+                        "description": "Build Python services and reliable APIs.",
                     }
                 ]
             )
@@ -232,6 +233,16 @@ class WebStateTests(unittest.TestCase):
         self.assertIn("Opportunity", html)
         self.assertIn("Prepare application", html)
         self.assertIn("/api/application-queue", html)
+        self.assertIn("Job description", html)
+        self.assertIn("Description saved", html)
+        self.assertIn("job.description", html)
+
+    def test_jobs_include_stored_description_for_the_dashboard(self) -> None:
+        job = server.jobs()[0]
+
+        self.assertEqual(
+            job["description"], "Build Python services and reliable APIs."
+        )
 
     def test_jobs_page_supports_server_side_search_and_pagination(self) -> None:
         page = server.jobs_page(query="backend", limit=1, offset=0)

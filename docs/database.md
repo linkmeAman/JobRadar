@@ -23,7 +23,7 @@ SQLite's backup API and produces a consistent database image.
 
 | Table | Purpose and important fields |
 |---|---|
-| `seen_jobs` | Primary job record, payload, first-seen time, delivery/expiry timestamps, active flag, normalized company. |
+| `seen_jobs` | Primary job record, durable best-known description, notification payload, first-seen time, delivery/expiry timestamps, active flag, normalized company. |
 | `job_feedback` | Current `relevant`, `irrelevant`, or `applied` label per job. |
 | `feedback_events` | Append-only feedback history with source, score, reasons, and company snapshot. |
 | `applications` | Current application state, contact time, notes, dates, document versions, and job-description snapshot. |

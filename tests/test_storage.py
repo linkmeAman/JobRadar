@@ -30,8 +30,12 @@ class StorageTests(unittest.TestCase):
             columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(applications)")
             }
+            seen_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(seen_jobs)")
+            }
             self.assertIn("description_snapshot", columns)
             self.assertIn("next_follow_up_at", columns)
+            self.assertIn("description", seen_columns)
         finally:
             connection.close()
         self.assertEqual(storage.integrity_check(self.database), "ok")
@@ -55,4 +59,5 @@ class StorageTests(unittest.TestCase):
             connection.close()
         self.assertIn("notification_payload", seen)
         self.assertIn("normalized_company", seen)
+        self.assertIn("description", seen)
         self.assertIn("notes", applications)

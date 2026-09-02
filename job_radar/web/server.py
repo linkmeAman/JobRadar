@@ -289,7 +289,9 @@ def jobs(
                    a.cover_letter_version, a.description_snapshot,
                    m.action_priority,m.action_reasons,m.role_family,
                    t.decision AS triage_status,t.reason AS triage_reason,
-                   a.channel,a.rejection_reason,a.packet_id
+                   a.channel,a.rejection_reason,a.packet_id,
+                   COALESCE(NULLIF(m.description, ''), NULLIF(s.description, ''))
+                       AS stored_description
             FROM seen_jobs s
             LEFT JOIN applications a ON a.job_id = s.job_id
             LEFT JOIN job_feedback f ON f.job_id = s.job_id
@@ -357,7 +359,7 @@ def jobs(
             "opportunity_score": payload.get("opportunity_score"),
             "opportunity_reasons": payload.get("opportunity_reasons"),
             "date_posted": payload.get("date_posted"),
-            "description": payload.get("description"),
+            "description": row[27] or payload.get("description"),
             "country": payload.get("country"),
             "min_amount": payload.get("min_amount"),
             "max_amount": payload.get("max_amount"),

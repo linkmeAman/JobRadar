@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _TABLES = {
     "seen_jobs": """
@@ -16,6 +16,7 @@ _TABLES = {
             company TEXT,
             site TEXT,
             first_seen_at TIMESTAMP,
+            description TEXT,
             notification_payload TEXT,
             notified_at TIMESTAMP,
             expired_at TIMESTAMP,
@@ -347,6 +348,7 @@ _TABLES = {
 
 _MISSING_COLUMNS = {
     "seen_jobs": {
+        "description": "TEXT",
         "notification_payload": "TEXT",
         "notified_at": "TIMESTAMP",
         "expired_at": "TIMESTAMP",

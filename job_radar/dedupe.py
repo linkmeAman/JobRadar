@@ -118,6 +118,11 @@ def _has_value(value: Any) -> bool:
     return value is not None and not pd.isna(value)
 
 
+def _description(value: Any) -> str | None:
+    """Normalize a source description without turning missing values into text."""
+    return _text(value).strip() or None
+
+
 def _initialize_schema(connection: sqlite3.Connection) -> None:
     storage.migrate(connection)
 
@@ -232,6 +237,7 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                 primary_id = job_id_for(row)
                 normalized_url = normalize_job_url(row.get("job_url"))
                 payload = _notification_payload(row)
+                description = _description(row.get("description"))
 
                 existing = connection.execute(
                     """
@@ -249,12 +255,23 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                     connection.execute(
                         """
                         UPDATE seen_jobs
-                        SET notification_payload = ?,
+                        SET notification_payload = CASE
+                                WHEN notified_at IS NULL AND expired_at IS NULL
+                                THEN ? ELSE notification_payload END,
+                            description = CASE
+                                WHEN length(COALESCE(?, ''))
+                                     > length(COALESCE(description, ''))
+                                THEN ? ELSE description END,
                             normalized_company = COALESCE(normalized_company, ?)
-                        WHERE job_id = ? AND notified_at IS NULL
-                            AND expired_at IS NULL
+                        WHERE job_id = ?
                         """,
-                        (payload, normalize_company(company), primary_id),
+                        (
+                            payload,
+                            description,
+                            description,
+                            normalize_company(company),
+                            primary_id,
+                        ),
                     )
                     continue
 
@@ -272,12 +289,23 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                         connection.execute(
                             """
                             UPDATE seen_jobs
-                            SET notification_payload = ?,
-                                normalized_company = COALESCE(normalized_company, ?)
-                            WHERE job_id = ? AND notified_at IS NULL
-                                AND expired_at IS NULL
+                            SET notification_payload = CASE
+                                    WHEN notified_at IS NULL AND expired_at IS NULL
+                                    THEN ? ELSE notification_payload END,
+                            description = CASE
+                                WHEN length(COALESCE(?, ''))
+                                     > length(COALESCE(description, ''))
+                                THEN ? ELSE description END,
+                            normalized_company = COALESCE(normalized_company, ?)
+                            WHERE job_id = ?
                             """,
-                            (payload, normalize_company(company), fallback[0]),
+                            (
+                                payload,
+                                description,
+                                description,
+                                normalize_company(company),
+                                fallback[0],
+                            ),
                         )
                         continue
 
@@ -300,12 +328,23 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                         UPDATE seen_jobs
                         SET job_id = ?,
                             normalized_company = ?,
+                            description = CASE
+                                WHEN length(COALESCE(?, ''))
+                                     > length(COALESCE(description, ''))
+                                THEN ? ELSE description END,
                             notification_payload = CASE
                                 WHEN notified_at IS NULL AND expired_at IS NULL
                                 THEN ? ELSE notification_payload END
                         WHERE job_id = ?
                         """,
-                        (primary_id, normalize_company(company), payload, legacy_id),
+                        (
+                            primary_id,
+                            normalize_company(company),
+                            description,
+                            description,
+                            payload,
+                            legacy_id,
+                        ),
                     )
                     connection.execute(
                         """
@@ -334,14 +373,15 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                     """
                     INSERT OR IGNORE INTO seen_jobs
                         (job_id, title, company, site, first_seen_at,
-                         notification_payload, normalized_company)
-                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)
+                         description, notification_payload, normalized_company)
+                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
                     """,
                     (
                         primary_id,
                         title,
                         company,
                         site,
+                        description,
                         payload,
                         normalize_company(company),
                     ),

@@ -82,6 +82,35 @@ class DedupeTests(unittest.TestCase):
         self.assertEqual(pending.iloc[0]["title"], "Role B")
         self.assertEqual(pending.iloc[0]["match_score"], 12)
 
+    def test_later_description_is_saved_after_notification(self) -> None:
+        initial = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "company": "Acme",
+                    "site": "google",
+                    "job_url": "https://example.test/jobs/description",
+                }
+            ]
+        )
+        dedupe.filter_new(initial)
+        job_id = dedupe.pending_notifications().iloc[0]["job_id"]
+        dedupe.mark_notified(job_id)
+
+        refreshed = initial.assign(
+            description="Build Python services with FastAPI, PostgreSQL, and AWS."
+        )
+        self.assertTrue(dedupe.filter_new(refreshed).empty)
+
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            stored = connection.execute(
+                "SELECT description FROM seen_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(stored, refreshed.iloc[0]["description"])
+
     def test_normalized_url_ignores_tracking_parameters(self) -> None:
         first = "https://Example.test/jobs/123/?utm_source=mail&ref=feed"
         second = "https://example.test/jobs/123"
