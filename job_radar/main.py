@@ -108,6 +108,9 @@ def _matching_options(config: dict[str, Any]) -> dict[str, Any]:
         "minimum_salary": float(matching.get("minimum_salary", 0)),
         "allow_global_remote": bool(matching.get("allow_global_remote", False)),
         "allow_relocation": bool(matching.get("allow_relocation", False)),
+        "other_stack_title_terms": list(
+            matching.get("other_stack_title_terms", [])
+        ),
     }
 
 

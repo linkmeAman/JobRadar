@@ -12,10 +12,25 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+from bs4 import BeautifulSoup
 
 jobspy_stub = types.ModuleType("jobspy")
 jobspy_stub.scrape_jobs = lambda **_params: pd.DataFrame()
+jobspy_linkedin_stub = types.ModuleType("jobspy.linkedin")
+class _LinkedInStub:
+    def _get_location(self, metadata_card):
+        return None
+jobspy_linkedin_stub.LinkedIn = _LinkedInStub
+jobspy_model_stub = types.ModuleType("jobspy.model")
+class _Location:
+    def __init__(self, city=None, state=None, country=None):
+        self.city = city
+        self.state = state
+        self.country = country
+jobspy_model_stub.Location = _Location
 sys.modules.setdefault("jobspy", jobspy_stub)
+sys.modules.setdefault("jobspy.linkedin", jobspy_linkedin_stub)
+sys.modules.setdefault("jobspy.model", jobspy_model_stub)
 
 from job_radar import scrape_state, scraper
 
@@ -178,3 +193,30 @@ class ScraperTests(unittest.TestCase):
             {"cutshort": {"status": "scheduled_skip"}},
         )
         self.assertFalse(outcome.all_providers_failed)
+
+    def test_linkedin_location_keeps_country_only_and_region_cards(self) -> None:
+        def original(_self, metadata_card):
+            text = metadata_card.find(
+                "span", class_="job-search-card__location"
+            ).get_text(strip=True)
+            parts = [part.strip() for part in text.split(", ")]
+            if len(parts) == 3:
+                return scraper.Location(city=parts[0], state=parts[1], country=parts[2])
+            if len(parts) == 2:
+                return scraper.Location(city=parts[0], state=parts[1])
+            return None
+
+        cards = {
+            "United States": "United States",
+            "India": "India",
+            "Greater Boston": "Greater Boston",
+            "Pune, Maharashtra, India": "Pune",
+        }
+        for text, city in cards.items():
+            soup = BeautifulSoup(
+                f'<div><span class="job-search-card__location">{text}</span></div>',
+                "html.parser",
+            )
+            with patch("job_radar.scraper._ORIGINAL_LINKEDIN_GET_LOCATION", original):
+                location = scraper._linkedin_location(object(), soup)
+            self.assertEqual(location.city, city)
