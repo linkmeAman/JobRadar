@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import time
 
-from . import auto_apply, environment, scrape_state
+from . import application_tracker, auto_apply, environment, scrape_state
 from .main import _alert_once, load_config
 
 STALE_SECONDS = 2 * 60 * 60
@@ -41,6 +42,13 @@ def run_forever() -> None:
             config = load_config()
             settings = dict(config.get("applications", {}))
             settings["resume"] = config.get("resume", {})
+            if settings.get("enabled"):
+                try:
+                    commands = application_tracker.process_telegram_commands()
+                    if commands:
+                        logging.info("application_commands=%d", commands)
+                except (RuntimeError, ValueError, sqlite3.Error) as exc:
+                    logging.error("application_commands=failed error=%s", exc)
             processed = auto_apply.process_one(settings)
             if processed:
                 logging.info(

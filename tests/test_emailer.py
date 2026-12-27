@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from job_radar import emailer
 
@@ -122,6 +123,59 @@ class EmailerTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;Bad&lt;/b&gt;", html)
         self.assertIn("Evil &lt;Co&gt;", html)
         self.assertNotIn("javascript:", html)
+
+    def test_outreach_block_escapes_text_and_links_contacts(self) -> None:
+        short = "Hello <team> & friends"
+        subject = "Backend Engineer at Acme & Co"
+        people_url = "https://www.linkedin.com/search/?keywords=a&b=1"
+        job = {
+            **_JOB,
+            "title": "Backend Engineer",
+            "outreach": {
+                "short_message": short,
+                "subject": subject,
+                "contacts": ["people+one@acme.test"],
+                "people_search_url": people_url,
+            },
+        }
+        message = emailer.build_message(
+            [job],
+            "New match",
+            sender="me@example.test",
+            recipient="me@example.test",
+        )
+        html = message.get_body(("html",)).get_content()
+        text = message.get_body(("plain",)).get_content()
+        self.assertIn("Message to the hiring team", html)
+        self.assertIn("Hello &lt;team&gt; &amp; friends", html)
+        self.assertNotIn(short, html)
+        self.assertIn("Find people at Acme &amp; Co", html)
+        self.assertIn(
+            'href="https://www.linkedin.com/search/?keywords=a&amp;b=1"', html
+        )
+        expected_mailto = (
+            f"mailto:{quote('people+one@acme.test')}"
+            f"?subject={quote(subject)}"
+        )
+        expected_href = expected_mailto.replace("&", "&amp;")
+        self.assertIn(f'href="{expected_href}"', html)
+        self.assertIn("people+one@acme.test", html)
+        self.assertIn(short, text)
+        self.assertIn(people_url, text)
+
+    def test_job_without_outreach_has_no_hiring_team_block(self) -> None:
+        message = emailer.build_message(
+            [_JOB],
+            "New match",
+            sender="me@example.test",
+            recipient="me@example.test",
+        )
+        html = message.get_body(("html",)).get_content()
+        text = message.get_body(("plain",)).get_content()
+        self.assertNotIn("Message to the hiring team", html)
+        self.assertNotIn("Find people at", html)
+        self.assertNotIn("Message to the hiring team", text)
+        self.assertNotIn("Find people at", text)
 
     def test_single_digest_job_keeps_existing_subject(self) -> None:
         message = emailer.build_message(

@@ -11,7 +11,7 @@ the durable application outbox, applications, provider health, and run history.
 flowchart TD
     S[systemd, Docker scheduler, CLI, or UI trigger] --> L[single-instance lock]
     L --> C[configuration and credential validation]
-    C --> A[Telegram commands and reminders]
+    C --> A[Stale-application reminder]
     C --> R[resume profile and search generation]
     R --> J[rotating JobSpy searches]
     R --> E[scheduled external adapters]
@@ -55,7 +55,7 @@ flowchart TD
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
 | `auto_apply.py` | Idempotent queue policy, approved-packet gate, leases, retries, attempt history, evidence references, and backend dispatch. |
 | `playwright_backend.py` | Allowlisted Greenhouse form submission, independent confirmation verification, and private failure artifacts. |
-| `application_worker.py` | Independent long-running application queue consumer. |
+| `application_worker.py` | Independent long-running application queue consumer and Telegram command handler. |
 | `notifier.py` | Telegram validation, formatting, retries, sends, polling, and callbacks. |
 | `scrape_state.py` | Search rotation, source intervals, cooldowns, health transitions, and run history. |
 | `storage.py` | SQLite connections, schema creation, and compatible column additions. |
@@ -68,7 +68,7 @@ flowchart TD
 1. Load `config.yaml` and apply supported environment overrides.
 2. Acquire `data/job-radar.lock` or `JOB_RADAR_LOCK_PATH`.
 3. Validate semantic configuration and Telegram delivery credentials.
-4. Process authorized Telegram commands and the daily reminder check.
+4. Process the daily application reminder check; the application worker polls authorized Telegram commands on its own loop.
 5. Hash configured resume PDFs and refresh `resume_profile.json` if necessary.
 6. Merge enabled document keywords, generate aligned searches, and advance the persisted rotation cursor.
 7. Execute each selected JobSpy site independently.

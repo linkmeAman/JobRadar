@@ -26,6 +26,7 @@ from . import (
     matcher,
     notifier,
     opportunity,
+    outreach,
     resume_profile,
     run_lock,
     scrape_state,
@@ -199,14 +200,10 @@ def run(
             except RuntimeError as exc:
                 # Jobs stay pending and are retried; keep collecting them.
                 logging.error("telegram=unavailable error=%s", exc)
-            commands, reminders = application_tracker.run_automation(
+            reminders = application_tracker.run_automation(
                 config.get("applications", {})
             )
-            logging.info(
-                "application_commands=%d stale_applications=%d",
-                commands,
-                reminders,
-            )
+            logging.info("stale_applications=%d", reminders)
 
         resume = config["resume"]
         profile = resume_profile.load_or_refresh(
@@ -551,7 +548,19 @@ def run(
 def _email_jobs(jobs: list[dict[str, Any]], heading: str) -> bool:
     """Copy delivered alerts to email; Telegram remains the delivery record."""
     try:
-        return emailer.send_jobs(jobs, heading)
+        skills = resume_profile.saved_skills(
+            load_config()["resume"].get("cache_path", "data/resume_profile.json")
+        )
+        prepared = []
+        for position, job in enumerate(jobs):
+            if position < 10:
+                job = dict(job)
+                try:
+                    job["outreach"] = outreach.draft(str(job["job_id"]), skills)
+                except (ValueError, sqlite3.Error):
+                    pass
+            prepared.append(job)
+        return emailer.send_jobs(prepared, heading)
     except (OSError, smtplib.SMTPException, ValueError) as exc:
         logging.error("email=failed error=%s", type(exc).__name__)
         _alert_once("email", f"Alert email failed: {type(exc).__name__}")

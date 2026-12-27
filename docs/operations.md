@@ -118,7 +118,8 @@ Instahyre themselves; they arrive in the same inbox.
 
 A crashed run, a missing resume PDF, a failing email account, or two awake hours
 without a completed search each send one warning a day on Telegram, and by email
-where possible. The application worker performs the two-hour check. A missing
+where possible. The application worker performs the two-hour check and polls
+Telegram commands. A missing
 resume PDF does not stop searches; the last saved profile is used.
 
 ## Local helper scripts
@@ -187,7 +188,7 @@ live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 |---|---|---|
 | `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
 | `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 900-second interval. |
-| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue worker. |
+| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue and Telegram command worker. |
 
 The agents call repository wrapper scripts and write stdout/stderr under
 `data/`. Validate and install updated definitions with:

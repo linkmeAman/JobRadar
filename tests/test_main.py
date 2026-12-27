@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import types
@@ -192,7 +193,7 @@ class MainTests(unittest.TestCase):
             "job_radar.main.notifier.validate_delivery_target"
         ), patch(
             "job_radar.main.application_tracker.run_automation",
-            return_value=(1, 2),
+            return_value=2,
         ) as application_automation, patch(
             "job_radar.main.resume_profile.load_or_refresh",
             return_value={"skills": ["python"], "roles": ["backend engineer"]},
@@ -252,9 +253,13 @@ class MainTests(unittest.TestCase):
             "load_config": config,
             "run_lock.single_instance": nullcontext(),
             "notifier.validate_delivery_target": None,
-            "application_tracker.run_automation": (0, 0),
+            "application_tracker.run_automation": 0,
             "application_tracker.stale_applications": [],
             "resume_profile.load_or_refresh": {"skills": [], "roles": []},
+            "resume_profile.saved_skills": [],
+            "outreach.draft": lambda *_args: (_ for _ in ()).throw(
+                ValueError("no outreach")
+            ),
             "_selected_searches": config["searches"],
             "market.selected_market_searches": [],
             "scrape_state.start_run": 8,
@@ -399,7 +404,7 @@ class MainTests(unittest.TestCase):
             )
             stack.enter_context(patch("job_radar.main.notifier.validate_delivery_target"))
             stack.enter_context(
-                patch("job_radar.main.application_tracker.run_automation", return_value=(0, 0))
+                patch("job_radar.main.application_tracker.run_automation", return_value=0)
             )
             stack.enter_context(
                 patch(
@@ -463,6 +468,41 @@ class MainTests(unittest.TestCase):
             ],
             2,
         )
+
+    def test_email_jobs_adds_outreach_to_copies_of_first_ten(self) -> None:
+        jobs = [{"job_id": f"job-{index}"} for index in range(12)]
+
+        def draft(job_id: str, skills: list[str]) -> dict:
+            if job_id == "job-1":
+                raise ValueError("not in market")
+            if job_id == "job-2":
+                raise sqlite3.OperationalError("locked")
+            return {"short_message": f"Note {job_id}"}
+
+        with patch(
+            "job_radar.main.load_config",
+            return_value={"resume": {"cache_path": "data/profile.json"}},
+        ), patch(
+            "job_radar.main.resume_profile.saved_skills", return_value=["python"]
+        ) as saved_skills, patch(
+            "job_radar.main.outreach.draft", side_effect=draft
+        ) as draft_messages, patch(
+            "job_radar.main.emailer.send_jobs", return_value=True
+        ) as send_jobs:
+            self.assertTrue(main._email_jobs(jobs, "New match"))
+
+        sent = send_jobs.call_args.args[0]
+        saved_skills.assert_called_once_with("data/profile.json")
+        self.assertEqual(draft_messages.call_count, 10)
+        self.assertEqual(
+            draft_messages.call_args_list[0].args, ("job-0", ["python"])
+        )
+        for job in jobs:
+            self.assertNotIn("outreach", job)
+        self.assertEqual(sent[0]["outreach"], {"short_message": "Note job-0"})
+        for index in (1, 2, 10, 11):
+            self.assertNotIn("outreach", sent[index])
+        self.assertIs(sent[10], jobs[10])
 
     def test_dry_run_does_not_validate_send_or_write_sqlite(self) -> None:
         config = _config()

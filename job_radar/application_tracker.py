@@ -458,13 +458,23 @@ def _callback_reply(data: str) -> str | None:
             )
             return f"Skipped: {result['job_id'][:12]}"
         if action == "network":
-            from . import market
+            from . import main, market, outreach, resume_profile
 
             result = market.set_triage(
                 job_id,
                 "network_first",
                 actor="telegram",
             )
+            skills = resume_profile.saved_skills(
+                main.load_config()["resume"].get(
+                    "cache_path", "data/resume_profile.json"
+                )
+            )
+            draft = outreach.draft(job_id, skills)
+            lines = [draft["short_message"], *draft["contacts"]]
+            if draft.get("people_search_url"):
+                lines.append(draft["people_search_url"])
+            notifier.send_text("\n".join(lines))
             return f"Networking-first saved: {result['job_id'][:12]}"
         if action == "less":
             saved = dedupe.record_feedback(job_id, "irrelevant", source="telegram")
@@ -513,7 +523,10 @@ def process_telegram_commands() -> int:
         ):
             reply = _callback_reply(callback_data)
             if reply is not None:
-                notifier.answer_callback_query(callback_id, reply)
+                try:
+                    notifier.answer_callback_query(callback_id, reply)
+                except RuntimeError:
+                    notifier.send_text(reply)
                 processed += 1
         _record_update(update_id)
     return processed
@@ -549,6 +562,11 @@ def maybe_send_stale_reminder(
                 job_id=application["job_id"][:12],
             )
         )
+        lines.append(
+            f'Follow-up: "Hello, I applied for the {application["title"]} role '
+            f'at {application["company"]} and I am still interested. Is there '
+            'an update on the timeline?"'
+        )
     if len(stale) > limit:
         lines.append(f"…and {len(stale) - limit} more")
     notifier.send_text("\n".join(lines))
@@ -556,18 +574,12 @@ def maybe_send_stale_reminder(
     return len(stale)
 
 
-def run_automation(settings: dict[str, Any]) -> tuple[int, int]:
-    """Process commands and the daily reminder without blocking scraping."""
+def run_automation(settings: dict[str, Any]) -> int:
+    """Send the daily reminder without blocking scraping."""
     if not settings.get("enabled", False):
-        return 0, 0
-    commands = 0
-    reminders = 0
+        return 0
     try:
-        commands = process_telegram_commands()
-    except (RuntimeError, ValueError, sqlite3.Error) as exc:
-        logging.error("application_commands=failed error=%s", exc)
-    try:
-        reminders = maybe_send_stale_reminder(settings)
+        return maybe_send_stale_reminder(settings)
     except (RuntimeError, ValueError, sqlite3.Error) as exc:
         logging.error("application_reminder=failed error=%s", exc)
-    return commands, reminders
+        return 0

@@ -8,6 +8,7 @@ import ssl
 from email.message import EmailMessage
 from html import escape
 from typing import Any
+from urllib.parse import quote
 
 from .environment import load_env_file
 from .notifier import _is_present, _posted_age, _source_name, place
@@ -48,6 +49,62 @@ def _facts(job: dict[str, Any]) -> list[str]:
     return facts
 
 
+def _outreach_text(job: dict[str, Any]) -> str:
+    outreach = job.get("outreach")
+    if not isinstance(outreach, dict) or not outreach:
+        return ""
+    lines = [
+        "Message to the hiring team:",
+        _text(outreach, "short_message"),
+    ]
+    people = outreach.get("people_search_url")
+    if _is_present(people) and str(people):
+        lines.append(
+            f"Find people at {_text(job, 'company', 'Unknown company')}: {people}"
+        )
+    return "\n\n" + "\n".join(lines)
+
+
+def _outreach_block(job: dict[str, Any]) -> str:
+    outreach = job.get("outreach")
+    if not isinstance(outreach, dict) or not outreach:
+        return ""
+    company = _text(job, "company", "Unknown company")
+    short = _text(outreach, "short_message")
+    links = []
+    people = outreach.get("people_search_url")
+    if _is_present(people) and str(people):
+        links.append(
+            f'<a href="{escape(str(people), quote=True)}" '
+            'style="color:#1f6f54">'
+            f"Find people at {escape(company)}</a>"
+        )
+    subject = _text(outreach, "subject")
+    for contact in outreach.get("contacts") or []:
+        if not _is_present(contact):
+            continue
+        address = str(contact)
+        href = f"mailto:{quote(address)}?subject={quote(subject)}"
+        links.append(
+            f'<a href="{escape(href, quote=True)}" '
+            'style="color:#1f6f54">'
+            f"{escape(address)}</a>"
+        )
+    link_row = (
+        '<div style="margin-top:6px">' + " · ".join(links) + "</div>"
+        if links
+        else ""
+    )
+    return (
+        '<div style="margin-top:14px;padding-top:12px;border-top:1px solid #e3e6e1;'
+        'font-size:13px;color:#5b645f">'
+        '<div style="font-weight:600;color:#1c211e;margin-bottom:4px">'
+        "Message to the hiring team</div>"
+        f'<div style="margin-bottom:4px">{escape(short)}</div>'
+        f"{link_row}</div>"
+    )
+
+
 def _card(job: dict[str, Any]) -> str:
     url = _text(job, "job_url")
     link = escape(url, quote=True) if url.startswith(("https://", "http://")) else ""
@@ -69,7 +126,7 @@ def _card(job: dict[str, Any]) -> str:
         f"{escape(' · '.join(_facts(job)))}</div>"
         f'<div style="font-size:13px;color:#5b645f;margin-bottom:14px">'
         f"Why it matched: {escape(_text(job, 'match_reasons', 'title'))}</div>"
-        f"{button}</div>"
+        f"{button}{_outreach_block(job)}</div>"
     )
 
 
@@ -111,6 +168,7 @@ def build_message(
         "\n\n".join(
             f"{_text(job, 'title')} at {_text(job, 'company')}\n"
             f"{' · '.join(_facts(job))}\n{_text(job, 'job_url')}"
+            f"{_outreach_text(job)}"
             for job in jobs
         )
     )
