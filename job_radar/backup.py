@@ -36,7 +36,8 @@ def backup_database(
     target_connection = sqlite3.connect(temporary)
     try:
         source_connection.backup(target_connection)
-        target_connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        # One self-contained file: a WAL copy leaves -wal and -shm files behind.
+        target_connection.execute("PRAGMA journal_mode = DELETE")
         target_connection.commit()
     finally:
         target_connection.close()

@@ -346,7 +346,29 @@ Provider states:
 One successful provider prevents all-provider-outage classification. Separate
 per-provider degradation and recovery alerts can still fire.
 
+### Alarms
+
+Each problem is reported at most once a day, by Telegram and by email when it is set up.
+The date is kept in `data/alert-<problem>.txt`, not in the database, so a locked or
+damaged database can still be reported.
+
+| Alarm | Raised by | When |
+|---|---|---|
+| Crash | Search | A run ends with an error, even before it is recorded |
+| Stuck | Search | A run is unfinished after 20 minutes awake; it is ended, because its lock blocks later runs |
+| Stale | Worker | No search has completed for 2 hours awake |
+| Worker stopped | Search | `data/worker.alive` was last touched 15 minutes or more before the previous run ended |
+| Provider still down | Search | A reported provider has not recovered; repeats daily |
+| Backup failed | Search | The daily backup raised an error |
+
+The search and the worker watch each other, but both need the Mac to be on and the same
+Python environment. Nothing local can report a Mac that is off.
+
 ## Backup and recovery
+
+On macOS the first completed run after about a day writes `data/backups/jobs-<time>.db`
+and removes `jobs-*.db` files older than `backups.retention_days`. Copies with other
+names are never removed.
 
 Create and verify a backup before upgrades:
 

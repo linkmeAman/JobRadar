@@ -13,6 +13,8 @@ data/tailored-resumes/
 data/browser-state/
 data/resume_profile.json
 data/*.lock
+data/alert-*.txt
+data/worker.alive
 data/scraper-stdout.log
 data/scraper-stderr.log
 data/*.log

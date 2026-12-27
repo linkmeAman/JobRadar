@@ -25,6 +25,8 @@ TELEGRAM_CALLBACK_URL = "https://api.telegram.org/bot{token}/answerCallbackQuery
 SEND_DELAY_SECONDS = 0.3
 MAX_SEND_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 1.0
+# Unsent jobs stay pending, so a long pause is left to the next run.
+MAX_RETRY_SECONDS = 60.0
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 _BOT_TOKEN_PATTERN = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 _CHAT_ID_PATTERN = re.compile(r"^-?\d+$")
@@ -207,7 +209,7 @@ def _retry_delay(response: requests.Response | None, attempt: int) -> float:
                 pass
         if retry_after is not None:
             try:
-                return max(0.0, float(retry_after))
+                return min(MAX_RETRY_SECONDS, max(0.0, float(retry_after)))
             except ValueError:
                 pass
     return RETRY_BACKOFF_SECONDS * (2**attempt)
