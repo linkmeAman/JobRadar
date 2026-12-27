@@ -443,6 +443,27 @@ class MainTests(unittest.TestCase):
         today.assert_called_once_with(50, 2, pending_only=True)
         mark_digest.assert_not_called()
 
+    def test_urgent_delivery_passes_workflow_company_limit(self) -> None:
+        config = _config()
+        config["notifications"] = {"mode": "digest_urgent"}
+        config["workflow"] = {"company_limit": 3}
+        calls = self._deliver(
+            pd.DataFrame(columns=["job_id"]), [], **{"load_config": config}
+        )
+
+        self.assertEqual(
+            calls["market.pending_urgent_jobs"].call_args.kwargs["company_limit"],
+            3,
+        )
+
+        default_calls = self._deliver(pd.DataFrame(columns=["job_id"]), [])
+        self.assertEqual(
+            default_calls["market.pending_urgent_jobs"].call_args.kwargs[
+                "company_limit"
+            ],
+            2,
+        )
+
     def test_dry_run_does_not_validate_send_or_write_sqlite(self) -> None:
         config = _config()
         scraped = pd.DataFrame(

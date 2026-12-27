@@ -418,6 +418,9 @@ def run(
             if notification_mode == "digest_urgent":
                 urgent = market.pending_urgent_jobs(
                     int(notification_settings.get("urgent_priority", 75)),
+                    company_limit=int(
+                        config.get("workflow", {}).get("company_limit", 2)
+                    ),
                 ).head(max_alerts)
                 counts["queued_count"] = len(urgent)
                 counts["deferred_count"] = max(0, len(all_pending) - len(urgent))

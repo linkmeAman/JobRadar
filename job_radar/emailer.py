@@ -10,7 +10,7 @@ from html import escape
 from typing import Any
 
 from .environment import load_env_file
-from .notifier import _is_present, _posted_age, _source_name
+from .notifier import _is_present, _posted_age, _source_name, place
 
 DEFAULT_HOST = "smtp.gmail.com"
 
@@ -31,7 +31,7 @@ def _text(job: dict[str, Any], key: str, fallback: str = "") -> str:
 
 def _facts(job: dict[str, Any]) -> list[str]:
     remote = _is_present(job.get("is_remote")) and bool(job.get("is_remote"))
-    facts = ["Remote" if remote else _text(job, "city", "Location not listed")]
+    facts = ["Remote" if remote else place(job.get("city")) or "Location not listed"]
     age = _posted_age(job.get("date_posted"))
     if age:
         facts.append(f"posted {age}")
@@ -73,6 +73,25 @@ def _card(job: dict[str, Any]) -> str:
     )
 
 
+def _compact_row(job: dict[str, Any]) -> str:
+    url = _text(job, "job_url")
+    link = escape(url, quote=True) if url.startswith(("https://", "http://")) else ""
+    title = escape(_text(job, "title", "Untitled role"))
+    title_html = (
+        f'<a href="{link}" style="color:#1f6f54;font-weight:600;text-decoration:none">'
+        f"{title}</a>"
+        if link
+        else f'<span style="font-weight:600">{title}</span>'
+    )
+    details = escape(
+        " · ".join([_text(job, "company", "Unknown company"), *_facts(job)])
+    )
+    return (
+        f'<div style="margin:0 0 10px">{title_html}'
+        f'<div style="font-size:13px;color:#5b645f">{details}</div></div>'
+    )
+
+
 def build_message(
     jobs: list[dict[str, Any]], heading: str, *, sender: str, recipient: str
 ) -> EmailMessage:
@@ -80,8 +99,12 @@ def build_message(
     message = EmailMessage()
     first = jobs[0]
     lead = f"{_text(first, 'title', 'Job')} at {_text(first, 'company', 'Unknown')}"
-    more = f" +{len(jobs) - 1} more" if len(jobs) > 1 else ""
-    message["Subject"] = f"{heading}: {lead[:90]}{more}"
+    if heading == "Today's best jobs" and len(jobs) > 1:
+        subject = f"{heading}: {len(jobs)} matches, top: {lead[:90]}"
+    else:
+        more = f" +{len(jobs) - 1} more" if len(jobs) > 1 else ""
+        subject = f"{heading}: {lead[:90]}{more}"
+    message["Subject"] = subject
     message["From"] = f"Job Radar <{sender}>"
     message["To"] = recipient
     message.set_content(
@@ -91,11 +114,17 @@ def build_message(
             for job in jobs
         )
     )
+    more_matches = (
+        '<h2 style="font-size:16px;color:#1c211e;margin:18px 0 10px">More matches</h2>'
+        + "".join(map(_compact_row, jobs[10:]))
+        if len(jobs) > 10
+        else ""
+    )
     message.add_alternative(
         '<div style="background:#f3f5f1;padding:24px 12px;font-family:-apple-system,'
         'Segoe UI,Roboto,sans-serif"><div style="max-width:600px;margin:0 auto">'
         f'<h1 style="font-size:20px;color:#1c211e;margin:0 0 16px">{escape(heading)}'
-        f"</h1>{''.join(map(_card, jobs))}</div></div>",
+        f"</h1>{''.join(map(_card, jobs[:10]))}{more_matches}</div></div>",
         subtype="html",
     )
     return message

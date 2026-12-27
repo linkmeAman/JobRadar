@@ -183,3 +183,26 @@ class NotifierTests(unittest.TestCase):
                 "Provider recovered: linkedin",
                 post.call_args.kwargs["json"]["text"],
             )
+
+    def test_place_summarizes_long_country_lists(self) -> None:
+        self.assertEqual(notifier.place("  Pune,\n  India  "), "Pune, India")
+        self.assertEqual(notifier.place("A, B, C, D"), "A, B, C, D")
+        self.assertEqual(
+            notifier.place("Pune, Mumbai, Delhi, india, Kolkata, Chennai"),
+            "India + 5 more places",
+        )
+        self.assertEqual(
+            notifier.place("Pune, Mumbai, Delhi, Kolkata, Chennai"),
+            "Pune + 4 more places",
+        )
+        self.assertEqual(notifier.place(None), "")
+
+    def test_job_message_summarizes_long_locations(self) -> None:
+        job = self.job.iloc[0].copy()
+        job["is_remote"] = False
+        job["city"] = "Pune, Mumbai, Delhi, India, Kolkata, Chennai"
+
+        message = notifier.format_job_message(job)
+
+        self.assertIn("📍 India + 5 more places", message)
+        self.assertNotIn("Chennai", message)

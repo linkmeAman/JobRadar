@@ -56,6 +56,82 @@ class EmailerTests(unittest.TestCase):
             server.send_message.call_args.args[0]["To"], "me@example.test"
         )
 
+    def test_long_location_is_summarized_in_facts(self) -> None:
+        job = {
+            **_JOB,
+            "is_remote": False,
+            "city": "Pune, Mumbai, Delhi, India, Kolkata, Chennai",
+        }
+        facts = emailer._facts(job)
+        self.assertEqual(facts[0], "India + 5 more places")
+
+    def test_only_first_ten_jobs_are_full_cards(self) -> None:
+        jobs = [
+            {
+                **_JOB,
+                "title": f"Role {index}",
+                "job_url": f"https://example.test/{index}",
+            }
+            for index in range(12)
+        ]
+        message = emailer.build_message(
+            jobs,
+            "Today's best jobs",
+            sender="me@example.test",
+            recipient="me@example.test",
+        )
+        html = message.get_body(("html",)).get_content()
+        text = message.get_body(("plain",)).get_content()
+        self.assertEqual(html.count("View and apply"), 10)
+        self.assertIn("More matches", html)
+        self.assertIn('href="https://example.test/11"', html)
+        for index in range(12):
+            self.assertIn(f"Role {index} at Acme & Co", text)
+            self.assertIn(f"Role {index}", html)
+        self.assertEqual(
+            message["Subject"],
+            "Today's best jobs: 12 matches, top: Role 0 at Acme & Co",
+        )
+
+    def test_compact_rows_escape_text_and_only_link_http(self) -> None:
+        jobs = [
+            {
+                **_JOB,
+                "title": f"Role {index}",
+                "job_url": f"https://example.test/{index}",
+            }
+            for index in range(10)
+        ]
+        jobs.append(
+            {
+                **_JOB,
+                "title": "<b>Bad</b>",
+                "company": "Evil <Co>",
+                "job_url": "javascript:alert(1)",
+            }
+        )
+        message = emailer.build_message(
+            jobs,
+            "Today's best jobs",
+            sender="me@example.test",
+            recipient="me@example.test",
+        )
+        html = message.get_body(("html",)).get_content()
+        self.assertIn("More matches", html)
+        self.assertNotIn("<b>Bad</b>", html)
+        self.assertIn("&lt;b&gt;Bad&lt;/b&gt;", html)
+        self.assertIn("Evil &lt;Co&gt;", html)
+        self.assertNotIn("javascript:", html)
+
+    def test_single_digest_job_keeps_existing_subject(self) -> None:
+        message = emailer.build_message(
+            [{**_JOB, "title": "Role 0", "company": "Acme"}],
+            "Today's best jobs",
+            sender="me@example.test",
+            recipient="me@example.test",
+        )
+        self.assertEqual(message["Subject"], "Today's best jobs: Role 0 at Acme")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -252,3 +252,88 @@ class MarketTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM market_jobs").fetchone()[0], 1)
         finally:
             connection.close()
+
+    def test_nan_description_is_stored_as_null(self) -> None:
+        jobs = self._jobs(1)
+        jobs["description"] = float("nan")
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            row = connection.execute(
+                "SELECT description, description_complete FROM market_jobs"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNone(row[0])
+        self.assertEqual(row[1], 0)
+
+    def test_pending_urgent_limits_company_and_keeps_surplus_pending(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(5)
+        jobs["company"] = "Acme"
+        jobs["date_posted"] = (now - timedelta(hours=1)).isoformat()
+        jobs["action_priority"] = [90, 80, 70, 60, 50]
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1, now=now)
+
+        urgent = market.pending_urgent_jobs(50, company_limit=2, now=now)
+
+        self.assertEqual(len(urgent), 2)
+        self.assertEqual(list(urgent["action_priority"]), [90, 80])
+        self.assertEqual(len(market.pending_urgent_jobs(50, now=now)), 2)
+        self.assertEqual(
+            len(market.pending_urgent_jobs(50, company_limit=4, now=now)), 4
+        )
+
+    def test_pending_urgent_does_not_limit_jobs_without_company(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(4)
+        jobs["company"] = None
+        jobs["date_posted"] = (now - timedelta(hours=1)).isoformat()
+        jobs["action_priority"] = [90, 80, 70, 60]
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1, now=now)
+
+        self.assertEqual(
+            len(market.pending_urgent_jobs(50, company_limit=1, now=now)), 4
+        )
+
+    def test_pending_urgent_counts_recent_company_notifications(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(4)
+        jobs["company"] = "Acme"
+        jobs["date_posted"] = (now - timedelta(hours=1)).isoformat()
+        jobs["action_priority"] = [90, 80, 70, 60]
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1, now=now)
+        job_ids = [dedupe.job_id_for(row) for _, row in jobs.iterrows()]
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            with connection:
+                for job_id in job_ids[:2]:
+                    connection.execute(
+                        "UPDATE seen_jobs SET notified_at=? WHERE job_id=?",
+                        ((now - timedelta(hours=1)).isoformat(), job_id),
+                    )
+        finally:
+            connection.close()
+
+        self.assertTrue(market.pending_urgent_jobs(50, company_limit=2, now=now).empty)
+        remaining = market.pending_urgent_jobs(50, company_limit=3, now=now)
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(int(remaining.iloc[0]["action_priority"]), 70)
+
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            with connection:
+                for job_id in job_ids[:2]:
+                    connection.execute(
+                        "UPDATE seen_jobs SET notified_at=? WHERE job_id=?",
+                        ((now - timedelta(hours=25)).isoformat(), job_id),
+                    )
+        finally:
+            connection.close()
+        self.assertEqual(
+            len(market.pending_urgent_jobs(50, company_limit=2, now=now)), 2
+        )

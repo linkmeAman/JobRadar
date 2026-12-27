@@ -250,7 +250,11 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
         with connection:
             for _, row in jobs.iterrows():
                 job_id = dedupe.job_id_for(row)
-                description = str(row.get("description") or "").strip()
+                description = (
+                    str(row.get("description")).strip()
+                    if _present(row.get("description"))
+                    else ""
+                )
                 complete = len(description) >= 80
                 payload = {str(key): _json_value(value) for key, value in row.items()}
                 values = (
@@ -472,9 +476,11 @@ def format_saved_jobs(items: list[dict[str, Any]]) -> str:
 def pending_urgent_jobs(
     threshold: int = 75,
     *,
+    company_limit: int = 2,
     now: datetime | None = None,
 ) -> pd.DataFrame:
     """Return all still-pending jobs that satisfy the urgent alert contract."""
+    current = _now(now)
     connection = _connection()
     try:
         rows = connection.execute(
@@ -484,13 +490,27 @@ def pending_urgent_jobs(
                    m.min_amount,m.max_amount,m.currency,m.match_score,
                    m.match_reasons,m.opportunity_score,m.opportunity_reasons,
                    m.action_priority,m.action_reasons,m.country_eligible,
-                   m.required_experience,json_extract(m.raw_payload,'$.applicants')
+                   m.required_experience,json_extract(m.raw_payload,'$.applicants'),
+                   m.normalized_company
             FROM market_jobs m
             JOIN seen_jobs s ON s.job_id = m.job_id
             WHERE s.notified_at IS NULL AND s.expired_at IS NULL
               AND s.is_active = 1 AND m.matched = 1
             ORDER BY m.action_priority DESC,m.first_seen_at DESC
             """
+        ).fetchall()
+        recent = connection.execute(
+            """
+            SELECT m.normalized_company,COUNT(*)
+            FROM market_jobs m
+            JOIN seen_jobs s ON s.job_id = m.job_id
+            WHERE s.notified_at IS NOT NULL
+              AND datetime(s.notified_at) >= datetime(?)
+              AND datetime(s.notified_at) <= datetime(?)
+              AND m.normalized_company IS NOT NULL AND m.normalized_company != ''
+            GROUP BY m.normalized_company
+            """,
+            ((current - timedelta(hours=24)).isoformat(), current.isoformat()),
         ).fetchall()
     finally:
         connection.close()
@@ -500,13 +520,28 @@ def pending_urgent_jobs(
         "min_amount", "max_amount", "currency", "match_score",
         "match_reasons", "opportunity_score", "opportunity_reasons",
         "action_priority", "action_reasons", "country_eligible",
-        "required_experience", "applicants",
+        "required_experience", "applicants", "normalized_company",
     ]
     jobs = pd.DataFrame(
         [dict(zip(columns, row)) for row in rows],
         columns=columns,
     )
-    return urgent_jobs(jobs, threshold, now=now)
+    selected = urgent_jobs(jobs, threshold, now=now)
+    counts = {str(company): int(count) for company, count in recent}
+    keep: list[bool] = []
+    for _, row in selected.iterrows():
+        company = (
+            str(row.get("normalized_company"))
+            if _present(row.get("normalized_company"))
+            else ""
+        )
+        if company and counts.get(company, 0) >= company_limit:
+            keep.append(False)
+            continue
+        if company:
+            counts[company] = counts.get(company, 0) + 1
+        keep.append(True)
+    return selected.iloc[keep].reset_index(drop=True)
 
 
 def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
