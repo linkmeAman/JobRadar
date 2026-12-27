@@ -244,14 +244,14 @@ def _reposted(jobs: pd.DataFrame, days: int = 30) -> list[bool]:
     connection = _connection(read_only=True)
     try:
         for job_id, company, title, city in connection.execute(
-            """SELECT job_id, normalized_company, title, city FROM market_jobs
-               WHERE julianday(first_seen_at) < julianday('now', ?)""",
-            (f"-{days} days",),
+            f"""SELECT job_id, normalized_company, title, city FROM market_jobs
+                WHERE normalized_company IN ({','.join('?' * len(companies))})
+                    AND julianday(first_seen_at) < julianday('now', ?)""",
+            (*companies, f"-{days} days"),
         ):
-            if company in companies:
-                older.setdefault(_opening(company, title), []).append(
-                    (job_id, _cities(city))
-                )
+            older.setdefault(_opening(company, title), []).append(
+                (job_id, _cities(city))
+            )
     finally:
         connection.close()
     result = []
