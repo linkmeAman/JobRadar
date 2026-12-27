@@ -1153,12 +1153,25 @@
       const latest = (a, b) => new Date(b.last_contact || b.applied_at) - new Date(a.last_contact || a.applied_at);
       return {
         finish:[...todo.map(job => ({ ...job, queue:queue.find(item => item.job_id === job.job_id) })), ...only.map(item => ({ ...item, packet_id:item.job_id, queue:item }))].sort((a, b) => rank(a) - rank(b)),
-        follow:rows.filter(due).sort((a, b) => followUpAt(a) - followUpAt(b)),
+        follow:rows.filter(due).sort((a, b) => followUpAt(b) - followUpAt(a)),
         waiting:has(['planned','submitted']).filter(job => !due(job)).sort(latest),
         interviews:has([...interviewing, 'offer']).sort(latest),
         closed:has(['rejected','withdrawn','ghosted']).sort(latest),
         hidden:Math.max(0, state.todo.total - todo.length),
       };
+    }
+    // Nobody answers after this long, so these only hide the ones worth a message.
+    const silent = job => ['planned','submitted'].includes(job.application_status) && Date.now() - followUpAt(job) > 38 * day;
+    const silentHtml = count => count ? `<li class="has-box"><div class="app-row"><p>${count === 1 ? 'One application has' : `${count} applications have`} had no answer for over 45 days.</p><div class="buttons"><button data-action="close-silent">Move ${count === 1 ? 'it' : 'them'} to Closed</button></div></div></li>` : '';
+    async function closeSilent() {
+      const old = applicationLists().follow.filter(silent);
+      let moved = 0;
+      closeBox();
+      try {
+        for (const job of old) { await api(`/api/jobs/${encodeURIComponent(job.job_id)}`, { method:'PATCH', body:JSON.stringify({ application_status:'ghosted' }) }); fullJobs.delete(job.job_id); moved++; }
+        message(`Moved ${moved} to Closed. An answer by mail still brings one back.`);
+      } catch (error) { message(`Moved ${moved} of ${old.length}. ${error.message}`, true); }
+      await refresh();
     }
     // One application: what it is, one plain sentence, at most two buttons, and the rest in a menu.
     function applicationRow(job, sentence, buttons, more) {
@@ -1206,7 +1219,7 @@
       $('applicationsPanel').classList.toggle('flush', tab !== 'results');
       const page = paginate(lists[tab] || [], state.page);
       state.pages = page.pages;
-      draw('applicationsTable', { finish:'todo', results:'funnel' }[tab] || 'applications', () => tab === 'results' ? resultsHtml() : page.rows.length ? `<ul class="rows">${page.rows.map(tab === 'finish' ? finishRow : trackedRow).join('')}</ul>` : `<div class="empty">${nothing[tab]}</div>`);
+      draw('applicationsTable', { finish:'todo', results:'funnel' }[tab] || 'applications', () => tab === 'results' ? resultsHtml() : page.rows.length ? `<ul class="rows">${tab === 'follow' ? silentHtml(lists.follow.filter(silent).length) : ''}${page.rows.map(tab === 'finish' ? finishRow : trackedRow).join('')}</ul>` : `<div class="empty">${nothing[tab]}</div>`);
       if (page.pages > 1) pager('applicationsPager', page.page, page.pages, lists[tab].length); else put($('applicationsPager'), '');
     }
     function renderProfile() {
@@ -1710,6 +1723,7 @@
       'copy-message':(data, button) => copyNote(button),
       'copy-short':(data, button) => copyNote(button),
       sent:({ id }) => setStage(id, 'contacted'),
+      'close-silent':(data, button) => { if (sure(button, 'Close them as never answered? You can change each one back later.', 'Move to Closed')) closeSilent(); },
       'ask-reply':(data, button) => ask(button, 'What did they say?', 'stage', replies),
       'ask-stage':(data, button) => ask(button, 'Where is it now?', 'stage', statusWords),
       stage:({ id, value }) => setStage(id, value),

@@ -460,13 +460,15 @@ class WebStateTests(unittest.TestCase):
             )
             connection.execute(
                 "INSERT INTO market_jobs(job_id,title,company,normalized_company,site,"
-                "first_seen_at,last_seen_at,match_score,is_remote,extractor_version) "
+                "first_seen_at,last_seen_at,match_score,is_remote,required_experience,"
+                "extractor_version) "
                 "SELECT job_id,title,company,'example',site,first_seen_at,first_seen_at,"
-                "14,1,'test' FROM seen_jobs WHERE job_id=?", (job_id,),
+                "14,1,3,'test' FROM seen_jobs WHERE job_id=?", (job_id,),
             )
         for job in (server.jobs_page()["items"][0], server.job_detail(job_id)):
             self.assertEqual(job["match_score"], 14)
             self.assertIs(job["is_remote"], True)
+            self.assertEqual(job["required_experience"], 3)
 
     def test_list_and_detail_contract(self) -> None:
         job_id = server.jobs()[0]["job_id"]

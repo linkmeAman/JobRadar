@@ -327,7 +327,7 @@ def _job_filters(
 _CURRENT_FIELDS = (
     "job_url", "city", "state", "country", "is_remote", "date_posted",
     "min_amount", "max_amount", "currency", "match_score", "match_reasons",
-    "opportunity_score", "opportunity_reasons",
+    "opportunity_score", "opportunity_reasons", "required_experience",
 )
 
 
@@ -480,6 +480,7 @@ def jobs(
             "opportunity_score": payload.get("opportunity_score"),
             "opportunity_reasons": payload.get("opportunity_reasons"),
             "date_posted": payload.get("date_posted"),
+            "required_experience": payload.get("required_experience"),
             "has_description": bool(row[28]),
             "country": payload.get("country"),
             "min_amount": payload.get("min_amount"),
@@ -591,7 +592,11 @@ def unfinished(limit: int = 3) -> dict[str, Any]:
         connection.close()
     columns = ("job_id", "title", "company", "job_url", "decision", "packet_id")
     return {
-        "items": [dict(zip(columns, row)) for row in rows],
+        "items": [
+            {**dict(zip(columns, row)),
+             "title": application_packets.clean_title(row[1], row[2]) or row[1]}
+            for row in rows
+        ],
         "total": rows[0][-1] if rows else 0,
     }
 
