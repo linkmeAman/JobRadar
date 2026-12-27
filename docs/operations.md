@@ -86,7 +86,7 @@ must exist before any run, unless a CV uploaded in the UI is in use.
 Dry run makes live source requests. Avoid repeating it rapidly when providers
 are rate-limiting.
 
-In the History tab, `scraped` is the number of listings returned by providers,
+In the Sources view, `scraped` is the number of listings returned by providers,
 `new alerts` is the number of new notification identities, `sent jobs` is the
 number of listings successfully delivered (including jobs listed in a digest),
 and `deferred` is the remaining pending notification backlog. A run can scrape
@@ -396,7 +396,7 @@ The PDFs remain the source; the cache is disposable.
 
 ### Document extraction fails
 
-Open Documents in the UI and inspect the stored failure message. Verify
+Open My CV in the UI and inspect the stored failure message. Verify
 `tesseract --version`, set `JOB_RADAR_TESSERACT_CMD` when the executable is not
 on the service `PATH`, confirm `TESSDATA_PREFIX` ends in `/`, and confirm the
 process can write `JOB_RADAR_DOCUMENTS_PATH`. Restart the UI service and

@@ -164,28 +164,38 @@ Optional path and UI settings:
 
 ## Local UI
 
-The UI is a localhost-only, standard-library workflow page. Use the seven tabs
-to navigate between Dashboard, Today, Market, Jobs, Applications, Documents,
-and History:
+The UI is a localhost-only, standard-library workflow page. The sidebar (on a
+phone: the bottom bar and **More**) opens these views:
 
-- **Dashboard** gives the current counts, five most recent jobs, and the latest
-  run summary.
-- **Today** presents at most eight unreviewed, country-eligible jobs, with a
-  two-roles-per-company cap and structured apply/network/save/reject decisions.
-- **Market** shows 7/30/90-day backend and platform demand, description
-  coverage, posting frequency, and distinct-employer frequency.
-- **Jobs** supports title/company search, job-state and application-state
+- **Inbox** lists new matches to decide on, newest first, for the last 7 days
+  unless you pick another date. The job beside the list shows which of its
+  skills your CV has, and can be opened, prepared, saved, skipped, or marked as
+  applied. "Finish these" lists saved and prepared jobs you have not applied to.
+- **All jobs** holds every stored job, with job-state and application-state
   filters, sorting by newest/match/company, pagination, and a details dialog.
   Each row can be activated/deactivated, prepared for application, moved
   through the canonical hiring stages, and marked as contacted.
 - **Applications** shows the hiring funnel, evidence packets, review-gated
   queue, tracked applications, and follow-ups due.
-- **Documents** accepts PDF, DOCX, Markdown, and UTF-8 text uploads. Docling and
+- **Automations** runs saved filters on new jobs: alert, save, prepare, or hide.
+  A preview shows which current jobs match. Nothing is ever submitted for you.
+- **Add a job** reads a screenshot, PDF, Word, Markdown, or text file, or pasted
+  text. You complete a missing title or company there. Links are not opened.
+- **Skills in demand** shows 7/30/90-day backend and platform demand, description
+  coverage, posting frequency, and distinct-employer frequency.
+- **My CV** accepts PDF, DOCX, Markdown, and UTF-8 text uploads. Docling and
   Tesseract extract text, KeyBERT proposes keyword phrases, and review controls
   decide which terms can affect scraping and matching. A PDF uploaded with “Use
   as my CV” replaces the configured resume, and the page shows what Job Radar
   reads from it.
-- **History** shows scraper runs and every manual UI trigger, including errors.
+- **Sources** shows each source's state, scraper runs, and every manual UI
+  trigger, including errors.
+
+Inbox and All jobs share one search field and the filters Source, Work, Skills,
+Fit, Experience, Date, and Salary listed. They are kept in the page address, so
+reload, Back, and bookmarks keep them; “Automate this search” turns them into a
+rule. In the Inbox, `j`/`k` move, `o` opens, `p` prepares, `m` drafts a message,
+`s` saves, `x` skips, `a` marks as applied, and `/` goes to search.
 
 Application details can be saved from the job dialog: notes, follow-up date,
 interview date, resume version, channel, and rejection reason. The dashboard
@@ -196,10 +206,10 @@ extraction is local, token-aware, evidence-backed, and versioned. Alerts
 go to Telegram and, when configured, [email](docs/operations.md#email-alerts).
 Fresh, eligible jobs at priority 60+ from any source alert immediately;
 the rest go into one 09:00 Asia/Kolkata digest. Every search reads the newest page
-and looks back only to its last success. In History, `new alerts` means new
+and looks back only to its last success. In Sources, `new alerts` means new
 notification identities, while `sent jobs` means listings accepted by
 Telegram; existing matched listings can therefore produce `new alerts 0` while
-still being stored in Market and Today.
+still being stored and shown in the Inbox.
 
 Start it from the repository root:
 
@@ -236,7 +246,7 @@ cp docs/resume-facts.example.yaml resumes/facts.yaml   # then edit it
 ### Search generation
 
 `resume.paths` in `config.yaml` lists the PDF files Job Radar watches. A CV
-uploaded under **Documents** with “Use as my CV” is used instead. Every run
+uploaded under **My CV** with “Use as my CV” is used instead. Every run
 hashes the files in use. If they change, `data/resume_profile.json` is rebuilt
 automatically with the newly detected roles and skills.
 
