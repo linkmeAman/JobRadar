@@ -121,6 +121,15 @@ class NotifierTests(unittest.TestCase):
         self.assertIn("🔎 LinkedIn", message)
         self.assertIn("💼 Experience: 4+ years", message)
 
+    def test_job_message_shows_warnings_but_not_other_labels(self) -> None:
+        job = self.job.iloc[0].copy()
+        job["opportunity_reasons"] = (
+            "fit 40/65, reposted -10, warning: asks for a fee or deposit -20"
+        )
+        message = notifier.format_job_message(job)
+        self.assertIn("⚠️ Check first: asks for a fee or deposit\n", message)
+        self.assertNotIn("reposted", message)
+
     def test_send_all_adds_inline_job_actions(self) -> None:
         with patch(
             "job_radar.notifier.requests.post",

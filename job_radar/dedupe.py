@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import unicodedata
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,6 +67,18 @@ def normalize_company(value: Any) -> str:
     """Normalize common legal suffixes for company history and matching."""
     text = re.sub(r"[^a-z0-9]+", " ", _text(value).lower()).strip()
     return re.sub(r"\s+", " ", _COMPANY_SUFFIXES.sub(" ", text)).strip()
+
+
+def normalize_title(value: Any) -> str:
+    """Ignore case, spacing and punctuation, but keep every script and C++/C#."""
+    # U+FE0F only styles the emoji before it.
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("\ufe0f", "")
+    return " ".join(
+        "".join(
+            char if char in "+#" or unicodedata.category(char)[0] in "LMN" else " "
+            for char in text
+        ).split()
+    )
 
 
 def _job_id(title: Any, company: Any, site: Any) -> str:
@@ -626,7 +639,12 @@ def record_feedback(
 
 
 def feedback_adjustments(*, read_only: bool = False) -> dict[str, list[str]]:
-    """Build conservative scoring hints from stored user labels."""
+    """Build conservative scoring hints from stored user labels.
+
+    Rejecting a job for its seniority or place says nothing about the employer, so
+    only the reason "company" or an explicit "show fewer" (which is not a triage
+    decision) penalizes the company.
+    """
     if not DATABASE_PATH.exists():
         return {"preferred_skills": [], "penalized_companies": []}
     connection = _connect(read_only=read_only)
@@ -636,16 +654,21 @@ def feedback_adjustments(*, read_only: bool = False) -> dict[str, list[str]]:
         elif not connection.execute(
             """
             SELECT 1 FROM sqlite_master
-            WHERE type = 'table' AND name = 'job_feedback'
+            WHERE type = 'table' AND name = 'job_triage'
             """
         ).fetchone():
             return {"preferred_skills": [], "penalized_companies": []}
         rows = connection.execute(
             """
             SELECT f.label, COALESCE(s.normalized_company, s.company),
-                   s.notification_payload
+                   s.notification_payload,
+                   COALESCE(t.reason, '') = 'company' OR EXISTS (
+                       SELECT 1 FROM feedback_events e
+                       WHERE e.job_id = f.job_id AND e.label = 'irrelevant'
+                           AND e.source != 'triage')
             FROM job_feedback f
             JOIN seen_jobs s ON s.job_id = f.job_id
+            LEFT JOIN job_triage t ON t.job_id = f.job_id
             """
         ).fetchall()
     finally:
@@ -654,7 +677,7 @@ def feedback_adjustments(*, read_only: bool = False) -> dict[str, list[str]]:
     skill_counts: dict[str, int] = {}
     company_counts: dict[str, int] = {}
     ignored = {"backend", "platform", "remote", "software engineer"}
-    for label, company, payload in rows:
+    for label, company, payload, about_company in rows:
         try:
             reasons = str(json.loads(payload or "{}").get("match_reasons", ""))
         except json.JSONDecodeError:
@@ -668,7 +691,7 @@ def feedback_adjustments(*, read_only: bool = False) -> dict[str, list[str]]:
                     and "stretch" not in reason
                 ):
                     skill_counts[reason] = skill_counts.get(reason, 0) + 1
-        elif label == "irrelevant" and company:
+        elif label == "irrelevant" and company and about_company:
             normalized = normalize_company(company)
             company_counts[normalized] = company_counts.get(normalized, 0) + 1
     return {

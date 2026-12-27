@@ -424,45 +424,76 @@ class MatcherTests(unittest.TestCase):
             minimum_score=1,
             maximum_required_years=5,
         )
-        self.assertEqual(evaluated.loc[0, "required_experience"], 11)
-        self.assertEqual(evaluated.loc[1, "required_experience"], 5)
+        self.assertEqual(evaluated.loc[0, "required_experience"], 8)
+        self.assertEqual(evaluated.loc[1, "required_experience"], 3)
         self.assertEqual(evaluated.loc[2, "required_experience"], 4)
         self.assertFalse(bool(evaluated.loc[0, "matched"]))
         self.assertTrue(bool(evaluated.loc[1, "matched"]))
         self.assertTrue(bool(evaluated.loc[2, "matched"]))
 
-    def test_experience_ranges_use_the_owners_years(self) -> None:
-        for text, own_years, required in (
-            ("3-6 years experience", 3, 3),
-            ("3 to 8 yrs", 3, 3),
-            ("5-8 years", 3, 8),
-            ("3-6 years experience", 2, 6),
-            ("5-8 years", 8, 5),
-            ("3-6 years experience; 2-8 years experience", 3, 3),
-            ("3-6 years experience; 4-5 years experience", 3, 5),
-            ("3-6 years experience; 6 years experience", 3, 6),
-            ("6 years experience; 3-6 years experience", 3, 6),
-        ):
-            with self.subTest(text=text, own_years=own_years):
-                self.assertEqual(
-                    matcher._required_years(text, own_years=own_years), required
-                )
-
-    def test_experience_ranges_default_to_the_upper_number(self) -> None:
+    def test_experience_ranges_use_the_lower_number(self) -> None:
         for text, required in (
-            ("3-6 years experience", 6),
-            ("3 to 8 yrs", 8),
-            ("5-8 years", 8),
+            ("3-6 years experience", 3),
+            ("3 to 8 yrs", 3),
+            ("4-7 years", 4),
+            ("6-9 years", 6),
+            ("3-6 years experience; 2-8 years experience", 3),
+            ("3-6 years experience; 4-5 years experience", 4),
+            ("3-6 years experience; 6 years experience", 6),
+            ("6 years experience; 3-6 years experience", 6),
         ):
             with self.subTest(text=text):
                 self.assertEqual(matcher._required_years(text), required)
-                self.assertEqual(matcher._required_years(text, own_years=0), required)
+
+    def test_experience_above_the_owners_years_is_labelled_a_stretch(self) -> None:
+        texts = {
+            "Needs 3-6 years": (True, False),
+            "Needs 4-7 years": (True, True),
+            "Needs 4+ years of experience": (True, True),
+            "Needs 6-9 years": (False, True),
+        }
+        evaluated = matcher.evaluate_jobs(
+            pd.DataFrame([{"title": "Backend Engineer", "description": t} for t in texts]),
+            {"skills": ["python"]}, minimum_score=1,
+            maximum_required_years=5, years_of_experience=3,
+        )
+        for text, (_, row) in zip(texts, evaluated.iterrows(), strict=True):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    (bool(row["matched"]), "years stretch" in row["match_reasons"]),
+                    texts[text],
+                )
+        self.assertIn("4+ years stretch", evaluated.loc[1, "match_reasons"])
+        self.assertEqual(evaluated.loc[3, "exclusion_reason"], "requires 6 years")
+
+    def test_member_of_technical_staff_is_a_software_engineer(self) -> None:
+        titles = {
+            "Member of Technical Staff": True,
+            "Member of the Technical Staff, Backend": True,
+            "MTS - Python": True,
+            "MTS II": True,
+            "Senior Member of Technical Staff": False,
+            "Principal MTS": False,
+            "Staff Engineer": False,
+            "Staff Software Engineer": False,
+            "Chief of Staff": False,
+            "Member of Technical Staff, Sales": False,
+        }
+        evaluated = matcher.evaluate_jobs(
+            pd.DataFrame([{"title": title, "description": ""} for title in titles]),
+            {"skills": ["python"]}, minimum_score=5,
+            excluded_title_terms=["staff engineer", "sales"],
+        )
+        self.assertEqual(
+            dict(zip(evaluated["title"], evaluated["matched"].map(bool))), titles
+        )
+        self.assertEqual(evaluated.loc[0, "match_reasons"], "software engineer")
 
     def test_owner_experience_controls_exclusions_and_ranking(self) -> None:
         cases = (
             ("3-6 years experience", 3, True),
             ("3 to 8 yrs", 3, True),
-            ("5-8 years", 8, False),
+            ("6-9 years", 6, False),
             ("3-6 years experience; 6 years experience", 6, False),
         )
         jobs = pd.DataFrame(
@@ -491,10 +522,6 @@ class MatcherTests(unittest.TestCase):
         )
         self.assertEqual(ranked["description"].tolist(), [case[0] for case in cases[:2]])
         self.assertEqual(ranked["required_experience"].tolist(), [3, 3])
-        default = matcher.filter_and_rank(
-            jobs, profile, minimum_score=1, maximum_required_years=5,
-        )
-        self.assertTrue(default.empty)
 
     def test_owner_experience_preserves_history_and_twenty_year_filter(self) -> None:
         for text, required in (
@@ -503,11 +530,11 @@ class MatcherTests(unittest.TestCase):
             ("Building on 30 years of investing experience", None),
             ("20+ years of software experience", 20),
             ("21 years of software experience", None),
-            ("20-21 years", None),
-            ("19-20 years", 20),
+            ("20-21 years", 20),
+            ("19-20 years", 19),
         ):
             with self.subTest(text=text):
-                self.assertEqual(matcher._required_years(text, own_years=3), required)
+                self.assertEqual(matcher._required_years(text), required)
 
     def test_excludes_non_remote_job_outside_allowed_country(self) -> None:
         profile = {"skills": ["python", "fastapi"]}

@@ -6,7 +6,7 @@ import json
 import math
 import os
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -529,6 +529,11 @@ def degraded_providers(
     return newly_degraded
 
 
+def known_degraded(providers: Iterable[str]) -> list[str]:
+    """Return providers whose failure was already reported and has not ended."""
+    return [name for name in providers if get_alert_state(name) == "degraded"]
+
+
 def mark_provider_alert_sent(providers: Sequence[str]) -> None:
     """Suppress duplicate alerts until each provider succeeds again."""
     if not providers:
@@ -642,6 +647,34 @@ def set_runtime_value(key: str, value: str) -> None:
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
                 (key, value),
+            )
+    finally:
+        connection.close()
+
+
+def previous_run_completed_at() -> datetime | None:
+    """Return when the run before the newest completed one finished."""
+    connection = _connect_read_only()
+    try:
+        row = connection.execute(
+            """SELECT completed_at FROM scrape_runs WHERE status = 'completed'
+               ORDER BY run_id DESC LIMIT 1 OFFSET 1"""
+        ).fetchone()
+    finally:
+        connection.close()
+    return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+
+def fail_unfinished_run(error: str) -> None:
+    """Close the newest run record when its process has to be stopped."""
+    connection = _connect()
+    try:
+        with connection:
+            connection.execute(
+                """UPDATE scrape_runs SET status = 'failed', completed_at = ?, error = ?
+                   WHERE status = 'running'
+                     AND run_id = (SELECT MAX(run_id) FROM scrape_runs)""",
+                (_now().isoformat(), error),
             )
     finally:
         connection.close()

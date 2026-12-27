@@ -49,6 +49,9 @@ _EMPLOYER_HISTORY_PATTERN = re.compile(
     r"|['’]ve)\b[^.;\n]{0,40}$",
     re.IGNORECASE,
 )
+_TECHNICAL_STAFF = re.compile(
+    r"\b(?i:members? of (?:the )?technical staff)\b|\bMTS\b"
+)
 _DEFAULT_SENIORITY_TITLE_TERMS = (
     "senior",
     "sr",
@@ -223,14 +226,15 @@ def _title_has_term(title: str, term: str) -> bool:
     )
 
 
-def _required_years(text: str, own_years: int = 0) -> int | None:
+def role_title(title: str) -> str:
+    """Read "Member of Technical Staff" as the engineer title it is, not as staff level."""
+    return _TECHNICAL_STAFF.sub("software engineer", title)
+
+
+def _required_years(text: str) -> int | None:
+    """Return the highest minimum: "4-7 years" asks for 4, like "4+ years"."""
     ranges = list(_EXPERIENCE_RANGE_PATTERN.finditer(text))
-    requirements = [
-        int(match.group(1))
-        if int(match.group(1)) <= own_years
-        else int(match.group(2))
-        for match in ranges
-    ]
+    requirements = [int(match.group(1)) for match in ranges]
     range_tails = {match.start(2) for match in ranges}
     requirements.extend(
         int(match.group(1))
@@ -350,10 +354,9 @@ def _exclusion_reason(
     minimum_salary: float,
     other_stack_title_terms: list[str],
     profile: dict[str, Any],
-    years_of_experience: int = 0,
 ) -> str | None:
-    title = _text(row, ("title",))
-    title_original = _original_text(row, ("title",))
+    title_original = role_title(_original_text(row, ("title",)))
+    title = title_original.lower()
     if (
         _text(row, ("site",)) == "hn_whos_hiring"
         and is_job_seeker_post(title_original)
@@ -396,7 +399,7 @@ def _exclusion_reason(
             "required_experience",
         ),
     )
-    required_years = _required_years(details, own_years=years_of_experience)
+    required_years = _required_years(details)
     if required_years is not None and required_years > maximum_required_years:
         return f"requires {required_years} years"
 
@@ -423,8 +426,9 @@ def _score(
     profile: dict[str, Any],
     seniority_penalty_terms: list[str],
     feedback: dict[str, Any] | None = None,
+    years_of_experience: int = 0,
 ) -> tuple[int, list[str]]:
-    title = _original_text(row, ("title",))
+    title = role_title(_original_text(row, ("title",)))
     details = _original_text(row, ("title", "description"))
     score = 0
     reasons: list[str] = []
@@ -454,6 +458,11 @@ def _score(
             score -= 2
             reasons.append(f"{term} stretch")
             break
+    required_years = row.get("required_experience")
+    if years_of_experience and pd.notna(required_years) and (
+        required_years > years_of_experience
+    ):
+        reasons.append(f"{int(required_years)}+ years stretch")
 
     matched_skills = [
         skill for skill in profile.get("skills", []) if _has_term(details, skill)
@@ -555,8 +564,7 @@ def evaluate_jobs(
                     "max_experience",
                     "required_experience",
                 ),
-            ),
-            own_years=years_of_experience,
+            )
         )
         for _, row in ranked.iterrows()
     ]
@@ -584,13 +592,12 @@ def evaluate_jobs(
             minimum_salary,
             other_stack_title_terms,
             profile,
-            years_of_experience,
         )
         for position, (_, row) in enumerate(ranked.iterrows())
     ]
     ranked["exclusion_reason"] = exclusion_reasons
     scores_and_reasons = [
-        _score(row, profile, seniority_penalty_terms, feedback)
+        _score(row, profile, seniority_penalty_terms, feedback, years_of_experience)
         for _, row in ranked.iterrows()
     ]
     ranked["match_score"] = [score for score, _ in scores_and_reasons]

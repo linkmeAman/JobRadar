@@ -227,7 +227,7 @@ class JobImportTests(unittest.TestCase):
         second = self._add("Role: \u6570\u636e Engineer\nCompany: Acme Labs")
         self.assertEqual((first["status"], second["status"]), ("added", "added"))
         self.assertNotEqual(first["job_id"], second["job_id"])
-        key = job_import._title_key
+        key = dedupe.normalize_title
         self.assertEqual(key("\u2699\ufe0f Senior C++ / Caf\u00e9_Lead"), "senior c++ caf\u00e9 lead")
         # Hindi words that differ only in their vowel signs.
         self.assertNotEqual(key("\u0915\u093f\u0932"), key("\u0915\u0941\u0932"))
@@ -504,6 +504,7 @@ class JobImportTests(unittest.TestCase):
     def test_schema_adds_the_table_to_an_older_database(self) -> None:
         connection = storage.connect(dedupe.DATABASE_PATH)
         connection.execute("DROP TABLE job_imports")
+        connection.execute("DELETE FROM schema_version")
         connection.commit()
         connection.close()
         self.assertEqual(job_import.list_imports(), [])

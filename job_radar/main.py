@@ -9,7 +9,11 @@ import logging
 import os
 import smtplib
 import sqlite3
-from datetime import datetime, timezone
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -20,6 +24,7 @@ from . import (
     application_tracker,
     auto_apply,
     automations,
+    backup,
     dedupe,
     document_library,
     emailer,
@@ -30,7 +35,6 @@ from . import (
     market,
     matcher,
     notifier,
-    opportunity,
     outreach,
     resume_profile,
     run_lock,
@@ -43,6 +47,10 @@ from .sources import ats_apis, mail_alerts
 from .sources import runner as source_runner
 
 CONFIG_PATH = Path(os.environ.get("JOB_RADAR_CONFIG_PATH", "config.yaml"))
+RUN_LIMIT_SECONDS = 20 * 60
+BACKUP_INTERVAL_SECONDS = 23 * 60 * 60
+WORKER_SILENCE = timedelta(minutes=15)
+_alerted: dict[str, str] = {}
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
@@ -73,6 +81,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         "disabled", "review_required", "autonomous"
     }:
         raise ValueError("applications.submission_mode is invalid")
+    market.digest_hours(config.get("notifications") or {})
     return config
 
 
@@ -201,6 +210,168 @@ def _add_document_keywords(profile: dict[str, Any]) -> dict[str, Any]:
     return augmented
 
 
+def _rejudge_batch(
+    connection: sqlite3.Connection,
+    condition: str,
+    parameters: Sequence[Any],
+    profile: dict[str, Any],
+    options: dict[str, Any],
+    feedback: dict[str, Any],
+    pending_expiry_days: int,
+) -> tuple[str, int, int, int]:
+    """Rejudge up to 200 stored jobs; return the last ID, judged, gained, removed.
+
+    Runs in the caller's transaction and leaves sightings and seen times alone.
+    """
+    fields = (
+        "match_score",
+        "match_reasons",
+        "required_experience",
+        "country_eligible",
+        "country_eligibility",
+        "opportunity_score",
+        "opportunity_reasons",
+        "action_priority",
+        "action_reasons",
+        "exclusion_reason",
+        "matched",
+    )
+    rows = connection.execute(
+        f"""SELECT m.*, {job_filters.owner_added()} AS owner_added,
+               (julianday(m.first_seen_at) >= julianday('now', ?))
+                   AS fresh,
+               (t.job_id IS NOT NULL OR a.job_id IS NOT NULL)
+                   AS reviewed
+           FROM market_jobs m
+           LEFT JOIN job_triage t ON t.job_id = m.job_id
+           LEFT JOIN applications a ON a.job_id = m.job_id
+           WHERE {condition}
+           ORDER BY m.job_id LIMIT 200""",
+        (f"-{pending_expiry_days} days", *parameters),
+    ).fetchall()
+    if not rows:
+        return "", 0, 0, 0
+    gained = removed = 0
+    payloads = []
+    for stored in rows:
+        payload = json.loads(stored["raw_payload"] or "{}")
+        for key in (
+            "title",
+            "company",
+            "site",
+            "job_url",
+            "description",
+            "country",
+            "is_remote",
+            "date_posted",
+        ):
+            if market._present(stored[key]):
+                payload[key] = stored[key]
+        payloads.append(payload)
+    evaluated = matcher.evaluate_jobs(
+        pd.DataFrame(payloads), profile, feedback=feedback, **options
+    )
+    evaluated = market.rank(evaluated)
+    alerts = []
+    for stored, (_, row) in zip(rows, evaluated.iterrows(), strict=True):
+        job_id = stored["job_id"]
+        owner_added = bool(stored["owner_added"])
+        matched = owner_added or bool(row["matched"])
+        newly_matched = matched and not stored["matched"]
+        gained += int(newly_matched)
+        removed += int(not matched and bool(stored["matched"]))
+        values = [market._json_value(row.get(key)) for key in fields]
+        values[fields.index("country_eligible")] = int(
+            owner_added or row["country_eligible"]
+        )
+        values[fields.index("matched")] = int(matched)
+        connection.execute(
+            "UPDATE market_jobs SET "
+            + ",".join(f"{key} = ?" for key in fields)
+            + ", seniority = ?, role_family = ? WHERE job_id = ?",
+            (
+                *values,
+                market.seniority(row.get("title")),
+                market.role_family(row.get("title")),
+                job_id,
+            ),
+        )
+        if not matched or stored["reviewed"]:
+            connection.execute(
+                """UPDATE seen_jobs SET expired_at = CURRENT_TIMESTAMP
+                   WHERE job_id = ? AND notified_at IS NULL
+                       AND expired_at IS NULL""",
+                (job_id,),
+            )
+        else:
+            connection.execute(
+                """UPDATE seen_jobs SET notification_payload = ?
+                   WHERE job_id = ? AND notified_at IS NULL
+                       AND expired_at IS NULL""",
+                (dedupe._notification_payload(row), job_id),
+            )
+            if newly_matched and stored["fresh"]:
+                alerts.append(
+                    {
+                        **row.to_dict(),
+                        "_first_seen_at": stored["first_seen_at"],
+                    }
+                )
+            elif newly_matched:
+                # Later sightings must not alert an old CV-switch gain.
+                connection.execute(
+                    """INSERT OR IGNORE INTO seen_jobs
+                       (job_id, title, company, site, first_seen_at,
+                        notification_payload, expired_at)
+                       VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                    (
+                        job_id,
+                        row.get("title"),
+                        row.get("company"),
+                        row.get("site"),
+                        stored["first_seen_at"],
+                        dedupe._notification_payload(row),
+                    ),
+                )
+        if (
+            stored["description_complete"]
+            and stored["extractor_version"] != market.EXTRACTOR_VERSION
+        ):
+            connection.execute(
+                "DELETE FROM job_requirements WHERE job_id = ?", (job_id,)
+            )
+            connection.executemany(
+                """INSERT INTO job_requirements
+                   (job_id, normalized_term, category, requirement_type,
+                    confidence, evidence_excerpt, extractor_version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        job_id,
+                        item["normalized_term"],
+                        item["category"],
+                        item["requirement_type"],
+                        item["confidence"],
+                        item["evidence_excerpt"],
+                        market.EXTRACTOR_VERSION,
+                    )
+                    for item in market.extract_requirements(
+                        row.get("description")
+                    )
+                ],
+            )
+            connection.execute(
+                "UPDATE market_jobs SET extractor_version = ? "
+                "WHERE job_id = ?",
+                (market.EXTRACTOR_VERSION, job_id),
+            )
+    if alerts:
+        dedupe.filter_new(
+            pd.DataFrame(alerts), connection=connection, revive_expired=True
+        )
+    return str(rows[-1]["job_id"]), len(rows), gained, removed
+
+
 def _rejudge_stored(
     profile: dict[str, Any],
     options: dict[str, Any],
@@ -222,6 +393,7 @@ def _rejudge_stored(
                     )
                 },
                 "options": options,
+                "feedback": feedback,
                 "extractor_version": market.EXTRACTOR_VERSION,
             },
             sort_keys=True,
@@ -243,19 +415,6 @@ def _rejudge_stored(
     connection = market._connection()
     connection.row_factory = sqlite3.Row
     judged = gained = removed = 0
-    fields = (
-        "match_score",
-        "match_reasons",
-        "required_experience",
-        "country_eligible",
-        "country_eligibility",
-        "opportunity_score",
-        "opportunity_reasons",
-        "action_priority",
-        "action_reasons",
-        "exclusion_reason",
-        "matched",
-    )
     try:
         with connection:
             # An interrupted pass must run again, even after switching back.
@@ -265,142 +424,23 @@ def _rejudge_stored(
             # Commit each batch, so the dashboard never waits for the whole pass.
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
-                rows = connection.execute(
-                    f"""SELECT m.*, {job_filters.owner_added()} AS owner_added,
-                           (julianday(m.first_seen_at) >= julianday('now', ?))
-                               AS fresh,
-                           (t.job_id IS NOT NULL OR a.job_id IS NOT NULL)
-                               AS reviewed
-                       FROM market_jobs m
-                       LEFT JOIN job_triage t ON t.job_id = m.job_id
-                       LEFT JOIN applications a ON a.job_id = m.job_id
-                       WHERE m.job_id > ? AND
-                           (julianday(m.last_seen_at) >= julianday('now', '-30 days')
-                            OR m.matched = 1)
-                       ORDER BY m.job_id LIMIT 200""",
-                    (f"-{pending_expiry_days} days", after),
-                ).fetchall()
-                if not rows:
-                    break
-                payloads = []
-                for stored in rows:
-                    payload = json.loads(stored["raw_payload"] or "{}")
-                    for key in (
-                        "title",
-                        "company",
-                        "site",
-                        "job_url",
-                        "description",
-                        "country",
-                        "is_remote",
-                        "date_posted",
-                    ):
-                        if market._present(stored[key]):
-                            payload[key] = stored[key]
-                    payloads.append(payload)
-                evaluated = matcher.evaluate_jobs(
-                    pd.DataFrame(payloads), profile, feedback=feedback, **options
+                after, *counts = _rejudge_batch(
+                    connection,
+                    """m.job_id > ? AND
+                       (julianday(m.last_seen_at) >= julianday('now', '-30 days')
+                        OR m.matched = 1)""",
+                    (after,),
+                    profile,
+                    options,
+                    feedback,
+                    pending_expiry_days,
                 )
-                evaluated = market.add_action_scores(opportunity.score_jobs(evaluated))
-                alerts = []
-                for stored, (_, row) in zip(rows, evaluated.iterrows(), strict=True):
-                    job_id = stored["job_id"]
-                    owner_added = bool(stored["owner_added"])
-                    matched = owner_added or bool(row["matched"])
-                    newly_matched = matched and not stored["matched"]
-                    judged += 1
-                    gained += int(newly_matched)
-                    removed += int(not matched and bool(stored["matched"]))
-                    values = [market._json_value(row.get(key)) for key in fields]
-                    values[fields.index("country_eligible")] = int(
-                        owner_added or row["country_eligible"]
-                    )
-                    values[fields.index("matched")] = int(matched)
-                    connection.execute(
-                        "UPDATE market_jobs SET "
-                        + ",".join(f"{key} = ?" for key in fields)
-                        + ", seniority = ?, role_family = ? WHERE job_id = ?",
-                        (
-                            *values,
-                            market.seniority(row.get("title")),
-                            market.role_family(row.get("title")),
-                            job_id,
-                        ),
-                    )
-                    if not matched or stored["reviewed"]:
-                        connection.execute(
-                            """UPDATE seen_jobs SET expired_at = CURRENT_TIMESTAMP
-                               WHERE job_id = ? AND notified_at IS NULL
-                                   AND expired_at IS NULL""",
-                            (job_id,),
-                        )
-                    else:
-                        connection.execute(
-                            """UPDATE seen_jobs SET notification_payload = ?
-                               WHERE job_id = ? AND notified_at IS NULL
-                                   AND expired_at IS NULL""",
-                            (dedupe._notification_payload(row), job_id),
-                        )
-                        if newly_matched and stored["fresh"]:
-                            alerts.append(
-                                {
-                                    **row.to_dict(),
-                                    "_first_seen_at": stored["first_seen_at"],
-                                }
-                            )
-                        elif newly_matched:
-                            # Later sightings must not alert an old CV-switch gain.
-                            connection.execute(
-                                """INSERT OR IGNORE INTO seen_jobs
-                                   (job_id, title, company, site, first_seen_at,
-                                    notification_payload, expired_at)
-                                   VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                                (
-                                    job_id,
-                                    row.get("title"),
-                                    row.get("company"),
-                                    row.get("site"),
-                                    stored["first_seen_at"],
-                                    dedupe._notification_payload(row),
-                                ),
-                            )
-                    if (
-                        stored["description_complete"]
-                        and stored["extractor_version"] != market.EXTRACTOR_VERSION
-                    ):
-                        connection.execute(
-                            "DELETE FROM job_requirements WHERE job_id = ?", (job_id,)
-                        )
-                        connection.executemany(
-                            """INSERT INTO job_requirements
-                               (job_id, normalized_term, category, requirement_type,
-                                confidence, evidence_excerpt, extractor_version)
-                               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                            [
-                                (
-                                    job_id,
-                                    item["normalized_term"],
-                                    item["category"],
-                                    item["requirement_type"],
-                                    item["confidence"],
-                                    item["evidence_excerpt"],
-                                    market.EXTRACTOR_VERSION,
-                                )
-                                for item in market.extract_requirements(
-                                    row.get("description")
-                                )
-                            ],
-                        )
-                        connection.execute(
-                            "UPDATE market_jobs SET extractor_version = ? "
-                            "WHERE job_id = ?",
-                            (market.EXTRACTOR_VERSION, job_id),
-                        )
-                if alerts:
-                    dedupe.filter_new(
-                        pd.DataFrame(alerts), connection=connection, revive_expired=True
-                    )
-                after = rows[-1]["job_id"]
+            if not after:
+                break
+            judged, gained, removed = (
+                total + count
+                for total, count in zip((judged, gained, removed), counts, strict=True)
+            )
         with connection:
             connection.execute(
                 """INSERT INTO runtime_state(key, value) VALUES ('judged_with', ?)
@@ -410,6 +450,53 @@ def _rejudge_stored(
     finally:
         connection.close()
     logging.info("rejudge=done judged=%d gained=%d removed=%d", judged, gained, removed)
+
+
+def _describe_stored(
+    budget: dict[str, int],
+    profile: dict[str, Any],
+    options: dict[str, Any],
+    feedback: dict[str, Any],
+    pending_expiry_days: int,
+) -> None:
+    """Read missing descriptions of recent stored jobs and judge those jobs again."""
+    described = enrich.fetch_stored(budget)
+    if not described:
+        return
+    connection = market._connection()
+    connection.row_factory = sqlite3.Row
+    try:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for job_id, (text, applicants) in described.items():
+                # No extractor version yet, so the batch also reads its requirements.
+                connection.execute(
+                    """UPDATE market_jobs SET description = ?, description_complete = 1,
+                           data_quality = 'complete', extractor_version = NULL,
+                           raw_payload = json_set(COALESCE(raw_payload, '{}'),
+                                                  '$.applicants', ?)
+                       WHERE job_id = ?""",
+                    (text, applicants, job_id),
+                )
+                connection.execute(
+                    """UPDATE seen_jobs SET description = ? WHERE job_id = ?
+                           AND length(COALESCE(description, '')) < ?""",
+                    (text, job_id, len(text)),
+                )
+            _, judged, gained, removed = _rejudge_batch(
+                connection,
+                f"m.job_id IN ({','.join('?' * len(described))})",
+                list(described),
+                profile,
+                options,
+                feedback,
+                pending_expiry_days,
+            )
+    finally:
+        connection.close()
+    logging.info(
+        "stored_descriptions=%d gained=%d removed=%d", judged, gained, removed
+    )
 
 
 def run(
@@ -572,9 +659,15 @@ def run(
             evaluated = matcher.evaluate_jobs(
                 scraped, profile, feedback=feedback, **options
             )
-            if config["scraping"].get("fetch_descriptions", False):
+            fetch_descriptions = config["scraping"].get("fetch_descriptions", False)
+            description_budget = enrich.new_budget()
+            if fetch_descriptions:
                 evaluated = matcher.evaluate_jobs(
-                    enrich.add_descriptions(evaluated, persist_state=not dry_run),
+                    enrich.add_descriptions(
+                        evaluated,
+                        budget=description_budget,
+                        persist_state=not dry_run,
+                    ),
                     profile,
                     feedback=feedback,
                     **options,
@@ -594,8 +687,7 @@ def run(
                         exc,
                     )
 
-            evaluated = opportunity.score_jobs(evaluated)
-            evaluated = market.add_action_scores(evaluated)
+            evaluated = market.rank(evaluated)
 
             if dry_run or explain:
                 _print_explanations(evaluated)
@@ -639,6 +731,14 @@ def run(
                 except (RuntimeError, sqlite3.Error) as exc:
                     # Not committed, so the next run reads and sends them again.
                     logging.error("mail_replies=failed error=%s", exc)
+            if fetch_descriptions:
+                try:
+                    _describe_stored(
+                        description_budget, profile, options, feedback,
+                        int(config["matching"].get("pending_expiry_days", 7)),
+                    )
+                except Exception:
+                    logging.exception("stored_descriptions=failed")
             application_queued_count = len(
                 auto_apply.enqueue_eligible(
                     new_jobs, config.get("applications", {})
@@ -648,6 +748,7 @@ def run(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
             automations.run_for_new_jobs(config)
+            logging.info("repeat_alerts_skipped=%d", market.skip_repeat_alerts())
             all_pending = market.without_hidden_jobs(dedupe.pending_notifications())
             counts["pending_count"] = len(all_pending)
             max_alerts = int(
@@ -684,19 +785,26 @@ def run(
                         ],
                         "New match",
                     )
-                digest_hour = int(notification_settings.get("digest_hour", 9))
+                digest_hours = market.digest_hours(notification_settings)
                 digest_timezone = str(
                     notification_settings.get("timezone", "Asia/Kolkata")
                 )
-                if market.digest_due(
-                    hour=digest_hour, timezone_name=digest_timezone
-                ):
-                    # Everything waiting, so nothing expires unseen.
-                    daily = market.today(
+                slot = market.digest_due(
+                    hours=digest_hours, timezone_name=digest_timezone
+                )
+                # Everything waiting, so nothing expires unseen.
+                daily = (
+                    market.today(
                         50,
                         int(config.get("workflow", {}).get("company_limit", 2)),
                         pending_only=True,
                     )
+                    if slot
+                    else []
+                )
+                if slot and not daily and not slot.endswith(f" {digest_hours[0]:02}"):
+                    market.mark_digest_sent(slot)  # Nothing new since the first digest.
+                elif slot:
                     shown = daily[
                         : int(config.get("workflow", {}).get("daily_capacity", 8))
                     ]
@@ -715,9 +823,9 @@ def run(
                     )
                     if not _email_jobs(daily, "Today's best jobs"):
                         daily = shown  # The rest were never sent; keep them pending.
-                    # Mark the day only after Telegram accepts the digest. A
+                    # Mark the slot only after Telegram accepts the digest. A
                     # failed send must remain eligible for the next run.
-                    market.mark_digest_sent(timezone_name=digest_timezone)
+                    market.mark_digest_sent(slot)
                     for item in daily:
                         try:
                             dedupe.mark_notified(str(item["job_id"]))
@@ -810,11 +918,33 @@ def _email_jobs(jobs: list[dict[str, Any]], heading: str) -> bool:
         return False
 
 
+def _alert_marker(key: str) -> Path:
+    # Beside the database but not in it: a broken database must still be reported.
+    return dedupe.DATABASE_PATH.parent / f"alert-{key}.txt"
+
+
+def _alerted_today(key: str) -> bool:
+    today = datetime.now(timezone.utc).date().isoformat()
+    if _alerted.get(key) == today:
+        return True
+    try:
+        return _alert_marker(key).read_text(encoding="utf-8") == today
+    except OSError:
+        return False
+
+
+def _remember_alert(key: str) -> None:
+    today = datetime.now(timezone.utc).date().isoformat()
+    _alerted[key] = today
+    try:
+        _alert_marker(key).write_text(today, encoding="utf-8")
+    except OSError as exc:
+        logging.error("alert_marker=failed error=%s", type(exc).__name__)
+
+
 def _alert_once(key: str, message: str) -> None:
     """Warn on every available channel, at most once a day per problem."""
-    today = datetime.now(timezone.utc).date().isoformat()
-    state_key = f"operational_alert:{key}"
-    if scrape_state.get_runtime_value(state_key) == today:
+    if _alerted_today(key):
         return
     text = scrape_state.redact_secrets(message) or ""
     delivered = False
@@ -829,7 +959,90 @@ def _alert_once(key: str, message: str) -> None:
         except Exception as exc:
             logging.error("alert_email=failed error=%s", type(exc).__name__)
     if delivered:
-        scrape_state.set_runtime_value(state_key, today)
+        _remember_alert(key)
+
+
+def worker_heartbeat_path() -> Path:
+    """Return the file the Telegram and application worker touches while alive."""
+    return dedupe.DATABASE_PATH.parent / "worker.alive"
+
+
+def _check_worker() -> None:
+    """Report a worker that has been silent since before the previous run."""
+    try:
+        seen = datetime.fromtimestamp(
+            worker_heartbeat_path().stat().st_mtime, tz=timezone.utc
+        )
+    except FileNotFoundError:
+        return  # Not every installation runs the worker.
+    previous = scrape_state.previous_run_completed_at()
+    # Comparing with a run, not with the clock, ignores time spent asleep.
+    if previous and seen < previous - WORKER_SILENCE:
+        _alert_once(
+            "worker",
+            "The Telegram and application worker has stopped. Buttons and "
+            "commands will not answer until it runs again.",
+        )
+
+
+def _daily_backup(config: dict[str, Any]) -> None:
+    """Back up the database when the newest copy is about a day old."""
+    settings = config.get("backups") or {}
+    if settings.get("enabled", True) is False:
+        return
+    destination = Path(str(settings.get("path", "data/backups")))
+    try:
+        newest = max(
+            (path.stat().st_mtime for path in destination.glob("jobs-*.db")), default=0
+        )
+        if time.time() - newest < BACKUP_INTERVAL_SECONDS:
+            return
+        target = backup.backup_database(
+            destination, int(settings.get("retention_days", 7))
+        )
+        logging.info("backup_created=%s", target)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logging.error("backup=failed error=%s", type(exc).__name__)
+        _alert_once("backup", f"Daily database backup failed: {type(exc).__name__}")
+
+
+def _report_stuck_run() -> None:
+    message = f"Job search stopped after {RUN_LIMIT_SECONDS // 60} minutes without finishing."
+    logging.error("run=stuck")
+    # The alarm goes first: the stuck part may be holding the database.
+    _alert_once("stuck", message)
+    try:
+        scrape_state.fail_unfinished_run(message)
+    except (OSError, sqlite3.Error) as exc:
+        logging.error("stuck_run_record=failed error=%s", type(exc).__name__)
+
+
+def _stop_stuck_run() -> None:
+    report = threading.Thread(target=_report_stuck_run, daemon=True)
+    report.start()
+    report.join(90)
+    # A hung network call cannot be interrupted, only ended. launchd starts the next run.
+    os._exit(1)
+
+
+@contextmanager
+def _time_limit() -> Iterator[None]:
+    """End the process when a run hangs, because its lock blocks every later run."""
+    finished = threading.Event()
+
+    def watch() -> None:
+        # macOS pauses the monotonic clock during sleep, so only awake time counts.
+        deadline = time.monotonic() + RUN_LIMIT_SECONDS
+        while not finished.wait(min(5, RUN_LIMIT_SECONDS)):
+            if time.monotonic() >= deadline:
+                _stop_stuck_run()
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        finished.set()
 
 
 def _maybe_send_health_alert(
@@ -885,6 +1098,7 @@ def _maybe_send_provider_alert(
             scrape_state.mark_provider_alert_sent(
                 [str(item["provider"]) for item in degraded]
             )
+            _remember_alert("providers")
         except RuntimeError as exc:
             logging.error("provider_health_alert=failed error=%s", exc)
 
@@ -895,6 +1109,13 @@ def _maybe_send_provider_alert(
             scrape_state.mark_provider_recovered(recovered)
         except RuntimeError as exc:
             logging.error("provider_recovery_alert=failed error=%s", exc)
+
+    ended = {*recovered, *(str(item["provider"]) for item in degraded)}
+    still_down = [
+        name for name in scrape_state.known_degraded(provider_status) if name not in ended
+    ]
+    if still_down:
+        _alert_once("providers", f"Still not working: {', '.join(sorted(still_down))}")
 
 
 def _mail_days(value: str) -> int:
@@ -1021,7 +1242,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     dry_run = args.dry_run or args.explain
     try:
-        run(dry_run=dry_run, explain=args.explain)
+        if dry_run:
+            run(dry_run=True, explain=args.explain)
+            return
+        with _time_limit():
+            run()
+            _check_worker()
+            _daily_backup(load_config())
     except run_lock.AlreadyRunningError:
         raise
     except Exception as exc:

@@ -6,6 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
+# Raise this with every table or column change: current databases skip migrate().
 SCHEMA_VERSION = 14
 
 _TABLES = {
@@ -535,6 +536,14 @@ def migrate(connection: sqlite3.Connection) -> None:
     )
 
 
+def _is_current(connection: sqlite3.Connection) -> bool:
+    try:
+        row = connection.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return row[0] is not None and int(row[0]) >= SCHEMA_VERSION
+
+
 def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open SQLite with safe concurrency defaults and current schema."""
     if read_only:
@@ -554,8 +563,10 @@ def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
                 # ponytail: keep SQLite's native fallback for filesystems that cannot create WAL sidecars.
                 pass
         connection.execute("PRAGMA synchronous = NORMAL")
-        migrate(connection)
-        connection.commit()
+        # Migrating takes the write lock, so readers would wait for a busy run.
+        if not _is_current(connection):
+            migrate(connection)
+            connection.commit()
     return connection
 
 

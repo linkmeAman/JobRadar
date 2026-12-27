@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
@@ -24,6 +25,11 @@ CANDIDATE_SCORE = 4
 TIME_LIMIT_SECONDS = 180
 # LinkedIn refuses bursts of detail pages, so refusals pause this step alone.
 LINKEDIN_STATE = "linkedin_details"
+# Stored candidates are worth a request for as long as they are fresh.
+RETRY_HOURS = 72
+# A missing job is given up at once, an unreadable page after this many tries.
+MAX_ATTEMPTS = 3
+FAILURES_STATE = "description_failures"
 _LINKEDIN_ID = re.compile(r"linkedin\.com/jobs/view/(?:[^/?]*-)?(\d+)")
 _APPLICANTS = re.compile(r"(\d[\d,]*)\s+applicants", re.IGNORECASE)
 _LINKEDIN_DETAIL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{}"
@@ -78,6 +84,25 @@ def _stored_descriptions(job_ids: list[str]) -> dict[str, str]:
         connection.close()
 
 
+def _stored_remote(job_ids: list[str]) -> set[str]:
+    """LinkedIn jobs an earlier remote-only search already found."""
+    if not job_ids or not dedupe.DATABASE_PATH.exists():
+        return set()
+    connection = storage.connect(dedupe.DATABASE_PATH, read_only=True)
+    try:
+        marks = ",".join("?" * len(job_ids))
+        return {
+            row[0]
+            for row in connection.execute(
+                f"""SELECT job_id FROM market_jobs
+                    WHERE site = 'linkedin' AND is_remote = 1 AND job_id IN ({marks})""",
+                job_ids,
+            )
+        }
+    finally:
+        connection.close()
+
+
 def _missing(jobs: pd.DataFrame) -> pd.DataFrame:
     return jobs[
         jobs["exclusion_reason"].isna()
@@ -93,11 +118,74 @@ def undescribed_urls(jobs: pd.DataFrame) -> list[str]:
     return _missing(jobs)["detail_url"].dropna().astype(str).tolist()
 
 
+def new_budget() -> dict[str, int]:
+    """Requests one run may spend, shared by its own and by stored candidates."""
+    return {"linkedin": 4, "ats:greenhouse": 100}
+
+
+def _failures() -> dict[str, int]:
+    return json.loads(scrape_state.get_runtime_value(FAILURES_STATE) or "{}")
+
+
+def _count_failure(job_id: str, attempts: int) -> None:
+    failures = _failures()
+    # Reinserted last, so only the oldest entries fall off.
+    failures[job_id] = failures.pop(job_id, 0) + attempts
+    scrape_state.set_runtime_value(
+        FAILURES_STATE, json.dumps(dict(list(failures.items())[-500:]))
+    )
+
+
+def _fetch(
+    session: requests.Session,
+    job_id: str,
+    site: str,
+    url: str,
+    budget: dict[str, int],
+    persist_state: bool,
+) -> tuple[str, str | None]:
+    """Spend one request; a refusal or outage empties the site's budget."""
+    budget[site] -= 1
+    applicants = None
+    try:
+        if site == "linkedin":
+            text, applicants = _linkedin(session, url)
+            time.sleep(random.uniform(3, 6))
+            if persist_state:
+                scrape_state.record_success(LINKEDIN_STATE, 1)
+        else:
+            text, _ = _greenhouse(session, url)
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("description_failed site=%s error=%s", site, exc)
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        # Anything but a missing job means the site itself has a problem.
+        gone = status in {404, 410}
+        if not gone:
+            budget[site] = 0
+        if site == "linkedin" and persist_state:
+            if status in {403, 429, 999}:
+                scrape_state.record_blocked(
+                    LINKEDIN_STATE,
+                    120,
+                    720,
+                    retry_after=getattr(response, "headers", {}).get("Retry-After"),
+                )
+                return "", None
+            if not gone:
+                scrape_state.record_failure(LINKEDIN_STATE, str(exc))
+            if status or not isinstance(exc, requests.RequestException):
+                _count_failure(job_id, MAX_ATTEMPTS if gone else 1)
+        return "", None
+    if len(text) < MINIMUM_LENGTH and site == "linkedin" and persist_state:
+        _count_failure(job_id, MAX_ATTEMPTS)
+    return text[:12000], applicants
+
+
 def add_descriptions(
     evaluated: pd.DataFrame,
     *,
-    linkedin_limit: int = 4,
-    board_limit: int = 100,
+    budget: dict[str, int] | None = None,
     persist_state: bool = True,
 ) -> pd.DataFrame:
     """Fill missing descriptions for unexcluded candidates, best titles first."""
@@ -111,46 +199,78 @@ def add_descriptions(
     missing = _missing(jobs)
     ids = {index: dedupe.job_id_for(row) for index, row in missing.iterrows()}
     stored = _stored_descriptions(list(ids.values()))
-    budget = {"linkedin": linkedin_limit, "ats:greenhouse": board_limit}
+    remote = _stored_remote(list(ids.values()))
+    if remote:
+        jobs.loc[[i for i, job_id in ids.items() if job_id in remote], "is_remote"] = True
+    budget = new_budget() if budget is None else budget
     if scrape_state.blocked_until(LINKEDIN_STATE, read_only=True):
         budget["linkedin"] = 0
+    failures = _failures()
     session = requests.Session()
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     for index, row in missing.iterrows():
-        if ids[index] in stored:
-            jobs.at[index, "description"] = stored[ids[index]]
+        job_id = ids[index]
+        if job_id in stored:
+            jobs.at[index, "description"] = stored[job_id]
             continue
         site = str(row.get("site"))
-        if budget.get(site, 0) <= 0 or time.monotonic() > deadline:
+        if (
+            budget.get(site, 0) <= 0
+            or time.monotonic() > deadline
+            or failures.get(job_id, 0) >= MAX_ATTEMPTS
+        ):
             continue
-        budget[site] -= 1
-        try:
-            if site == "linkedin":
-                text, applicants = _linkedin(session, str(row.get("job_url")))
-                jobs.at[index, "applicants"] = applicants
-                time.sleep(random.uniform(3, 6))
-                if persist_state:
-                    scrape_state.record_success(LINKEDIN_STATE, 1)
-            else:
-                text, _ = _greenhouse(session, str(row.get("detail_url")))
-        except (requests.RequestException, ValueError) as exc:
-            logger.warning("description_failed site=%s error=%s", site, exc)
-            response = getattr(exc, "response", None)
-            status = getattr(response, "status_code", None)
-            # Anything but a missing job means the site itself has a problem.
-            if status not in {404, 410}:
-                budget[site] = 0
-            if site == "linkedin" and persist_state:
-                if status in {403, 429, 999}:
-                    scrape_state.record_blocked(
-                        LINKEDIN_STATE,
-                        120,
-                        720,
-                        retry_after=getattr(response, "headers", {}).get("Retry-After"),
-                    )
-                elif status not in {404, 410}:
-                    scrape_state.record_failure(LINKEDIN_STATE, str(exc))
-            continue
+        url = row.get("job_url" if site == "linkedin" else "detail_url")
+        text, applicants = _fetch(
+            session, job_id, site, str(url), budget, persist_state
+        )
+        if applicants:
+            jobs.at[index, "applicants"] = applicants
         if text:
-            jobs.at[index, "description"] = text[:12000]
+            jobs.at[index, "description"] = stored[job_id] = text
     return jobs
+
+
+def fetch_stored(budget: dict[str, int]) -> dict[str, tuple[str, str | None]]:
+    """Spend the rest of the LinkedIn budget on recent stored candidates.
+
+    LinkedIn refuses job pages for hours at a time, so most jobs get their text
+    only on a later run, when they are no longer in the search results.
+    """
+    if (
+        budget["linkedin"] <= 0
+        or not dedupe.DATABASE_PATH.exists()
+        or scrape_state.blocked_until(LINKEDIN_STATE, read_only=True)
+    ):
+        return {}
+    connection = storage.connect(dedupe.DATABASE_PATH, read_only=True)
+    try:
+        rows = connection.execute(
+            """SELECT m.job_id, m.job_url FROM market_jobs m
+               LEFT JOIN seen_jobs s ON s.job_id = m.job_id
+               WHERE m.site = 'linkedin' AND m.description_complete = 0
+                   AND m.exclusion_reason IS NULL AND m.match_score >= ?
+                   AND julianday(m.first_seen_at) >= julianday('now', ?)
+                   AND COALESCE(s.is_active, 1) = 1
+                   AND NOT EXISTS (SELECT 1 FROM applications a
+                                   WHERE a.job_id = m.job_id)
+                   AND NOT EXISTS (SELECT 1 FROM job_triage t
+                                   WHERE t.job_id = m.job_id
+                                       AND t.decision IN ('reject', 'ineligible'))
+               ORDER BY m.first_seen_at DESC, m.match_score DESC""",
+            (CANDIDATE_SCORE, f"-{RETRY_HOURS} hours"),
+        ).fetchall()
+    finally:
+        connection.close()
+    failures = _failures()
+    session = requests.Session()
+    found: dict[str, tuple[str, str | None]] = {}
+    for job_id, url in rows:
+        if budget["linkedin"] <= 0:
+            break
+        if failures.get(job_id, 0) >= MAX_ATTEMPTS:
+            continue
+        text, applicants = _fetch(session, job_id, "linkedin", str(url), budget, True)
+        if len(text) >= MINIMUM_LENGTH:
+            found[job_id] = (text, applicants)
+    return found

@@ -221,11 +221,49 @@ class MarketTests(unittest.TestCase):
     def test_digest_is_sent_once_a_day_and_counts_the_rest(self) -> None:
         before = datetime(2026, 8, 22, 3, 29, tzinfo=timezone.utc)
         due = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
-        self.assertFalse(market.digest_due(now=before))
-        self.assertTrue(market.digest_due(now=due))
-        market.mark_digest_sent(now=due)
-        self.assertFalse(market.digest_due(now=due))
+        self.assertIsNone(market.digest_due(now=before))
+        self.assertEqual(market.digest_due(now=due), "2026-08-22 09")
+        market.mark_digest_sent("2026-08-22 09")
+        self.assertIsNone(market.digest_due(now=due))
+        self.assertIsNone(market.digest_due(now=due + timedelta(hours=12)))
         self.assertIn("7 more", market.format_digest([], 0, "", more=7))
+
+    def test_each_digest_slot_is_sent_once(self) -> None:
+        def due(hour: int, day: int = 22) -> str | None:
+            # 03:30 UTC is 09:00 in Kolkata.
+            now = datetime(2026, 8, day, 3, 30, tzinfo=timezone.utc)
+            return market.digest_due(hours=[9, 18], now=now + timedelta(hours=hour - 9))
+
+        self.assertIsNone(due(8))
+        self.assertEqual(due(9), "2026-08-22 09")
+        market.mark_digest_sent("2026-08-22 09")
+        self.assertIsNone(due(17))
+        self.assertEqual(due(18), "2026-08-22 18")
+        market.mark_digest_sent("2026-08-22 18")
+        self.assertIsNone(due(23))
+        # The Mac slept through the next morning: only the evening digest is due.
+        self.assertEqual(due(19, day=23), "2026-08-23 18")
+        market.mark_digest_sent("2026-08-23 18")
+        self.assertIsNone(due(20, day=23))
+        # The version with one digest stored a bare date.
+        market.mark_digest_sent("2026-08-24")
+        self.assertIsNone(due(12, day=24))
+        self.assertEqual(due(18, day=24), "2026-08-24 18")
+
+    def test_digest_hours_accept_the_old_single_setting(self) -> None:
+        for settings, hours in (
+            ({}, [9]),
+            ({"digest_hour": 7}, [7]),
+            ({"digest_hour": 7, "digest_hours": [18, 9]}, [9, 18]),
+            ({"digest_hours": []}, [9]),
+        ):
+            with self.subTest(settings=settings):
+                self.assertEqual(market.digest_hours(settings), hours)
+        for wrong in ([24], ["nine"], 9, [True]):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(
+                ValueError, "digest_hours"
+            ):
+                market.digest_hours({"digest_hours": wrong})
 
     def test_pending_today_excludes_already_delivered_jobs(self) -> None:
         jobs = self._jobs(1)
@@ -247,6 +285,134 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0]["title"], "Python Backend Engineer")
         self.assertIn("Saved jobs: 1", market.format_saved_jobs(saved))
+
+    def _listings(self, *rows: dict) -> list[str]:
+        """Store matched listings of one invented opening; return their IDs."""
+        jobs = self._jobs(1)
+        jobs = pd.concat(
+            [
+                jobs.assign(**{"company": "Invented Harbor", "city": "Pune",
+                               "job_url": f"https://example.test/{index}", **row})
+                for index, row in enumerate(rows)
+            ],
+            ignore_index=True,
+        )
+        jobs = market.add_action_scores(jobs)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        return [dedupe.job_id_for(row) for _, row in jobs.iterrows()]
+
+    def _waiting(self) -> set[str]:
+        pending = dedupe.pending_notifications()
+        return set() if pending.empty else set(pending["job_id"])
+
+    def test_employers_own_listing_is_the_one_alerted(self) -> None:
+        linkedin, board = self._listings(
+            {"site": "linkedin", "match_score": 20, "city": "Pune, Maharashtra, India"},
+            {"site": "ats:lever", "match_score": 7, "city": "Remote - India",
+             "company": "Invented Harbor Pvt Ltd", "title": "PYTHON  Backend-Engineer"},
+        )
+        self.assertEqual(market.skip_repeat_alerts(), 1)
+        self.assertEqual(self._waiting(), {board})
+        self.assertEqual(
+            {job["job_id"] for job in market.today(company_limit=5)}, {linkedin, board}
+        )
+        self.assertEqual(market.skip_repeat_alerts(), 0)
+
+    def test_job_alerted_in_the_last_two_weeks_is_not_alerted_again(self) -> None:
+        linkedin, board = self._listings({"site": "linkedin"}, {"site": "ats:lever"})
+        dedupe.mark_notified(linkedin)
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE seen_jobs SET notified_at = datetime('now', '-15 days') "
+                "WHERE job_id = ?", (linkedin,),
+            )
+        self.assertEqual(market.skip_repeat_alerts(), 0)
+        dedupe.mark_notified(linkedin)
+        self.assertEqual(market.skip_repeat_alerts(), 1)
+        self.assertEqual(self._waiting(), set())
+        self.assertEqual(len(market.today()), 2)
+
+    def test_other_cities_titles_and_companies_still_alert(self) -> None:
+        ids = self._listings(
+            {"city": "Bangalore"},
+            {"city": "Hyderabad, Telangana, India"},
+            {"city": "Mysore, Karnataka, India"},
+            {"title": "Go Backend Engineer"},
+            {"company": "Invented Quay"},
+            {"company": None},
+            {"company": None},
+        )
+        self.assertEqual(market.skip_repeat_alerts(), 0)
+        self.assertEqual(self._waiting(), set(ids))
+        same = self._listings(
+            *[{"job_url": f"https://example.test/same/{city}", "city": city}
+              for city in ("Bengaluru, Karnataka, India", "Bangalore / Chennai")]
+        )
+        self.assertEqual(market.skip_repeat_alerts(), 2)
+        # Bangalore is Bengaluru, so one of the three stays.
+        self.assertEqual(len(self._waiting() & {ids[0], *same}), 1)
+
+    def test_hidden_or_unmatched_listing_does_not_silence_the_other(self) -> None:
+        linkedin, hidden, unmatched = self._listings(
+            {"site": "linkedin"}, {"site": "ats:lever"}, {"site": "ats:ashby"}
+        )
+        market.set_triage(hidden, "reject", reason="other", actor="automation")
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE market_jobs SET matched = 0 WHERE job_id = ?", (unmatched,)
+            )
+        self.assertEqual(market.skip_repeat_alerts(), 0)
+        self.assertIn(linkedin, self._waiting())
+
+    def test_repost_ranks_lower_with_a_reason(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(1).assign(company="Invented Harbor", city="Pune")
+        market.persist_evaluated(jobs, 1, now=now - timedelta(days=31))
+        recent = self._jobs(1).assign(
+            company="Invented Quay", city="Pune", job_url="https://example.test/quay"
+        )
+        market.persist_evaluated(recent, 1, now=now - timedelta(days=29))
+
+        def score(**changes) -> tuple[int, str]:
+            job = jobs.assign(job_url="https://example.test/new").assign(**changes)
+            row = market.rank(job).iloc[0]
+            return int(row["opportunity_score"]), row["opportunity_reasons"]
+
+        points, reasons = score()
+        self.assertIn("reposted -10", reasons)
+        for changes in (
+            {"company": "Invented Quay"},
+            {"city": "Chennai"},
+            {"title": "Python Engineer"},
+            {"job_url": jobs.iloc[0]["job_url"]},
+        ):
+            with self.subTest(changes=changes):
+                other, reasons = score(**changes)
+                self.assertNotIn("reposted", reasons)
+                self.assertEqual(other, points + 10)
+
+    def test_warned_job_is_listed_last_with_its_warning(self) -> None:
+        jobs = pd.concat(
+            [
+                self._jobs(1).assign(
+                    company="Invented Harbor", job_url="https://example.test/fee",
+                    match_score=15,
+                    description="Python. Candidates must pay a registration fee. " * 3,
+                ),
+                self._jobs(1).assign(company="Invented Quay", match_score=8),
+            ],
+            ignore_index=True,
+        )
+        jobs = market.rank(jobs)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        listed = market.today(pending_only=True)
+        self.assertEqual(
+            [job["company"] for job in listed], ["Invented Quay", "Invented Harbor"]
+        )
+        digest = market.format_digest(listed, 0, "")
+        self.assertEqual(digest.count("⚠️ asks for a fee or deposit"), 1)
 
     def test_pending_urgent_jobs_are_retryable_from_previous_runs(self) -> None:
         jobs = self._jobs(1)

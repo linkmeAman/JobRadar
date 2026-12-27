@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import application_tracker, auto_apply, environment, job_import, scrape_state
-from .main import _alert_once, load_config
+from .main import _alert_once, load_config, worker_heartbeat_path
 
 STALE_SECONDS = 2 * 60 * 60
 
@@ -22,7 +22,13 @@ class RunWatchdog:
         self.changed_at = time.monotonic()
 
     def check(self) -> None:
-        latest = scrape_state.latest_completed_run()
+        try:
+            worker_heartbeat_path().touch()
+            latest = scrape_state.latest_completed_run()
+        except (OSError, sqlite3.Error) as exc:
+            # An unreadable database must let the alarm come, not prevent it.
+            logging.error("run_watchdog=failed error=%s", type(exc).__name__)
+            latest = self.latest
         if latest != self.latest:
             self.latest, self.changed_at = latest, time.monotonic()
         # macOS pauses the monotonic clock during sleep, so only awake time counts.

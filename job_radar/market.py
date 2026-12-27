@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import contacts, dedupe, job_filters, storage
+from . import contacts, dedupe, job_filters, matcher, opportunity, storage
 
 # The shared taxonomy lives in skills; re-export it for existing callers.
 from .skills import DISPLAY_NAMES as DISPLAY_NAMES
@@ -138,7 +139,7 @@ def role_family(title: Any) -> str | None:
 
 
 def seniority(title: Any) -> str:
-    value = str(title or "").lower()
+    value = matcher.role_title(str(title or "")).lower()
     if any(term in value for term in ("principal", "staff", "lead", "manager", "director", "head")):
         return "senior_plus"
     if re.search(r"(?<!\w)(senior|sr\.?)(?!\w)", value):
@@ -196,6 +197,122 @@ def add_action_scores(jobs: pd.DataFrame, *, now: datetime | None = None) -> pd.
     scored["action_priority"] = [value[0] for value in values]
     scored["action_reasons"] = [value[1] for value in values]
     return scored
+
+
+_INDIAN_CITIES = [
+    name for name in matcher._COUNTRY_ALIASES["india"] if name not in {"india", "ind"}
+]
+_CITY_NAMES = {
+    "bangalore": "bengaluru", "gurgaon": "gurugram",
+    "trivandrum": "thiruvananthapuram",
+}
+_NO_CITY = re.compile(
+    r"[^\w\s]|\b(?:remote|hybrid|on[- ]?site|anywhere|worldwide|global|greater|area"
+    r"|india|united states|usa|us|united kingdom|uk|canada|australia)\b"
+)
+
+
+def _cities(value: Any) -> set[str]:
+    """Return the cities a location names; empty when it names none."""
+    text = str(value).lower() if _present(value) else ""
+    known = {
+        _CITY_NAMES.get(name, name)
+        for name in _INDIAN_CITIES
+        if re.search(rf"\b{name}\b", text)
+    }
+    first = " ".join(_NO_CITY.sub(" ", text.split(",")[0]).split())
+    return known or ({first} if first else set())
+
+
+def _may_be_same_place(one: set[str], other: set[str]) -> bool:
+    return not one or not other or bool(one & other)
+
+
+def _opening(company: Any, title: Any) -> tuple[str, str] | None:
+    """Identify one opening across sources; None when a part is missing."""
+    key = (dedupe.normalize_company(company), dedupe.normalize_title(title))
+    return key if all(key) else None
+
+
+def _reposted(jobs: pd.DataFrame, days: int = 30) -> list[bool]:
+    """Say which jobs were first seen long ago under another ID."""
+    openings = [_opening(row.get("company"), row.get("title")) for _, row in jobs.iterrows()]
+    if not any(openings) or not dedupe.DATABASE_PATH.exists():
+        return [False] * len(jobs)
+    companies = {opening[0] for opening in openings if opening}
+    older: dict[tuple[str, str] | None, list[tuple[str, set[str]]]] = {}
+    connection = _connection(read_only=True)
+    try:
+        for job_id, company, title, city in connection.execute(
+            f"""SELECT job_id, normalized_company, title, city FROM market_jobs
+                WHERE normalized_company IN ({','.join('?' * len(companies))})
+                    AND julianday(first_seen_at) < julianday('now', ?)""",
+            (*companies, f"-{days} days"),
+        ):
+            older.setdefault(_opening(company, title), []).append(
+                (job_id, _cities(city))
+            )
+    finally:
+        connection.close()
+    result = []
+    for (_, row), opening in zip(jobs.iterrows(), openings, strict=True):
+        known = older.get(opening, []) if opening else []
+        job_id = dedupe.job_id_for(row) if known else ""
+        cities = _cities(row.get("city"))
+        result.append(any(
+            other != job_id and _may_be_same_place(cities, place) for other, place in known
+        ))
+    return result
+
+
+def rank(jobs: pd.DataFrame) -> pd.DataFrame:
+    """Add the opportunity score and action priority to evaluated jobs."""
+    return add_action_scores(opportunity.score_jobs(jobs, reposted=_reposted(jobs)))
+
+
+def skip_repeat_alerts(days: int = 14) -> int:
+    """Expire waiting alerts for an opening another listing already announced.
+
+    The employer's own board wins when several listings wait. Only the alert is
+    dropped: the job stays in the Inbox.
+    """
+    connection = _connection()
+    try:
+        with connection:
+            rows = connection.execute(
+                f"""SELECT s.job_id, s.company, s.title,
+                           COALESCE(m.city, json_extract(s.notification_payload, '$.city')),
+                           s.notified_at IS NOT NULL AS notified
+                    FROM seen_jobs s LEFT JOIN market_jobs m ON m.job_id = s.job_id
+                    WHERE julianday(s.notified_at) >= julianday('now', ?)
+                       OR (s.notified_at IS NULL AND s.expired_at IS NULL
+                           AND s.is_active = 1
+                           AND (m.job_id IS NULL OR ({job_filters.INBOX_WHERE})))
+                    ORDER BY notified DESC, s.site LIKE 'ats:%' DESC,
+                             m.action_priority DESC, s.first_seen_at, s.job_id""",
+                (f"-{days} days",),
+            ).fetchall()
+            announced: dict[tuple[str, str], list[set[str]]] = {}
+            repeats = []
+            for job_id, company, title, city, notified in rows:
+                opening = _opening(company, title)
+                if not opening:
+                    continue
+                cities = _cities(city)
+                places = announced.setdefault(opening, [])
+                if not notified and any(
+                    _may_be_same_place(cities, place) for place in places
+                ):
+                    repeats.append((job_id,))
+                else:
+                    places.append(cities)
+            connection.executemany(
+                "UPDATE seen_jobs SET expired_at = CURRENT_TIMESTAMP WHERE job_id = ?",
+                repeats,
+            )
+    finally:
+        connection.close()
+    return len(repeats)
 
 
 def selected_market_searches(settings: dict[str, Any], *, advance: bool = True, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -397,7 +514,9 @@ def today_page(
         "COALESCE(datetime(m.date_posted),datetime(m.first_seen_at)) DESC,"
         "m.action_priority DESC,m.job_id"
         if newest_first
-        else "m.action_priority DESC,m.first_seen_at DESC,m.job_id"
+        else "COALESCE(m.opportunity_reasons,'') LIKE '%warning:%',"
+        "m.action_priority DESC,COALESCE(m.opportunity_score,0) DESC,"
+        "m.first_seen_at DESC,m.job_id"
     )
     connection = _connection()
     try:
@@ -415,7 +534,7 @@ def today_page(
                    m.action_priority,m.action_reasons,m.role_family,
                    m.required_experience,m.country_eligibility,m.first_seen_at,
                    m.city,m.min_amount,m.max_amount,m.currency,
-                   json_extract(m.raw_payload,'$.applicants')
+                   json_extract(m.raw_payload,'$.applicants'),m.opportunity_reasons
             {conditions}
             ORDER BY {order}
             LIMIT 250
@@ -424,7 +543,7 @@ def today_page(
         ).fetchall()
     finally:
         connection.close()
-    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at","city","min_amount","max_amount","currency","applicants"]
+    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at","city","min_amount","max_amount","currency","applicants","opportunity_reasons"]
     selected: list[dict[str, Any]] = []
     companies: dict[str, int] = {}
     for row in rows:
@@ -536,6 +655,10 @@ def _format_job_list_item(number: int, item: dict[str, Any]) -> list[str]:
     known = contacts.line(item.get("company"))
     if known:
         lines.append(f"   🤝 {known}")
+    lines.extend(
+        f"   ⚠️ {warning}"
+        for warning in opportunity.warnings(item.get("opportunity_reasons"))
+    )
     if item.get("job_url"):
         lines.append(f"   🔗 {item['job_url']}")
     lines.append(f"   🆔 {str(item.get('job_id', ''))[:12]}")
@@ -661,24 +784,42 @@ def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None
     return jobs.loc[keep].copy().reset_index(drop=True)
 
 
-def digest_due(*, hour: int = 9, timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> bool:
+def digest_hours(settings: dict[str, Any]) -> list[int]:
+    """Return the daily digest hours; a lone `digest_hour` still works."""
+    hours = settings.get("digest_hours") or [settings.get("digest_hour", 9)]
+    if not isinstance(hours, list) or not all(
+        type(hour) is int and 0 <= hour <= 23 for hour in hours
+    ):
+        raise ValueError("notifications.digest_hours must list hours from 0 to 23")
+    return sorted(set(hours))
+
+
+def digest_due(*, hours: Sequence[int] = (9,), timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> str | None:
+    """Return the latest digest slot that started today, unless it was handled.
+
+    Earlier slots the Mac slept through are dropped, so two never arrive together.
+    """
     local = _now(now).astimezone(ZoneInfo(timezone_name))
-    if local.hour < hour:
-        return False
+    started = [hour for hour in hours if hour <= local.hour]
+    if not started:
+        return None
+    slot = f"{local.date().isoformat()} {max(started):02}"
     connection = _connection()
     try:
         row = connection.execute("SELECT value FROM runtime_state WHERE key='daily_digest_date'").fetchone()
     finally:
         connection.close()
-    return not row or str(row[0]) != local.date().isoformat()
+    handled = str(row[0]) if row else ""
+    if len(handled) == 10:  # A bare date was the day's first digest.
+        handled += f" {min(hours):02}"
+    return slot if slot > handled else None
 
 
-def mark_digest_sent(*, timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> None:
-    local_date = _now(now).astimezone(ZoneInfo(timezone_name)).date().isoformat()
+def mark_digest_sent(slot: str) -> None:
     connection = _connection()
     try:
         with connection:
-            connection.execute("INSERT INTO runtime_state(key,value) VALUES('daily_digest_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (local_date,))
+            connection.execute("INSERT INTO runtime_state(key,value) VALUES('daily_digest_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (slot,))
     finally:
         connection.close()
 

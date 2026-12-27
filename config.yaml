@@ -24,7 +24,7 @@ market_intelligence:
   location: "India"
   hours_old: 168
   results_wanted: 30
-  retention_days: 180
+  retention_days: 30
 
 workflow:
   enabled: true
@@ -33,7 +33,8 @@ workflow:
 
 notifications:
   mode: digest_urgent
-  digest_hour: 9
+  # One digest at each hour, in `timezone`. An evening with nothing new sends none.
+  digest_hours: [9, 18]
   timezone: Asia/Kolkata
   # Fresh matches at or above this score alert immediately, from any source.
   urgent_priority: 50
@@ -175,7 +176,7 @@ backups:
   # SQLite contains application history as well as scraper state.
   enabled: true
   path: "data/backups"
-  retention_days: 14
+  retention_days: 7
 
 applications:
   enabled: true

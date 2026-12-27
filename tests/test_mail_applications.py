@@ -303,6 +303,19 @@ class MailApplicationsTests(unittest.TestCase):
             "5 new jobs for Backend Engineer", ROLE, sender="x@linkedin.com"
         )), [])
 
+    def test_one_odd_mail_is_asked_about_and_does_not_stop_the_others(self) -> None:
+        event = {
+            "key": "k1", "subject": "Thank you", "link": "", "kind": "confirmation",
+            "provider": "greenhouse",
+        }
+        with patch.object(
+            mail_applications, "decide", side_effect=[ValueError("odd"), KeyError("at")]
+        ), patch.object(mail_applications.notifier, "send_text") as sent:
+            mail_applications.process([event, {**event, "key": "k2"}])
+            mail_applications.process([event])
+        self.assertEqual(sent.call_count, 2)
+        self.assertIn("Nothing was recorded", sent.call_args.args[0])
+
     def test_position_is_kept_until_every_message_is_delivered(self) -> None:
         self._read(_mail(THANKS, "<p>Hello</p>"))
         self.send_text.side_effect = RuntimeError("Telegram is down")

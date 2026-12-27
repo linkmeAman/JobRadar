@@ -6,6 +6,7 @@ exists, and a crash in between repeats the mail, which changes nothing.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable
@@ -70,11 +71,9 @@ def _mentions(event: dict[str, Any]) -> str:
 
 def _titles(value: Any, company: Any) -> tuple[str, str]:
     """Return the exact and the simplified form used to compare titles."""
-    from . import job_import
-
     return (
-        job_import._title_key(value),
-        job_import._title_key(application_packets.clean_title(value, company)),
+        dedupe.normalize_title(value),
+        dedupe.normalize_title(application_packets.clean_title(value, company)),
     )
 
 
@@ -303,9 +302,14 @@ def process(events: list[dict[str, Any]]) -> None:
     for event in events:
         if _handled(event):
             continue
-        decision = decide(event)
-        if decision.outcome in {"record", "add"}:
-            decision = _record(event, decision)
+        try:
+            decision = decide(event)
+            if decision.outcome in {"record", "add"}:
+                decision = _record(event, decision)
+        except (LookupError, TypeError, ValueError) as exc:
+            # One odd mail must not fail this search and every later one.
+            logging.error("mail_application=failed error=%s", type(exc).__name__)
+            decision = Decision("ask", reason="It could not be read automatically.")
         if decision.outcome in {"record", "add"}:
             recorded.append(decision.label)
         elif decision.outcome == "ask":

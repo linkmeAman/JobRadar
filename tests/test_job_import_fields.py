@@ -99,14 +99,14 @@ SAMPLES = {
         LINKEDIN_PHONE, "Backend Engineer", "Acme Labs", "Bengaluru", "", 4,
     ),
     "linkedin-old": (
-        LINKEDIN_OLD, "Python Developer", "Northwind Systems", "Hyderabad", "", 4,
+        LINKEDIN_OLD, "Python Developer", "Northwind Systems", "Hyderabad", "", 2,
     ),
     "linkedin-post": (
         LINKEDIN_POST, "Backend Engineer", "Bluefin Systems", "Pune (Hybrid)", "", 4,
     ),
     "whatsapp": (
         WHATSAPP, "Golang Developer", "Kestrel Payments Pvt Ltd", "Bangalore",
-        "https://kestrel.example/jobs/741?utm_source=wa", 5,
+        "https://kestrel.example/jobs/741?utm_source=wa", 2,
     ),
     "telegram": (
         TELEGRAM, "Software Engineer", "Marigold Health", "Pune",
@@ -115,7 +115,7 @@ SAMPLES = {
     "poster": (POSTER, "BACKEND ENGINEER", "", "Pune, India", "", 3),
     "email": (
         EMAIL, "Platform Engineer", "Tidewater Analytics", "Chennai",
-        "https://tidewater.example/careers/platform-engineer-17", 6,
+        "https://tidewater.example/careers/platform-engineer-17", 3,
     ),
     "markdown": (
         MARKDOWN, "Senior Python Developer", "Fernwood Tech", "Remote (India)",
