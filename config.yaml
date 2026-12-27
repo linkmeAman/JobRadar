@@ -91,6 +91,7 @@ matching:
   # The resume describes 3+ years of backend development. Keep the useful
   # 3-5 year band, while rejecting clearly more experienced requirements.
   maximum_required_years: 5
+  years_of_experience: 3
   minimum_salary: 0
   company_blacklist: []
   company_allowlist: []

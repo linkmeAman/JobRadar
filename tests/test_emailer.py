@@ -20,6 +20,11 @@ _JOB = {
 
 
 class EmailerTests(unittest.TestCase):
+    def test_experience_fact_is_a_minimum(self) -> None:
+        facts = emailer._facts({**_JOB, "required_experience": 3.0})
+        self.assertIn("3+ years", facts)
+        self.assertNotIn("up to 3 years", facts)
+
     def test_listing_text_cannot_inject_html_or_headers(self) -> None:
         message = emailer.build_message(
             [_JOB, {**_JOB, "job_url": "javascript:alert(1)"}],

@@ -98,7 +98,7 @@ class NotifierTests(unittest.TestCase):
         self.assertIn("🧩 Match: api, python, django", message)
         self.assertIn("⚡ Action priority: 59/100", message)
         self.assertIn("🔎 LinkedIn", message)
-        self.assertIn("💼 Experience: up to 4 years", message)
+        self.assertIn("💼 Experience: 4+ years", message)
 
     def test_send_all_adds_inline_job_actions(self) -> None:
         with patch(
