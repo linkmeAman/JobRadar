@@ -87,7 +87,8 @@ _ROLE_PATTERNS = {
 _OTHER_PERSON_BEFORE = re.compile(
     r"\b(?:with|for|to|by|alongside|support(?:ed|ing)?|help(?:ed|ing)?|"
     r"mentor(?:ed|ing)|manag(?:ed|ing)|hir(?:ed|ing))\s+"
-    r"(?:(?:a|an|the|our|their|other|another|one|two|senior|lead|junior)\s+)*$",
+    r"(?:(?:a|an|the|our|their|other|another|one|two|senior|lead|junior)\s+"
+    r"(?:[a-z-]+\s+){0,2})*$",
     re.I,
 )
 _LOWERCASE_WORD = re.compile(r"\b(?!(?:and|of|the)\b)[a-z]{2,}")
@@ -140,7 +141,7 @@ _MAX_YEARS = 40
 _STATED_YEARS = re.compile(
     r"(?<![\d.])(\d{1,2})(?:\.\d+)?(?:\s*[-–]\s*\d{1,2})?"
     r"(?:\s*\+\s*(?:years?|yrs?)\b(?!\s+(?:old|warranty))"
-    r"(?!\s+of\s+(?:[\w-]+\s+){0,2}(?:data|records?|history|logs?)\b)"
+    r"(?!\s+of\s+(?:[\w-]+\s+){0,2}(?:data|records?|history|logs?|transactions?|events?|reports?|documents?)\b)"
     r"|\s*(?:years?|yrs?)\b['’]?\s+"
     r"(?:(?:of\s+)?(?:[\w/+#.-]+\s+){0,4}?experience\b"
     r"|(?:at|in|as|with|building|developing|designing|writing|shipping|working|"

@@ -137,11 +137,12 @@ CASED_ALIASES: dict[str, tuple[str, str]] = {
     "angular": ("Angular", "momentum|velocity"),
     "celery": ("Celery", "sticks?|juice|salt|root"),
     "helm": ("Helm", "the|a|an|our|your|this|new|of"),
+    # A verb in most prose, so only these words may follow it.
     "spark": (
         "Spark",
-        "joy|interest|curiosity|change|innovation|ideas?|conversations?|discussions?|"
-        "creativity|growth|engagement|collaboration|excitement|passion|imagination|"
-        "plugs?|the|a|an|new|your|our|their|meaningful|positive|real",
+        r"(?!(?:jobs?|streaming|structured|sql|core|mllib|etl|data|clusters?|pipelines?|"
+        r"applications?|developer|engineer|experience|and|or|on|for|with|in|to|at|as|is|"
+        r"via|using|based)\b)[a-z]+",
     ),
     "rag": ("RAG", "status|ratings?|reports?"),
     "mcp": ("MCP", "certified|certifications?"),

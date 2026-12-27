@@ -76,7 +76,7 @@ class SkillTaxonomyTests(unittest.TestCase):
     def test_everyday_words_among_new_skills_need_technical_spelling(self) -> None:
         for text in (
             "Express interest by email", "American Express, a bank", "Lambda School",
-            "lambda expressions", "Spark joy", "spark ideas",
+            "lambda expressions", "Spark joy", "Spark customer engagement", "Spark better outcomes", "spark ideas",
             "a rag and a rust stain", "at the helm", "celery soup", "ruby ring",
             "RAG status", "angular shapes", "an elk", "Spark new ideas",
         ):

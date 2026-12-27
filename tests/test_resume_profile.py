@@ -21,6 +21,14 @@ def profile(text: str) -> dict:
 
 
 class ResumeProfileTests(unittest.TestCase):
+    def test_other_people_and_data_ages_are_not_the_owner(self) -> None:
+        text = (
+            "Python developer\nPartnered with an experienced data scientist to build reports.\n"
+            "Built reporting tools over 10+ years of financial transactions."
+        )
+        self.assertEqual(profile(text)["named_roles"], [])
+        self.assertIsNone(profile(text)["years_of_experience"])
+
     def test_primary_languages_are_the_first_two_the_cv_names(self) -> None:
         self.assertEqual(
             profile("Go, Go, Go. Python and Python. Java.")["primary_languages"],

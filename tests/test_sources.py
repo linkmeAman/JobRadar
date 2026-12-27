@@ -123,7 +123,7 @@ class SourceAdapterTests(unittest.TestCase):
             ("REMOTE (EEA)", "Python", True, "Europe"),
             ("Remote (Japan)", "Python", True, "Japan"),
             ("Remote (US)", "Python", True, "United States"),
-            ("REMOTE US/CAN", "Python", True, "United States"),
+            ("REMOTE US/CAN", "Python", True, "United States, Canada"),
             ("Remote within Europe", "Python", True, "Europe"),
             ("Switzerland, EU (Remote)", "Python", True, "Europe"),
             ("100% Remote (Global)", "Python", True, "Worldwide"),

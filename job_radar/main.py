@@ -254,6 +254,9 @@ def _rejudge_stored(
         "matched",
     )
     try:
+        with connection:
+            # An interrupted pass must run again, even after switching back.
+            connection.execute("DELETE FROM runtime_state WHERE key = 'judged_with'")
         after = ""
         while True:
             # Commit each batch, so the dashboard never waits for the whole pass.

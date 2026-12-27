@@ -978,7 +978,6 @@ class RejudgeTests(unittest.TestCase):
         )
         self._seed()
         self._rejudge(self.python)
-        before = self._rows("SELECT * FROM runtime_state")
         evaluate = matcher.evaluate_jobs
         calls = 0
 
@@ -994,7 +993,10 @@ class RejudgeTests(unittest.TestCase):
                 self._rejudge(self.java)
         self.assertEqual(calls, 2)
         self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(200,)])
-        self.assertEqual(self._rows("SELECT * FROM runtime_state"), before)
+        # The old CV counts as unjudged too, so switching back repairs the batch.
+        self.assertNotIn("judged_with", dict(self._rows("SELECT * FROM runtime_state")))
+        self._rejudge(self.python)
+        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(0,)])
         self._rejudge(self.java)
         # No alert is lost for a batch that was saved before the failure.
         self.assertEqual(self._rows("SELECT COUNT(*) FROM seen_jobs"), [(201,)])

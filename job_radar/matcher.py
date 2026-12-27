@@ -139,11 +139,19 @@ def hn_remote_status(title: str, description: str) -> tuple[bool, str | None]:
     )
     for scope in (text, description if headline_mode else ""):
         for segment in re.split(r"[|\n]", scope):
-            if not re.search(r"\bremote\b|\bmust be (?:based|located) in\b", segment, re.I):
+            if not re.search(
+                r"\bremote\b|\bmust be (?:based|located) in\b|\bonly\b", segment, re.I
+            ):
                 continue
-            for pattern, label in regions:
-                if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", segment, re.I):
-                    return True, label
+            places = [
+                label
+                for pattern, label in regions
+                if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", segment, re.I)
+            ]
+            if places:
+                return True, ", ".join(places)
+            if not re.search(r"\bremote\b", segment, re.I):
+                continue
             parenthetical = re.search(r"\bremote\s*\(([^)]+)\)", segment, re.I)
             if parenthetical and not re.fullmatch(
                 r"(?:full[ -]?time|part[ -]?time|contract|permanent)",

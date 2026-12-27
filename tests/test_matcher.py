@@ -78,6 +78,9 @@ class MatcherTests(unittest.TestCase):
             ("Remote (India)", "Python services", True, True),
             ("Remote (Full-time)", "Python services", True, True),
             ("Backend Engineer", "Remote within Europe", True, False),
+            ("REMOTE | USA only", "Python services", True, False),
+            ("Remote (US, India)", "Python services", True, True),
+            ("REMOTE | Full-time only", "Python services", True, True),
             ("Backend Engineer", "REMOTE", True, True),
         ]
         jobs = pd.DataFrame([
