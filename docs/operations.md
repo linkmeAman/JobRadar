@@ -114,6 +114,35 @@ delivery record: a failed email is reported on Telegram and not retried.
 Naukri blocks automated search. Create job alerts on Naukri, LinkedIn, and
 Instahyre themselves; they arrive in the same inbox.
 
+## Record older applications
+
+New application mail is read by every run
+([rules](sources.md#applications-recorded-from-mail)). To read older mail once, count
+first, then record:
+
+```bash
+.venv/bin/python -m job_radar.main --record-mail-applications 90 --dry-run
+.venv/bin/python -m job_radar.main --record-mail-applications 90
+```
+
+The limit is 180 days. The first command changes nothing and prints only counts per
+site: `record` (a stored job), `add` (a new minimal job), `already`, `ask`, `suggest`,
+`none`, `handled_before`, and `unreadable`. It cannot count news about applications that only the
+second command would record. The second sends one Telegram summary; when not all
+questions fit, run it again for the rest. The normal mail position does not move.
+Both hold the run lock, so a search that starts meanwhile stops with `another Job
+Radar run is already active`. Old applications still marked as submitted then appear
+in the follow-up reminder.
+
+## People you know
+
+Copy `docs/contacts.example.csv` to `resumes/contacts.csv`, which Git ignores, and
+fill in `name`, `company`, `relation`, and `note`. Alerts, the digest, and email then
+say who you know at a company, and **Network first** adds a referral request to send
+yourself. Nothing is sent to these people. Only the same company name matches, without
+legal endings such as "Pvt Ltd". `note` is never shown. Without the file the feature
+is off. A row without a name or company is skipped; the log holds only counts.
+
 ## Adding jobs by hand
 
 Upload a screenshot, PDF, DOCX, MD, or TXT file, or paste the text. You can also
@@ -170,6 +199,15 @@ If you replace the resume file after approving, the browser backend refuses to
 upload it and the row becomes `needs_review`. Choose **Apply** (or create the
 packet) again to rebuild it against the new file, review it, approve it, and
 retry the queue row.
+
+**Prepare** on Telegram sends the pinned resume PDF, the introduction, the apply link,
+and an **I applied** button. A tailored resume that failed its checks is replaced by
+your normal one, with a note. If preparing fails, the job stays in the Inbox and the
+answer says why.
+
+Approval queues the form filler only for its supported sites; elsewhere apply by hand
+with the link shown. When a queued application stops as `needs_review` or `failed`,
+Telegram sends one notice with the reason and link.
 
 The first browser backend is the allowlisted Greenhouse public application
 form. Install the Playwright Chromium runtime in the same environment used by

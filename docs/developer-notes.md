@@ -86,6 +86,8 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | Add a feed | `sources/feeds.py`, then `sources/runner.py` and `config.yaml` | `test_sources.py` |
 | Missing descriptions | `enrich.py` | `test_enrich.py` |
 | Job-alert email reading | `sources/mail_alerts.py` | `test_mail_alerts.py` |
+| Which mail counts as a receipt, rejection, or interview | `sources/application_mail.py` | `test_application_mail.py` |
+| What such a mail does | `mail_applications.py` | `test_mail_applications.py` |
 | Hiring-team message | `outreach.py` | `test_outreach.py` |
 | Blocking, pauses, source health | `scrape_state.py` | `test_scrape_state.py` |
 | Dashboard | `web/static/index.html`, `web/server.py` | `test_web.py` |

@@ -40,7 +40,7 @@ SQLite's backup API and produces a consistent database image.
 | `application_packet_items` | Requirement-to-resume evidence classification and confirmation. |
 | `dedupe_events` | Duplicate detections and identity type used by metrics. |
 | `provider_state` | Cooldowns, failure/empty streaks, alert state, latest status, and result count. |
-| `runtime_state` | Key/value cursors for search rotation, source attempts, Telegram updates, and reminders. |
+| `runtime_state` | Key/value cursors for search rotation, source attempts, Telegram updates, and reminders; handled application mails (`mail_event:`) and Prepare taps (`prepare_tap:`). |
 | `scrape_runs` | Selected searches, serialized provider report, counts, status, errors, and alert state. |
 | `web_trigger_history` | Queued/running/completed/failed manual UI triggers. |
 | `audit_log` | Web mutation actor, action, job ID, JSON details, and time. |

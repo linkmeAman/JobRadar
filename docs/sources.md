@@ -40,7 +40,7 @@ parsed.
 | ATS APIs | Greenhouse, Lever, Ashby, SmartRecruiters public APIs | 0.4 hours | None |
 | Himalayas | Public search API, `country=IN` | 2 hours | None |
 | RemoteOK, Jobicy, We Work Remotely | Public JSON/RSS feeds | 1 hour | None |
-| Mail alerts | Readonly IMAP for eight allowlisted job boards | Disabled; 0.4 hours when enabled | Mail account |
+| Mail alerts | Readonly IMAP for eight job boards, plus five hiring systems for application mail | Disabled; 0.4 hours when enabled | Mail account |
 | ATS discovery | Google CSE when configured, otherwise DuckDuckGo HTML/Lite, then ATS API fetch | Disabled | Optional Google CSE |
 
 The interval is measured from the last attempt that returned jobs or part of them;
@@ -179,7 +179,7 @@ supplies a parseable date.
 
 The `mail_alerts` adapter, on since 27 December 2026, reads at most 100 oldest fresh messages from allowlisted LinkedIn, Naukri, Indeed, Instahyre, Cutshort, Hirist, Foundit, and Wellfound senders, using readonly `INBOX`, `BODY.PEEK`, and a 2 MiB per-message limit. It rechecks each parsed sender domain, requires Gmail's own DMARC pass for that domain, accepts only HTTPS job links on the same fixed domain allowlist, and unwraps tracking query values locally without following them. Mailbox UID and UIDVALIDITY state is committed only after returned jobs reach the normal storage boundary, so an interrupted run rereads them.
 
-Three kinds of message are used:
+Four kinds of message are used:
 
 - **Job alerts** (LinkedIn cards and direct links): title, company, and place.
 - **Naukri invites** ("Job | title in city"): the whole description is in the
@@ -190,9 +190,37 @@ Three kinds of message are used:
   message. Message text is never stored or sent. If Telegram fails, the next
   run sends them all again.
 
+- **Application mails**, described next.
+
 Two replies can be missed: one in a mail over 2 MiB (the run records the
 skipped mail as a source error), and one that arrives while the reader is off
 for longer than `max_posting_age_days`.
+
+### Applications recorded from mail
+
+The same reader also accepts Greenhouse, Ashby, Lever, Workday, and SmartRecruiters
+senders. They only report on applications and never add job rows. For the job boards,
+the subject must mention an application or interview. The body is read for rejection
+and interview wording before anything counts as a receipt
+(`sources/application_mail.py`); `mail_applications.py` then acts:
+
+| Mail | Condition | Result |
+|---|---|---|
+| Receipt | Exactly one stored job by link, or by company and title seen within 90 days of the mail | Recorded as applied, with the mail's date and the site as channel |
+| Receipt | No similar job, and company and title both clear | A minimal job with site `manual` is stored and recorded; no alert, packet, or automation |
+| Receipt | Already recorded, or the company's receipt within 3 days of a recorded application there | Nothing; a later stage is never moved back |
+| Receipt | Several jobs, an unclear name, or mixed wording | One Telegram question with the mail link; nothing is recorded |
+| Rejection, interview | Exactly one recorded application fits and the stage would move forward | Telegram message with one button that sets the stage |
+| Rejection, interview | Otherwise | Listed with the other replies |
+
+For a hiring system, a new job also needs the sender or subject to name the same
+company. Subjects starting with "Re:" are always shown as replies. Each handled mail
+leaves one `runtime_state` key (`mail_event:` and a hash of its message ID), so
+reading it again does nothing. The mail position is saved only after all events and
+messages are done. Mail text and sender names are not stored.
+
+Older mail can be read once; see
+[Record older applications](operations.md#record-older-applications).
 
 ## Jobs you add yourself
 

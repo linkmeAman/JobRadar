@@ -241,7 +241,8 @@ approved packets may still be consumed by the worker in `review_required` mode.
 enable automatic eligibility queueing while `submission_mode` remains
 `review_required`; an explicitly approved packet may still be processed by the
 worker. The default exact host allowlist is `boards.greenhouse.io` and
-`job-boards.greenhouse.io`. Selectors and the confirmation selector are
+`job-boards.greenhouse.io`. With this backend, approving a packet for any other
+host queues nothing and answers with the link to apply by hand. Selectors and the confirmation selector are
 configurable, but unknown visible required form fields are never guessed or
 auto-filled.
 
@@ -299,6 +300,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_LOCK_PATH` | `data/job-radar.lock` | Single-instance lock. |
 | `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
 | `JOB_RADAR_RESUME_FACTS_PATH` | none | Private override for `resume_tailoring.facts_path`. |
+| `JOB_RADAR_CONTACTS_PATH` | `resumes/contacts.csv` | Private CSV of people you know, see [People you know](operations.md#people-you-know). |
 | `JOB_RADAR_DOCUMENTS_PATH` | `data/documents` | Writable source-file storage for UI-managed documents. |
 | `JOB_RADAR_IMPORTS_PATH` | `data/job-imports` | Owner-only storage for files added as jobs. |
 | `JOB_RADAR_TESSERACT_CMD` | auto-detected | Optional Tesseract executable path for scanned documents and job screenshots. |
@@ -314,7 +316,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_APPLICATION_FULL_NAME` | empty | Required candidate name for Playwright; keep in `.env`. |
 | `JOB_RADAR_SMTP_USER` / `JOB_RADAR_SMTP_PASSWORD` | empty | SMTP account for alert email; email is off without both. |
 | `JOB_RADAR_EMAIL_TO` / `JOB_RADAR_SMTP_HOST` | SMTP user / `smtp.gmail.com` | Alert recipient and TLS (port 465) server. |
-| `JOB_RADAR_IMAP_HOST` | `imap.gmail.com` | Readonly job-alert mailbox import over TLS port 993. |
+| `JOB_RADAR_IMAP_HOST` | `imap.gmail.com` | Readonly job-alert and application mail over TLS port 993. |
 | `JOB_RADAR_APPLICATION_EMAIL` | empty | Required candidate email for Playwright; keep in `.env`. |
 | `JOB_RADAR_APPLICATION_PHONE` | empty | Optional phone value when the form exposes it. |
 | `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the CV uploaded in the UI, else the first existing `resume.paths` entry. |
