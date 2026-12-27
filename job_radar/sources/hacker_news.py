@@ -17,6 +17,10 @@ ASK_STORIES_URL = "https://hacker-news.firebaseio.com/v0/askstories.json"
 ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
 SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"
 _THREAD_TITLE = re.compile(r"^ask hn:\s*who is hiring\?", re.IGNORECASE)
+# Candidates sometimes post their own profile in the hiring thread.
+_JOB_SEEKER = re.compile(
+    r"(?:hi[,!. ]+)?(?:i['’]m|i am|my name is|seeking work)\b(?!.*\bhiring\b)", re.I
+)
 
 
 def _get_item(
@@ -111,7 +115,7 @@ def _comment_row(comment: dict[str, Any]) -> dict[str, Any] | None:
     adaptor = Adaptor(raw_html, auto_match=False)
     text = adaptor.get_all_text(separator="\n", strip=True)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
+    if not lines or _JOB_SEEKER.match(lines[0]):
         return None
 
     headline_source = (

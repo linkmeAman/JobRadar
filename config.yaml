@@ -4,7 +4,7 @@ telegram:
 
 scraping:
   # With a 15-minute schedule, two rotating searches per run repeat each of the
-  # eight role searches hourly. Raise with care: LinkedIn limits busy clients.
+  # four role searches every half hour. Raise with care: LinkedIn limits busy clients.
   searches_per_run: 2
   # Read the full description of promising LinkedIn/Greenhouse jobs before the
   # final match, so experience limits and skills are judged on real text.
@@ -45,18 +45,14 @@ dynamic_searches:
   # The static non-always searches below remain as a disabled-mode fallback.
   enabled: true
   role_limit: 4
-  # LinkedIn is used for global opportunities; Google remains fallback-only.
+  # Measured on 27 December 2026: LinkedIn searches without a location returned
+  # 712 jobs, 1 of them in India. Worldwide remote jobs come from the remote feeds
+  # and company boards instead.
   search_variants:
-    - name: global_remote
+    - name: india_remote
       site_name: [linkedin]
-      location:
+      location: "India"
       is_remote: true
-      query_suffix: "remote"
-    - name: global_hybrid_relocation
-      site_name: [linkedin]
-      location:
-      is_remote: false
-      query_suffix: "hybrid OR relocation OR visa sponsorship"
   job_type: fulltime
   hours_old: 72
   results_wanted: 20

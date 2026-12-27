@@ -102,6 +102,15 @@ class SourceAdapterTests(unittest.TestCase):
         self.assertEqual(row["remote_restriction"], "United States")
         self.assertEqual(row["site"], "hn_whos_hiring")
 
+    def test_hacker_news_skips_job_seekers_but_keeps_founders(self) -> None:
+        def row(text: str):
+            return hacker_news._comment_row({"id": 1, "text": text})
+
+        self.assertIsNone(row("I'm Ada, a software engineer who works with Python"))
+        self.assertIsNone(row("SEEKING WORK | Remote | Python"))
+        self.assertIsNotNone(row("I'm the CTO of Acme and we are hiring backend engineers"))
+        self.assertIsNotNone(row("Acme | Backend Engineer | Remote"))
+
     def test_hacker_news_search_selects_exact_newest_thread(self) -> None:
         session = RoutingSession(
             {
