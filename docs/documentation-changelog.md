@@ -3,6 +3,12 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-28 — From alert to recorded application
+
+- Documented the full Telegram "Prepare" delivery, the form-filler host check and stop
+  notices, applications recorded from mail, `--record-mail-applications`, and the
+  private contact list (`JOB_RADAR_CONTACTS_PATH`).
+
 ## 2026-12-28 — The right jobs, sooner
 
 - Documented description retries for stored LinkedIn jobs, reading results in slices of

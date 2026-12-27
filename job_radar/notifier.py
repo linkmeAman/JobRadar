@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 import requests
 
-from . import opportunity
+from . import contacts, opportunity
 from .environment import load_env_file
 
 TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
@@ -22,6 +22,7 @@ TELEGRAM_UPDATES_URL = "https://api.telegram.org/bot{token}/getUpdates"
 TELEGRAM_FILE_INFO_URL = "https://api.telegram.org/bot{token}/getFile"
 TELEGRAM_FILE_URL = "https://api.telegram.org/file/bot{token}/{path}"
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+TELEGRAM_DOCUMENT_URL = "https://api.telegram.org/bot{token}/sendDocument"
 TELEGRAM_CALLBACK_URL = "https://api.telegram.org/bot{token}/answerCallbackQuery"
 SEND_DELAY_SECONDS = 0.3
 MAX_SEND_ATTEMPTS = 3
@@ -159,6 +160,10 @@ def format_job_message(row: pd.Series) -> str:
         location = place(", ".join(location_parts)) or "Location not listed"
 
     lines = [f"🆕 {title}", f"🏢 {company} · 📍 {location}"]
+
+    known = contacts.line(_value(row, "company"))
+    if known:
+        lines.append(f"🤝 {known}")
 
     match_score = _value(row, "match_score")
     match_reasons = _value(row, "match_reasons")
@@ -352,6 +357,25 @@ def send_text(text: str, *, reply_markup: dict[str, Any] | None = None) -> None:
         reply_markup,
         disable_web_page_preview=True,
     )
+
+
+def send_document(name: str, content: bytes) -> None:
+    """Send one PDF to the configured Telegram chat, trying only once."""
+    token, chat_id = get_credentials()
+    try:
+        response = requests.post(
+            TELEGRAM_DOCUMENT_URL.format(token=token),
+            data={"chat_id": chat_id},
+            files={"document": (name, content, "application/pdf")},
+            timeout=60,
+        )
+        response.raise_for_status()
+        accepted = response.json().get("ok") is True
+    except (requests.RequestException, ValueError):
+        # The request URL holds the bot token, so its error must not escape.
+        raise RuntimeError("Telegram document upload failed") from None
+    if not accepted:
+        raise RuntimeError("Telegram rejected the document")
 
 
 def download_file(file_id: str) -> bytes:

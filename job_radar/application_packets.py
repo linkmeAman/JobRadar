@@ -408,12 +408,49 @@ def update_packet(packet_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return get_packet(packet_id)
 
 
-def approve_packet(packet_id: str) -> dict[str, Any]:
-    """Approve once and only then hand the job to the durable worker queue."""
+def _queue_approved(packet: dict[str, Any], settings: dict[str, Any]) -> str | None:
+    """Queue an approved packet when safe; otherwise say what the owner must do."""
+    job_id = packet["job_id"]
+    link = str(packet.get("job_url") or "")
+    backend = str((settings.get("autonomous") or {}).get("backend", "webhook"))
+    if backend.strip().lower() == "playwright" and not (
+        auto_apply.form_filler_supports(link, settings)
+    ):
+        return f"Approved. Apply by hand, this site has no form filler: {link}".strip()
+    connection = _connection()
+    try:
+        row = connection.execute(
+            "SELECT status FROM application_queue WHERE job_id=?", (job_id,)
+        ).fetchone()
+        applied = connection.execute(
+            "SELECT 1 FROM applications WHERE job_id=? AND status!='planned'", (job_id,)
+        ).fetchone()
+    finally:
+        connection.close()
+    if applied:
+        return "Not queued: you already applied to this job."
+    if row and row[0] in {"needs_review", "failed", "cancelled"}:
+        if auto_apply.submission_may_have_started(job_id):
+            return (
+                "Not queued again: this application may already have been sent. "
+                f"Check it by hand: {link}"
+            ).strip()
+        auto_apply.retry_job(job_id)
+    elif not row:
+        auto_apply.queue_job(job_id, source="packet_approval")
+    return None
+
+
+def approve_packet(packet_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+    """Approve once and only then hand the job to the durable worker queue.
+
+    ``settings`` is the ``applications`` configuration. The returned ``notice``
+    is set when the packet was approved but not queued.
+    """
     packet = get_packet(packet_id)
-    if packet["status"] in {"queued", "submitted"}:
-        return packet
-    if packet["status"] not in {"draft", "approved"}:
+    if packet["status"] == "submitted":
+        return {**packet, "notice": None}
+    if packet["status"] not in {"draft", "approved", "queued"}:
         raise ValueError("packet cannot be approved")
     now = _now()
     if packet["status"] == "draft":
@@ -426,20 +463,23 @@ def approve_packet(packet_id: str) -> dict[str, Any]:
                 connection.execute("UPDATE application_packets SET status='approved',approved_at=?,updated_at=? WHERE packet_id=?", (now, now, packet_id))
         finally:
             connection.close()
-    auto_apply.queue_job(packet["job_id"], source="packet_approval")
-    connection = _connection()
-    try:
-        with connection:
-            connection.execute("UPDATE application_packets SET status='queued',updated_at=? WHERE packet_id=?", (_now(), packet_id))
-    finally:
-        connection.close()
-    return get_packet(packet_id)
+    notice = _queue_approved(packet, settings)
+    if notice is None:
+        connection = _connection()
+        try:
+            with connection:
+                connection.execute("UPDATE application_packets SET status='queued',updated_at=? WHERE packet_id=?", (_now(), packet_id))
+        finally:
+            connection.close()
+    return {**get_packet(packet_id), "notice": notice}
 
 
-def mark_manually_submitted(job_id_or_prefix: str, *, channel: str = "cold") -> dict[str, Any]:
+def mark_manually_submitted(
+    job_id_or_prefix: str, *, channel: str = "cold", when: datetime | None = None
+) -> dict[str, Any]:
     job_id = market.resolve_market_job_id(job_id_or_prefix)
-    change = application_tracker.mark_applied(job_id, channel=channel)
-    now = _now()
+    change = application_tracker.mark_applied(job_id, channel=channel, now=when)
+    now = when.isoformat() if when else _now()
     connection = _connection()
     try:
         with connection:

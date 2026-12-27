@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import dedupe, job_filters, matcher, opportunity, storage
+from . import contacts, dedupe, job_filters, matcher, opportunity, storage
 
 # The shared taxonomy lives in skills; re-export it for existing callers.
 from .skills import DISPLAY_NAMES as DISPLAY_NAMES
@@ -662,6 +662,9 @@ def _format_job_list_item(number: int, item: dict[str, Any]) -> list[str]:
     source = str(item.get("site") or "unknown")
     lines = [f"{number}. {title} — {company}"]
     lines.append(f"   🎯 {' · '.join(scores) or 'score unavailable'} · 🔎 {source}")
+    known = contacts.line(item.get("company"))
+    if known:
+        lines.append(f"   🤝 {known}")
     lines.extend(
         f"   ⚠️ {warning}"
         for warning in opportunity.warnings(item.get("opportunity_reasons"))

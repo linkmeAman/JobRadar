@@ -204,7 +204,13 @@ breakdowns.
 - `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
 - `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
 - `POST /api/application-packets/{packet_id}/approve` is the only review-mode
-  transition into the application queue. It returns `400` with every reason
+  transition into the application queue. Its response adds `notice`: null when the
+  packet was queued, otherwise why it was not. With the Playwright backend only
+  hosts in `applications.playwright.allowed_hosts` are queued; elsewhere the packet
+  stays `approved` and `notice` holds the link to apply by hand. Approving again
+  requeues a `needs_review`, `failed`, or `cancelled` row, but never one that was
+  submitted, may already have been sent, or whose job is recorded as applied. It
+  returns `400` with every reason
   when a matched requirement is unconfirmed, the introduction names a skill
   without confirmed evidence or contains a placeholder, or the packet is not
   tied to a resume file, or a tailored-resume check failed. Packet responses
@@ -219,10 +225,15 @@ breakdowns.
   its SHA-256 no longer matches the packet.
 - `GET /api/jobs/{job_id}/outreach` drafts a note to the hiring team: `subject`,
   `message`, `short_message` (200 characters at most), `contacts` published in
-  the posting, and `people_search_url`. It names only skills found in both the
+  the posting, `people_search_url`, and `referrals`: up to three people from the
+  private contacts file at that company, each with `name`, `relation`, and a
+  `message` asking for a referral. It names only skills found in both the
   posting and the saved resume profile. Nothing is stored or sent. An unknown
   job returns `400`.
 - `POST /api/jobs/{job_id}/submitted` records a manual submission and channel.
+  Recording an application anywhere cancels its waiting queue row, so the form filler
+  cannot apply a second time.
+  Applications recorded from mail use the site as channel, such as `greenhouse`.
 
 ### Application queue
 

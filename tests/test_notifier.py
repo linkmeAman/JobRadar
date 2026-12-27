@@ -71,6 +71,27 @@ class NotifierTests(unittest.TestCase):
         sleep.assert_called_once_with(2.0)
         self.assertEqual(delivered, ["job-1"])
 
+    def test_document_upload_hides_the_token_when_it_fails(self) -> None:
+        with patch(
+            "job_radar.notifier.requests.post",
+            return_value=FakeResponse(200, {"ok": True}),
+        ) as post:
+            notifier.send_document("Dana CV.pdf", b"%PDF")
+        self.assertTrue(post.call_args.args[0].endswith("/sendDocument"))
+        self.assertEqual(
+            post.call_args.kwargs["files"]["document"],
+            ("Dana CV.pdf", b"%PDF", "application/pdf"),
+        )
+        for answer in (
+            {"side_effect": requests.ConnectionError("bot123456789:example_secret")},
+            {"return_value": FakeResponse(200, {"ok": False})},
+        ):
+            with patch(
+                "job_radar.notifier.requests.post", **answer
+            ), self.assertRaises(RuntimeError) as raised:
+                notifier.send_document("Dana CV.pdf", b"%PDF")
+            self.assertNotIn("secret", str(raised.exception))
+
     def test_forbidden_response_is_not_retried(self) -> None:
         with patch(
             "job_radar.notifier.requests.post",

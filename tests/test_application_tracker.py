@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from job_radar import application_tracker, dedupe
+from job_radar import application_tracker, dedupe, document_library, market
 
 
 class ApplicationTrackerTests(unittest.TestCase):
@@ -250,6 +250,31 @@ class ApplicationTrackerTests(unittest.TestCase):
 
         send_text.assert_called_once_with("Hello.\nfounder@acme.test")
 
+    def test_network_message_includes_the_referral_request(self) -> None:
+        draft = {
+            "short_message": "Hello.", "contacts": [], "people_search_url": None,
+            "referrals": [
+                {"name": "Dana Iyer", "relation": "friend", "message": "Hi Dana"}
+            ],
+        }
+        with patch(
+            "job_radar.market.set_triage",
+            return_value={"job_id": self.job_id, "decision": "network_first"},
+        ), patch(
+            "job_radar.main.load_config", return_value={"resume": {}},
+        ), patch(
+            "job_radar.resume_profile.saved_skills", return_value=[]
+        ), patch(
+            "job_radar.outreach.draft", return_value=draft
+        ), patch(
+            "job_radar.application_tracker.notifier.send_text"
+        ) as send_text:
+            application_tracker._callback_reply(f"jr:network:{self.job_id[:12]}")
+
+        send_text.assert_called_once_with(
+            "Hello.\n\nYou know Dana Iyer (friend). You could send:\nHi Dana"
+        )
+
     def test_old_callback_falls_back_to_plain_message_and_advances(self) -> None:
         updates = [
             {
@@ -374,3 +399,122 @@ class ApplicationTrackerTests(unittest.TestCase):
         self.assertEqual(result, 1)
         commands.assert_not_called()
         reminder.assert_called_once_with(settings)
+
+
+class PrepareTests(unittest.TestCase):
+    """The Prepare button, with invented data and no network."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        job = pd.DataFrame([{
+            "title": "Backend Engineer", "company": "Acme", "site": "linkedin",
+            "job_url": "https://jobs.example/1", "matched": True,
+            "country_eligible": True, "match_score": 9,
+            "description": "Python is required for this backend role. " * 4,
+        }])
+        self.resume = self.root / "documents" / "0a1b2c.pdf"
+        self.resume.parent.mkdir()
+        self.resume.write_bytes(b"%PDF-1.4 invented")
+        self.config = {"resume": {"paths": [str(self.resume)]}}
+        for target, name, value in (
+            (dedupe, "DATABASE_PATH", self.root / "jobs.db"),
+            (document_library, "DOCUMENTS_DIR", self.resume.parent),
+        ):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ("send_document", "send_text", "answer_callback_query"):
+            patcher = patch.object(
+                application_tracker.notifier, name, autospec=True
+            )
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        for target, value in (
+            ("job_radar.main.load_config", self.config),
+            ("job_radar.application_packets._resume_text", "Python services at work"),
+            ("job_radar.notifier.get_credentials", ("123:token", "111")),
+        ):
+            patcher = patch(target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        dedupe.filter_new(job)
+        market.persist_evaluated(job, 1)
+        self.job_id = dedupe.job_id_for(job.iloc[0])
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        with connection:
+            connection.execute(
+                """INSERT INTO documents (document_id, original_name, stored_name,
+                       media_type, content_hash, size_bytes, status, created_at,
+                       updated_at)
+                   VALUES ('d', 'Dana Iyer CV.pdf', '0a1b2c.pdf', 'application/pdf',
+                           'x', 1, 'ready', 'now', 'now')"""
+            )
+        connection.close()
+
+    def _tap(self) -> None:
+        update = {
+            "update_id": 5,
+            "callback_query": {
+                "id": "tap-1", "message": {"chat": {"id": 111}},
+                "data": f"jr:apply:{self.job_id[:12]}",
+            },
+        }
+        with patch.object(
+            application_tracker.notifier, "fetch_updates", return_value=[update]
+        ):
+            application_tracker.process_telegram_commands()
+
+    def _in_inbox(self) -> bool:
+        return bool(market.today())
+
+    def test_prepare_sends_resume_introduction_link_and_buttons_once(self) -> None:
+        self._tap()
+        self._tap()  # The same update, seen again.
+
+        self.send_document.assert_called_once_with(
+            "Dana Iyer CV.pdf", b"%PDF-1.4 invented"
+        )
+        self.send_text.assert_called_once()
+        text = self.send_text.call_args.args[0]
+        self.assertIn("I am applying for the Backend Engineer role at Acme.", text)
+        self.assertIn("https://jobs.example/1", text)
+        self.assertEqual(
+            self.send_text.call_args.kwargs["reply_markup"]["inline_keyboard"],
+            [[
+                {"text": "🔗 Open job", "url": "https://jobs.example/1"},
+                {
+                    "text": "📝 I applied",
+                    "callback_data": f"jr:applied:{self.job_id[:12]}",
+                },
+            ]],
+        )
+        self.assertFalse(self._in_inbox())
+
+    def test_failed_preparation_keeps_the_job_and_says_why(self) -> None:
+        self.config["resume"]["paths"] = [str(self.root / "gone.pdf")]
+        self._tap()
+
+        self.assertTrue(self._in_inbox())
+        self.send_document.assert_not_called()
+        self.assertIn(
+            "existing application resume file is required",
+            self.answer_callback_query.call_args.args[1],
+        )
+
+    def test_text_is_sent_when_the_pdf_cannot_be(self) -> None:
+        self.send_document.side_effect = RuntimeError("upload failed")
+        self._tap()
+        text = self.send_text.call_args.args[0]
+        self.assertIn("could not be sent", text)
+        self.assertIn("I am applying", text)
+
+    def test_tailored_resume_that_failed_its_checks_is_not_sent(self) -> None:
+        name, content, note = application_tracker._packet_pdf(
+            {"resume_checks": {"errors": ["no verified bullets"]},
+             "resume_path": "/nowhere/tailored.pdf"},
+            [str(self.resume)],
+        )
+        self.assertEqual((name, content), ("Dana Iyer CV.pdf", b"%PDF-1.4 invented"))
+        self.assertIn("no verified bullets", note)

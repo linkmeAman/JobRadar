@@ -10,7 +10,7 @@ from html import escape
 from typing import Any
 from urllib.parse import quote
 
-from . import opportunity
+from . import contacts, opportunity
 from .environment import load_env_file
 from .notifier import _is_present, _posted_age, _source_name, place
 
@@ -51,6 +51,21 @@ def _facts(job: dict[str, Any]) -> list[str]:
         f"⚠️ {warning}" for warning in opportunity.warnings(job.get("opportunity_reasons"))
     )
     return facts
+
+
+def _known_text(job: dict[str, Any]) -> str:
+    line = contacts.line(job.get("company"))
+    return f"\n{line}" if line else ""
+
+
+def _known_block(job: dict[str, Any]) -> str:
+    line = contacts.line(job.get("company"))
+    return (
+        '<div style="font-size:13px;font-weight:600;color:#1f6f54;margin:4px 0 8px">'
+        f"{escape(line)}</div>"
+        if line
+        else ""
+    )
 
 
 def _outreach_text(job: dict[str, Any]) -> str:
@@ -130,7 +145,7 @@ def _card(job: dict[str, Any]) -> str:
         f"{escape(' · '.join(_facts(job)))}</div>"
         f'<div style="font-size:13px;color:#5b645f;margin-bottom:14px">'
         f"Why it matched: {escape(_text(job, 'match_reasons', 'title'))}</div>"
-        f"{button}{_outreach_block(job)}</div>"
+        f"{_known_block(job)}{button}{_outreach_block(job)}</div>"
     )
 
 
@@ -149,7 +164,8 @@ def _compact_row(job: dict[str, Any]) -> str:
     )
     return (
         f'<div style="margin:0 0 10px">{title_html}'
-        f'<div style="font-size:13px;color:#5b645f">{details}</div></div>'
+        f'<div style="font-size:13px;color:#5b645f">{details}</div>'
+        f"{_known_block(job)}</div>"
     )
 
 
@@ -172,7 +188,7 @@ def build_message(
         "\n\n".join(
             f"{_text(job, 'title')} at {_text(job, 'company')}\n"
             f"{' · '.join(_facts(job))}\n{_text(job, 'job_url')}"
-            f"{_outreach_text(job)}"
+            f"{_known_text(job)}{_outreach_text(job)}"
             for job in jobs
         )
     )

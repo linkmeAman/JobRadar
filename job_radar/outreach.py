@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote_plus
 
-from . import application_packets, dedupe, market, skills, storage
+from . import application_packets, contacts, dedupe, market, skills, storage
 
 # LinkedIn's shortest limit for a connection note.
 SHORT_LIMIT = 200
@@ -31,13 +31,30 @@ def _contacts(description: str) -> list[str]:
     ][:3]
 
 
+def _referrals(company: str, opening: str, job_url: str) -> list[dict[str, str]]:
+    """Draft one request per person the owner knows there; the owner sends it."""
+    return [
+        {
+            **person,
+            "message": (
+                f"Hi {person['name'].split()[0]}, I hope you are well. "
+                f"I am applying for {opening}{f': {job_url}' if job_url else '.'}\n"
+                "Would you be comfortable referring me, or telling me who to ask? "
+                "I can send my resume and a short summary. No problem if not."
+            ),
+        }
+        for person in contacts.at(company)[:3]
+    ]
+
+
 def draft(job_id_or_prefix: str, resume_skills: Iterable[str]) -> dict[str, Any]:
     """Name only skills that both the posting and the owner's resume contain."""
     job_id = market.resolve_market_job_id(job_id_or_prefix)
     connection = storage.connect(dedupe.DATABASE_PATH, read_only=True)
     try:
-        title, company, description = connection.execute(
-            "SELECT title, company, description FROM market_jobs WHERE job_id = ?",
+        title, company, description, job_url = connection.execute(
+            "SELECT title, company, description, job_url FROM market_jobs"
+            " WHERE job_id = ?",
             (job_id,),
         ).fetchone()
     finally:
@@ -78,6 +95,7 @@ def draft(job_id_or_prefix: str, resume_skills: Iterable[str]) -> dict[str, Any]
             f"\n\n{_QUESTION}\n\n[Your name]"
         ),
         "short_message": short,
+        "referrals": _referrals(company, opening, str(job_url or "")),
         "contacts": _contacts(str(description or "")),
         "people_search_url": (
             "https://www.linkedin.com/search/results/people/?keywords="

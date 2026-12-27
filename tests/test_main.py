@@ -480,6 +480,23 @@ class MainTests(unittest.TestCase):
         calls["dedupe.filter_new"].assert_called_once()
         commit_uids.assert_called_once_with()
 
+    def test_mail_position_waits_for_recorded_applications(self) -> None:
+        external = scraper.ScrapeOutcome(
+            pd.DataFrame(), {"mail_alerts": {"status": "success"}}
+        )
+        for error in (None, RuntimeError("Telegram"), sqlite3.OperationalError("busy")):
+            with self.subTest(error=error), patch.object(
+                main.source_runner, "run_all", autospec=True, return_value=external
+            ), patch.object(
+                main.mail_applications, "process", autospec=True, side_effect=error
+            ) as process, patch.object(
+                main.mail_alerts, "commit_uids", autospec=True
+            ) as commit_uids:
+                calls = self._deliver(pd.DataFrame(), [])
+            self.assertNotIn("error", calls)
+            process.assert_called_once_with([])
+            self.assertEqual(commit_uids.call_count, int(error is None))
+
     def test_digest_marks_only_what_was_really_sent(self) -> None:
         waiting = [
             {"job_id": str(number), "title": "Engineer", "company": "Acme"}

@@ -427,7 +427,7 @@ Every Telegram job alert includes a short ID:
 
 Job cards show fit score, action priority, match reasons, source, posting age,
 and experience when available. Their buttons are `✅ Prepare` (build a review
-packet), `💾 Save`, `⏭️ Skip`, `🤝 Network first`, `📝 I applied`, `🔗 Open job`,
+packet and send you the resume PDF, introduction, and apply link), `💾 Save`, `⏭️ Skip`, `🤝 Network first`, `📝 I applied`, `🔗 Open job`,
 and `🙅 Show fewer like this` (plus `📩 Contacted` for tracked applications).
 Link previews are disabled so a job stays a
 compact card instead of expanding into a large LinkedIn or Cutshort preview.

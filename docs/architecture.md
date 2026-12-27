@@ -52,6 +52,8 @@ flowchart TD
 | `skills.py` | The single skill taxonomy: canonical terms, categories, aliases, display spellings, and case-aware matching. |
 | `resume_builder.py` | Per-job tailored resume from verified facts: selection, PDF rendering, overselling and parse checks. |
 | `application_packets.py` | Local resume evidence mapping and approval-gated queue transition. |
+| `mail_applications.py` | Records applications found in mail, asks when unclear, and suggests rejection or interview stages. |
+| `contacts.py` | Private CSV of people the owner knows, matched by normalized company. |
 | `funnel.py` | Canonical hiring-stage and cohort conversion analytics. |
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
 | `auto_apply.py` | Idempotent queue policy, approved-packet gate, leases, retries, attempt history, evidence references, and backend dispatch. |
@@ -151,6 +153,9 @@ submitted -> recruiter_screen -> assessment -> technical_interview
             \-> rejected | withdrawn
 ```
 
+Only sites the browser backend supports go from approved to queued; the others stay
+approved until the owner records the application.
+
 The packet must have a non-null `approved_at` and be in `approved` or `queued`
 state before the worker invokes a backend.
 
@@ -226,7 +231,8 @@ Reminders consider only active post-submission stages.
 - Application automation errors are logged and do not stop scraping.
 - The worker records a durable processing attempt before browser work and sets
   `submission_started_at` immediately before the final submit click. An expired
-  lease after that fence becomes `needs_review`, never an automatic retry.
+  lease after that fence becomes `needs_review`, never an automatic retry. The fence
+  stays on a stopped row, so approving the packet again cannot send it twice.
 - Playwright submits only to an exact configured host allowlist and fails
   closed on unknown required fields, CAPTCHA/MFA/session issues, selector
   changes, or an unverified confirmation. Failure screenshots and traces are
