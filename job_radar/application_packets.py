@@ -485,6 +485,8 @@ def mark_manually_submitted(
         with connection:
             row = connection.execute("SELECT packet_id FROM application_packets WHERE job_id=?", (job_id,)).fetchone()
             packet_id = str(row[0]) if row else None
+            # The form filler must not apply a second time.
+            connection.execute("UPDATE application_queue SET status='cancelled',updated_at=? WHERE job_id=? AND status IN ('queued','retry')", (_now(), job_id))
             if packet_id:
                 connection.execute("UPDATE application_packets SET status='submitted',submitted_at=?,updated_at=? WHERE packet_id=?", (now, now, packet_id))
                 connection.execute("UPDATE applications SET packet_id=? WHERE job_id=?", (packet_id, job_id))

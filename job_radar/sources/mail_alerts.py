@@ -9,6 +9,8 @@ import os
 import re
 import ssl
 from calendar import month_abbr
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
@@ -20,7 +22,8 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
-from .. import scrape_state
+from .. import dedupe, scrape_state
+from . import application_mail
 from .common import frame, remote_restriction
 
 DEFAULT_HOST = "imap.gmail.com"
@@ -37,6 +40,23 @@ _DOMAINS = {
     "foundit.in": "foundit",
     "wellfound.com": "wellfound",
 }
+# Hiring systems: they only report on applications, so they never add job rows.
+_HIRING_DOMAINS = {
+    "greenhouse-mail.io": "greenhouse",
+    "greenhouse.io": "greenhouse",
+    "ashbyhq.com": "ashby",
+    "lever.co": "lever",
+    "myworkday.com": "workday",
+    "smartrecruiters.com": "smartrecruiters",
+}
+HIRING_SYSTEMS = set(_HIRING_DOMAINS.values())
+# Job boards also send digests, whose job texts can sound like an application.
+_APPLICATION_WORDS = (
+    "application", "applied", "applying", "interview", "shortlisted", "assessment",
+)
+_JOB_LINK = re.compile(
+    r"/(?:jobs?|careers?)/|//jobs\.|//[\w.]*(?:lever\.co|ashbyhq\.com)/", re.IGNORECASE
+)
 _INDIA_SITES = {"naukri", "instahyre", "hirist", "cutshort", "foundit"}
 _BOILERPLATE = {
     "apply",
@@ -58,11 +78,14 @@ _INVITE_LEAD = "invited to apply to this job"
 _INVITE_END = "block this recruiter"
 _pending_state: tuple[str, str] | None = None
 _pending_replies: list[dict[str, str]] = []
+_pending_events: list[dict[str, Any]] = []
 
 
-def _provider(host: str | None) -> str | None:
+def _provider(
+    host: str | None, domains: dict[str, str] = _DOMAINS
+) -> str | None:
     normalized = str(host or "").lower().rstrip(".")
-    for domain, site in _DOMAINS.items():
+    for domain, site in domains.items():
         if normalized == domain or normalized.endswith(f".{domain}"):
             return site
     return None
@@ -75,14 +98,24 @@ def _state_key(host: str, user: str) -> str:
     return f"mail_alerts_uid:{mailbox}"
 
 
-def _search_criteria(days: int, now: datetime | None = None) -> str:
+def _any(keys: list[str]) -> str:
+    expression = keys[-1]
+    for key in reversed(keys[:-1]):
+        expression = f"OR {key} {expression}"
+    return expression
+
+
+def _search_criteria(
+    days: int, now: datetime | None = None, *, applications_only: bool = False
+) -> str:
     since = (now or datetime.now(timezone.utc)) - timedelta(days=max(0, days))
     date = f"{since.day:02d}-{month_abbr[since.month]}-{since.year}"
-    senders = [f'FROM "{domain}"' for domain in _DOMAINS]
-    expression = senders[-1]
-    for sender in reversed(senders[:-1]):
-        expression = f"OR {sender} {expression}"
-    return f"(SINCE {date} {expression})"
+    boards = [f'FROM "{domain}"' for domain in _DOMAINS]
+    if applications_only:
+        subjects = _any([f'SUBJECT "{word}"' for word in _APPLICATION_WORDS])
+        boards = [f"({_any(boards)} {subjects})"]
+    senders = [*boards, *(f'FROM "{domain}"' for domain in _HIRING_DOMAINS)]
+    return f"(SINCE {date} {_any(senders)})"
 
 
 def _require_ok(status: Any, operation: str) -> None:
@@ -354,9 +387,72 @@ def _invite_rows(message: Any, html: str, host: str) -> list[dict[str, Any]]:
 def _reply(message: Any, host: str) -> dict[str, str] | None:
     sender = parseaddr(message.get("From", ""))[1]
     subject = _text(message.get("Subject", ""))
-    if not _provider(sender.rpartition("@")[2]) or not _REPLY.search(subject):
+    if not _provider(
+        sender.rpartition("@")[2], _DOMAINS | _HIRING_DOMAINS
+    ) or not _REPLY.search(subject):
         return None
     return {"subject": subject[:160], "link": _mail_link(message, host)}
+
+
+def _application_event(
+    message: Any, host: str, rows: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Describe a mail about one of the owner's applications, else None."""
+    sender_name, sender = parseaddr(message.get("From", ""))
+    domain = sender.rpartition("@")[2]
+    board = _provider(domain)
+    provider = board or _provider(domain, _HIRING_DOMAINS)
+    subject = _text(message.get("Subject", ""))
+    if not provider or (
+        board and not any(word in subject.lower() for word in _APPLICATION_WORDS)
+    ):
+        return None
+    html = _html_part(message)
+    plain = None if html else message.get_body(preferencelist=("plain",))
+    text = application_mail.body_text(html, plain.get_content() if plain else None)
+    kind, unsure = application_mail.classify(subject, text)
+    if kind is None or (kind == "confirmation" and _REPLY.search(subject)):
+        return None  # A person's answer must be shown, not filed as a receipt.
+    company, title = application_mail.names(subject, text)
+    links: set[str] = set()
+    job_links: set[str] = set()
+    for anchor in BeautifulSoup(html or "", "lxml").find_all("a", href=True):
+        href = str(anchor["href"])
+        known = _job_url(href)
+        url = dedupe.normalize_job_url(known[0] if known else href)
+        if not url.startswith("https://"):
+            continue
+        bare = url.partition("?")[0]
+        links |= {url} if known else {url, bare}
+        if known or _JOB_LINK.search(url):
+            job_links.add(url if known else bare)
+    if company and not title:
+        # LinkedIn names the company in the subject and shows the job as a card.
+        name = dedupe.normalize_company(company)
+        cards = [
+            row for row in rows if dedupe.normalize_company(row["company"]) == name
+        ]
+        if len(cards) == 1:
+            title = cards[0]["title"]
+            job_links = links = {dedupe.normalize_job_url(cards[0]["job_url"])}
+    identity = _text(message.get("Message-ID", "")) or "\0".join(
+        [sender, _text(message.get("Date", "")), subject]
+    )
+    return {
+        "key": hashlib.sha256(identity.encode()).hexdigest()[:24],
+        "provider": provider,
+        "kind": kind,
+        "unsure": unsure,
+        "stage": application_mail.stage(subject, text),
+        "company": company,
+        "title": title,
+        "sender": sender_name,
+        "links": sorted(links)[:200],
+        "job_links": sorted(job_links),
+        "at": _posted_at(message),
+        "subject": subject[:160],
+        "link": _mail_link(message, host),
+    }
 
 
 def _rows(message: Any, host: str = DEFAULT_HOST) -> list[dict[str, Any]]:
@@ -402,6 +498,70 @@ def _rows(message: Any, host: str = DEFAULT_HOST) -> list[dict[str, Any]]:
     return list(jobs.values())
 
 
+@contextmanager
+def _mailbox(timeout: int) -> Iterator[tuple[Any, str, str]]:
+    """Open INBOX readonly and yield it with its host and state key."""
+    user = os.environ.get("JOB_RADAR_SMTP_USER", "").strip()
+    password = os.environ.get("JOB_RADAR_SMTP_PASSWORD", "").replace(" ", "")
+    if not user or not password:
+        raise RuntimeError("IMAP credentials are not configured")
+    host = os.environ.get("JOB_RADAR_IMAP_HOST", "").strip() or DEFAULT_HOST
+    # imaplib does not verify the server's certificate unless told to.
+    mailbox = imaplib.IMAP4_SSL(
+        host, 993, ssl_context=ssl.create_default_context(), timeout=timeout
+    )
+    try:
+        try:
+            status, _data = mailbox.login(user, password)
+        except Exception:
+            raise RuntimeError("IMAP login failed") from None
+        _require_ok(status, "login")
+        status, _data = mailbox.select("INBOX", readonly=True)
+        _require_ok(status, "mailbox selection")
+        yield mailbox, host, _state_key(host, user)
+    finally:
+        try:
+            mailbox.logout()
+        except Exception:
+            pass
+
+
+def _search(mailbox: Any, criteria: str) -> list[int]:
+    status, values = mailbox.uid("search", None, criteria)
+    _require_ok(status, "search")
+    return sorted(
+        int(value) for value in b" ".join(values or []).split() if value.isdigit()
+    )
+
+
+def _parse(raw_message: bytes) -> Any:
+    return BytesParser(policy=policy.default).parsebytes(raw_message)
+
+
+def application_events(days: int) -> tuple[list[dict[str, Any]], int]:
+    """Read older application mails; the normal mail position stays untouched.
+
+    Returns the events, oldest first, and how many mails could not be read.
+    """
+    events: list[dict[str, Any]] = []
+    unread = 0
+    with _mailbox(60) as (mailbox, host, _state):
+        for uid in _search(mailbox, _search_criteria(days, applications_only=True)):
+            if _message_size(mailbox, uid) > MAX_MESSAGE_BYTES:
+                unread += 1
+                continue
+            raw_message = _message_bytes(mailbox, uid)
+            try:
+                message = _parse(raw_message)
+                if _authentic(message, host):
+                    event = _application_event(message, host, _rows(message, host))
+                    if event:
+                        events.append(event)
+            except Exception:  # noqa: BLE001 - one odd mail must not stop the rest
+                unread += 1
+    return sorted(events, key=lambda event: event["at"] or ""), unread
+
+
 def scrape(
     settings: dict[str, Any],
     _session: requests.Session,
@@ -411,44 +571,18 @@ def scrape(
     global _pending_state
     _pending_state = None
     _pending_replies.clear()
-    user = os.environ.get("JOB_RADAR_SMTP_USER", "").strip()
-    password = os.environ.get("JOB_RADAR_SMTP_PASSWORD", "").replace(" ", "")
-    if not user or not password:
-        raise RuntimeError("IMAP credentials are not configured")
-    host = os.environ.get("JOB_RADAR_IMAP_HOST", "").strip() or DEFAULT_HOST
-    state_key = _state_key(host, user)
-    saved_validity, saved_uid = _saved_state(state_key)
-
-    # imaplib does not verify the server's certificate unless told to.
-    mailbox = imaplib.IMAP4_SSL(
-        host, 993, ssl_context=ssl.create_default_context(), timeout=timeout
-    )
+    _pending_events.clear()
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     checked = 0
-    try:
-        try:
-            status, _data = mailbox.login(user, password)
-        except Exception:
-            raise RuntimeError("IMAP login failed") from None
-        _require_ok(status, "login")
-        status, _data = mailbox.select("INBOX", readonly=True)
-        _require_ok(status, "mailbox selection")
+    with _mailbox(timeout) as (mailbox, host, state_key):
+        saved_validity, saved_uid = _saved_state(state_key)
         validity = _uidvalidity(mailbox)
         last_uid = saved_uid if validity == saved_validity else 0
-        status, values = mailbox.uid(
-            "search",
-            None,
-            _search_criteria(int(settings.get("max_posting_age_days", 14))),
-        )
-        _require_ok(status, "search")
-        uids = sorted(
-            int(value)
-            for value in b" ".join(values or []).split()
-            if value.isdigit() and int(value) > last_uid
-        )[:MAX_MESSAGES]
+        criteria = _search_criteria(int(settings.get("max_posting_age_days", 14)))
+        uids = [uid for uid in _search(mailbox, criteria) if uid > last_uid]
         processed_uid = last_uid
-        for uid in uids:
+        for uid in uids[:MAX_MESSAGES]:
             try:
                 size = _message_size(mailbox, uid)
                 if size > MAX_MESSAGE_BYTES:
@@ -466,13 +600,17 @@ def scrape(
                 errors.append(f"UID {uid} exceeded the message size limit")
                 continue
             try:
-                message = BytesParser(policy=policy.default).parsebytes(raw_message)
+                message = _parse(raw_message)
                 if not _authentic(message, host):
                     processed_uid = uid
                     continue
-                rows.extend(_rows(message, host))
+                found = _rows(message, host)
+                rows.extend(found)
+                event = _application_event(message, host, found)
                 reply = _reply(message, host)
-                if reply:
+                if event:
+                    _pending_events.append(event)
+                elif reply:
                     _pending_replies.append(reply)
             except Exception as exc:
                 errors.append(f"UID {uid} parse failed: {type(exc).__name__}")
@@ -484,11 +622,6 @@ def scrape(
             state_key,
             json.dumps({"uidvalidity": validity, "uid": processed_uid}),
         )
-    finally:
-        try:
-            mailbox.logout()
-        except Exception:
-            pass
 
     unique: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -500,6 +633,16 @@ def scrape(
     # An empty mailbox is normal and must not look like a blocked source.
     result.attrs["checked"] = max(1, checked)
     return result
+
+
+def pending_events() -> list[dict[str, Any]]:
+    """Return the application mails read since the last commit, oldest first."""
+    return list(_pending_events)
+
+
+def add_reply(event: dict[str, Any]) -> None:
+    """List a mail that matched no recorded application with the other replies."""
+    _pending_replies.append({"subject": event["subject"], "link": event["link"]})
 
 
 def format_replies() -> list[str]:
@@ -520,6 +663,7 @@ def commit_uids() -> None:
     """Persist the staged mailbox checkpoint after returned jobs are stored."""
     global _pending_state
     _pending_replies.clear()
+    _pending_events.clear()
     if _pending_state:
         scrape_state.set_runtime_value(*_pending_state)
         _pending_state = None

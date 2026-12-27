@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import dedupe, document_library, notifier, resume_profile, storage
+from . import dedupe, document_library, funnel, notifier, resume_profile, storage
 
 DATABASE_PATH = dedupe.DATABASE_PATH
 ACTIVE_STATUSES = {
@@ -28,6 +28,9 @@ STATUS_ALIASES = {
 VALID_CHANNELS = {
     "cold", "referral", "recruiter_outreach",
     "hiring_manager_outreach", "agency", "other",
+    # Applications recorded from mail carry the site that confirmed them.
+    "linkedin", "naukri", "indeed", "instahyre", "cutshort", "hirist", "foundit",
+    "wellfound", "greenhouse", "ashby", "lever", "workday", "smartrecruiters",
 }
 VALID_REJECTION_REASONS = {
     "role_filled", "experience", "skills", "location", "work_authorization",
@@ -200,6 +203,23 @@ def set_status(
     finally:
         connection.close()
     return ApplicationChange(job_id=job_id, status=normalized)
+
+
+def advance_status(
+    job_id_or_prefix: str, status: str, *, now: datetime | None = None
+) -> ApplicationChange | None:
+    """Set a later stage, or return None instead of moving backwards."""
+    job_id = dedupe.resolve_job_id(job_id_or_prefix)
+    connection = _connect()
+    try:
+        row = connection.execute(
+            "SELECT status FROM applications WHERE job_id = ?", (job_id,)
+        ).fetchone()
+    finally:
+        connection.close()
+    if row and not funnel.advances(str(row[0]), status):
+        return None
+    return set_status(job_id, status, now=now)
 
 
 def update_details(
@@ -564,6 +584,12 @@ def _callback_reply(data: str, callback_id: str = "") -> str | None:
             change = mark_applied(job_id)
             prefix = "Application saved" if change.created else "Already tracked"
             return f"{prefix}: {change.job_id[:12]}"
+        if action.startswith("stage_"):
+            stage = action.removeprefix("stage_")
+            moved = advance_status(job_id, stage) if stage in VALID_STATUSES else None
+            if moved is None:
+                return "Not changed: the application is already past that stage."
+            return f"Status updated: {moved.job_id[:12]} → {moved.status}"
         if action == "contacted":
             change = mark_contacted(job_id)
             return f"Contact updated: {change.job_id[:12]}"

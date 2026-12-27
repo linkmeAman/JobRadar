@@ -16,6 +16,15 @@ STAGE_ORDER = [
 ]
 
 
+def advances(current: str, new: str) -> bool:
+    """Whether a mail may move an application from one stage to the other."""
+    if current == "ghosted":  # The company answered after all.
+        return new != "submitted"
+    if current in {"offer", "rejected", "withdrawn"}:
+        return False
+    return STAGE_ORDER.index(new) > STAGE_ORDER.index(current)
+
+
 def _connection() -> sqlite3.Connection:
     return storage.connect(dedupe.DATABASE_PATH)
 

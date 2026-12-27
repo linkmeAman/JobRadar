@@ -26,6 +26,7 @@ from . import (
     enrich,
     environment,
     job_filters,
+    mail_applications,
     market,
     matcher,
     notifier,
@@ -631,10 +632,11 @@ def run(
                 "success", "partial_success"
             }:
                 try:
+                    mail_applications.process(mail_alerts.pending_events())
                     for text in mail_alerts.format_replies():
                         notifier.send_text(text)
                     mail_alerts.commit_uids()
-                except RuntimeError as exc:
+                except (RuntimeError, sqlite3.Error) as exc:
                     # Not committed, so the next run reads and sends them again.
                     logging.error("mail_replies=failed error=%s", exc)
             application_queued_count = len(
@@ -895,6 +897,13 @@ def _maybe_send_provider_alert(
             logging.error("provider_recovery_alert=failed error=%s", exc)
 
 
+def _mail_days(value: str) -> int:
+    days = int(value)
+    if not 1 <= days <= 180:
+        raise argparse.ArgumentTypeError("use 1 to 180 days")
+    return days
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="job-radar", description="Resume-aware job scraping"
@@ -934,6 +943,12 @@ def _parser() -> argparse.ArgumentParser:
         "--retry-application",
         metavar="JOB_ID",
         help="requeue a needs-review, failed, or cancelled application",
+    )
+    parser.add_argument(
+        "--record-mail-applications",
+        type=_mail_days,
+        metavar="DAYS",
+        help="record applications from older mail once; with --dry-run only count",
     )
     return parser
 
@@ -982,6 +997,18 @@ def main(argv: Sequence[str] | None = None) -> None:
                     processed_item["attempts"],
                 )
             )
+        return
+    if args.record_mail_applications:
+        environment.load_env_file()
+        # No search may alert or run rules on a job that is being recorded.
+        with run_lock.single_instance():
+            mail_counts = mail_applications.backfill(
+                args.record_mail_applications, dry_run=args.dry_run
+            )
+        for (provider, outcome), count in sorted(mail_counts.items()):
+            print(f"mail_applications provider={provider} {outcome}={count}")
+        if not mail_counts:
+            print("mail_applications none=0")
         return
     if args.feedback:
         job_id, label = args.feedback
