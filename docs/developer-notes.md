@@ -80,6 +80,8 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | To change | Edit | Tests |
 |---|---|---|
 | Which jobs count as a match | `matcher.py`, `matching:` in `config.yaml` | `test_matcher.py` |
+| Repeat alerts, reposts | `market.skip_repeat_alerts`, `market._reposted` | `test_market.py` |
+| Fee and chat-only warnings | `opportunity.py` | `test_opportunity.py` |
 | What is sent instantly | `market.urgent_jobs`, `notifications.urgent_priority` | `test_market.py`, `test_main.py` |
 | Email look or transport | `emailer.py` | `test_emailer.py` |
 | LinkedIn or Indeed searches | `search_generator.py`, `scraper.py` | `test_search_generator.py`, `test_scraper.py` |
@@ -107,6 +109,7 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | Instant alerts start at priority 50 | An hour-old LinkedIn "Backend Engineer" without a description scores 50 (59 if remote), so the former 60 held it until 09:00. History shows at most 7 such jobs a day. |
 | The digest covers everything waiting, up to 50 | It used to send 8 a day while unsent jobs expired after 7 days; the first run alone left 80 waiting. Telegram lists 8, the email lists all. |
 | Two LinkedIn searches and at most four job pages per run | Searches worked; job pages returned 429 quickly in every full test. A refusal pauses pages for 120 minutes, growing to 720. |
+| Missing descriptions are retried for 72 hours | In two days 90 of 107 matched LinkedIn jobs had no description, and 52 undescribed India jobs scored 5 with a cut of 6. Job pages pause for 2-12 hours after a refusal, so the first run rarely gets the text. |
 | Plain HTTP for Hirist, embedded JSON for Cutshort | Both return everything without a browser, which was the largest memory cost. |
 | Gmail SMTP | Free, no domain needed, 500 mails a day. Resend (100 a day) and Brevo (300 a day) are fallbacks. |
 | Dashboard refreshes one view every 60 s | It previously made 12 requests every 10 s. |
@@ -144,6 +147,8 @@ Measured whole runs: 71 s, 15 s CPU with every source due; 8 s, 0.9 s CPU,
 
 - An empty result is not proof of success. JobSpy logs an error and returns no
   rows, so `scraper.py` reads those logged errors as failures.
+- JobSpy adds the running total to its LinkedIn offset, so one call for 30 results
+  skips 20-29. `scraper._linkedin_slices` asks for 20 at a time.
 - Mock with `autospec=True`. A plain mock hid a call with missing arguments.
 - `.env` holds two `JOB_RADAR_RESUME_PATHS` lines. Renaming the PDF means
   changing both.
