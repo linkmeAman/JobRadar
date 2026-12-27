@@ -201,7 +201,7 @@ class WebStateTests(unittest.TestCase):
             self.assertEqual(updated["application_status"], "recruiter_screen")
             self.assertIsNotNone(updated["last_contact"])
             with urlopen(f"{base_url}/") as response:
-                self.assertIn(b"Run scraper", response.read())
+                self.assertIn(b"Check for new jobs", response.read())
         finally:
             web_server.shutdown()
             web_server.server_close()
@@ -333,11 +333,12 @@ class WebStateTests(unittest.TestCase):
         thread.start()
         base_url = f"http://{web_server.server_address[0]}:{web_server.server_address[1]}"
 
-        def listed() -> dict:
-            with urlopen(f"{base_url}/api/unfinished") as response:
+        def listed(query: str = "") -> dict:
+            with urlopen(f"{base_url}/api/unfinished{query}") as response:
                 return json.loads(response.read())
 
         try:
+            self.assertEqual(len(listed("?limit=500")["items"]), 4)
             page = listed()
             self.assertEqual(page["total"], 4)
             self.assertEqual(
@@ -373,13 +374,11 @@ class WebStateTests(unittest.TestCase):
 
     def test_static_ui_exposes_opportunity_and_queue_controls(self) -> None:
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertIn("Application queue", html)
-        self.assertIn("Opportunity", html)
+        self.assertEqual(html.count("window.prompt("), 1)
+        self.assertNotIn("window.confirm(", html)
         self.assertIn("Prepare application", html)
         self.assertIn("/api/application-queue", html)
         self.assertIn("Job description", html)
-        self.assertIn("Description saved", html)
-        self.assertIn("job.description", html)
         self.assertIn("What Job Radar reads from your CV", html)
         self.assertIn('id="useAsCv" type="checkbox" checked', html)
         for view in (

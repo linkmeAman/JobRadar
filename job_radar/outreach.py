@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -47,6 +48,16 @@ def _referrals(company: str, opening: str, job_url: str) -> list[dict[str, str]]
     ]
 
 
+def _follow_up(opening: str, applied_at: str) -> str:
+    """Ask about an application with nothing but its recorded facts."""
+    date = datetime.fromisoformat(applied_at).astimezone()
+    return (
+        f"Hello,\n\nI applied for {opening} on {date.day} {date:%B %Y}. "
+        "I am still interested in the role. "
+        "Could you tell me where my application stands?\n\n[Your name]"
+    )
+
+
 def draft(job_id_or_prefix: str, resume_skills: Iterable[str]) -> dict[str, Any]:
     """Name only skills that both the posting and the owner's resume contain."""
     job_id = market.resolve_market_job_id(job_id_or_prefix)
@@ -55,6 +66,11 @@ def draft(job_id_or_prefix: str, resume_skills: Iterable[str]) -> dict[str, Any]
         title, company, description, job_url = connection.execute(
             "SELECT title, company, description, job_url FROM market_jobs"
             " WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        application = connection.execute(
+            "SELECT applied_at FROM applications"
+            " WHERE job_id = ? AND status != 'planned'",
             (job_id,),
         ).fetchone()
     finally:
@@ -95,6 +111,7 @@ def draft(job_id_or_prefix: str, resume_skills: Iterable[str]) -> dict[str, Any]
             f"\n\n{_QUESTION}\n\n[Your name]"
         ),
         "short_message": short,
+        "follow_up": _follow_up(opening, application[0]) if application else None,
         "referrals": _referrals(company, opening, str(job_url or "")),
         "contacts": _contacts(str(description or "")),
         "people_search_url": (

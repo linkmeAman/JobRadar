@@ -172,11 +172,12 @@ phone: the bottom bar and **More**) opens these views:
   skills your CV has, and can be opened, prepared, saved, skipped, or marked as
   applied. "Finish these" lists saved and prepared jobs you have not applied to.
 - **All jobs** holds every stored job, with job-state and application-state
-  filters, sorting by newest/match/company, pagination, and a details dialog.
-  Each row can be activated/deactivated, prepared for application, moved
-  through the canonical hiring stages, and marked as contacted.
-- **Applications** shows the hiring funnel, evidence packets, review-gated
-  queue, tracked applications, and follow-ups due.
+  filters, sorting by newest/match/company, and pagination. A row opens the job
+  in a panel on the right.
+- **Applications** has six tabs: To finish, Follow up, Waiting for a reply,
+  Interviews, Closed, and Results. An application needs a follow-up on the date
+  you set, or after 7 days without contact. Results counts applications,
+  replies, interviews, and offers, and shows percentages from 10 applications.
 - **Automations** runs saved filters on new jobs: alert, save, prepare, or hide.
   A preview shows which current jobs match. Nothing is ever submitted for you.
 - **Add a job** reads a screenshot, PDF, Word, Markdown, or text file, or pasted
@@ -188,8 +189,8 @@ phone: the bottom bar and **More**) opens these views:
   decide which terms can affect scraping and matching. A PDF uploaded with “Use
   as my CV” replaces the configured resume, and the page shows what Job Radar
   reads from it.
-- **Sources** shows each source's state, scraper runs, and every manual UI
-  trigger, including errors.
+- **Sources** shows each source's state and, in a second tab, every search with
+  its result or error.
 
 Inbox and All jobs share one search field and the filters Source, Work, Skills,
 Fit, Experience, Date, and Salary listed. They are kept in the page address, so
@@ -197,19 +198,19 @@ reload, Back, and bookmarks keep them; “Automate this search” turns them int
 rule. In the Inbox, `j`/`k` move, `o` opens, `p` prepares, `m` drafts a message,
 `s` saves, `x` skips, `a` marks as applied, and `/` goes to search.
 
-Application details can be saved from the job dialog: notes, follow-up date,
-interview date, resume version, channel, and rejection reason. The dashboard
-retains delivery metrics and adds recruiter-screen and stage conversion data.
+The job panel shows the overview, the description, and, once you applied, the
+application: stage, notes, follow-up date, and interview date. “Prepare” opens a
+wider panel with three steps: resume, introduction, and requirements. Open tabs
+and panels are part of the page address, so reload and Back work there too.
 
 Every evaluated listing is stored before resume filtering. Requirement
 extraction is local, token-aware, evidence-backed, and versioned. Alerts
 go to Telegram and, when configured, [email](docs/operations.md#email-alerts).
 Fresh, eligible jobs at priority 60+ from any source alert immediately;
 the rest go into the 09:00 and 18:00 Asia/Kolkata digests. Every search reads the newest page
-and looks back only to its last success. In Sources, `new alerts` means new
-notification identities, while `sent jobs` means listings accepted by
-Telegram; existing matched listings can therefore produce `new alerts 0` while
-still being stored and shown in the Inbox.
+and looks back only to its last success. In Sources, “new” counts jobs not
+alerted before, while “sent to you” counts jobs accepted by Telegram; a search
+can therefore show “0 new” while its matches are stored and shown in the Inbox.
 
 Start it from the repository root:
 

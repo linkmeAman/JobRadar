@@ -1002,7 +1002,7 @@ def skills(window: int = 30, role: str | None = None) -> dict[str, Any]:
         ).fetchall()
     finally:
         connection.close()
-    items = [{"term": row[0], "category": row[1], "requirement_type": row[2], "postings": int(row[3]), "companies": int(row[4]), "posting_frequency": round(int(row[3])/denominator, 4) if denominator else 0.0} for row in rows]
+    items = [{"term": row[0], "label": display_name(row[0]), "searchable": row[0] in TAXONOMY, "category": row[1], "requirement_type": row[2], "postings": int(row[3]), "companies": int(row[4]), "posting_frequency": round(int(row[3])/denominator, 4) if denominator else 0.0} for row in rows]
     return {**stats, "items": items}
 
 

@@ -585,7 +585,7 @@ def unfinished(limit: int = 3) -> dict[str, Any]:
             ORDER BY COALESCE(t.updated_at, p.updated_at) DESC, m.job_id
             LIMIT ?
             """,
-            (limit,),
+            (max(1, min(limit, 50)),),
         ).fetchall()
     finally:
         connection.close()
@@ -723,6 +723,8 @@ def queue_trigger(executor: ThreadPoolExecutor) -> int:
 
 class JobRadarServer(ThreadingHTTPServer):
     daemon_threads = True
+    # A view asks several things at once; the default of 5 drops some on a busy computer.
+    request_queue_size = 64
 
     def __init__(self, address: tuple[str, int]):
         self.trigger_executor = ThreadPoolExecutor(max_workers=1)
@@ -933,7 +935,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/unfinished":
                 if not self._guard():
                     return
-                self._json(unfinished())
+                query = parse_qs(parsed.query)
+                self._json(unfinished(int(query.get("limit", [3])[0])))
             elif parsed.path == "/api/sources":
                 if not self._guard():
                     return
