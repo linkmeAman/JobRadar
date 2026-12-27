@@ -8,6 +8,8 @@ overview; these documents explain the contracts behind it.
 
 - [Developer notes](developer-notes.md): start here before changing code:
   decisions with evidence, known blocked sources, traps, and the backlog.
+- [Market research and next steps](market-research.md): what raises interview
+  rates, how other tools work, and what to build next.
 - [Architecture](architecture.md): components, run sequence, state transitions,
   and failure boundaries.
 - [Configuration](configuration.md): every YAML section, environment override,

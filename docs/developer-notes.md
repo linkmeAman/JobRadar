@@ -128,6 +128,10 @@ area so agents can run together, and review every result before merging.
 
 ## Plan
 
+The current order, with the research behind it, is in
+[market research and next steps](market-research.md). The table below records the
+first rebuild.
+
 Rule for each step: build it off or unnoticed, prove it offline, check it once
 against the real source, then switch it on.
 

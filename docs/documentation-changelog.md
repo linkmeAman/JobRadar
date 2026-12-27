@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — Better mails and an application plan
+
+- Added `market-research.md`: how other tools work, what raises interview rates,
+  crawler choice, the mail check, and the ordered next steps.
+- Documented `other_stack_title_terms`, `years_of_experience`, India-remote
+  LinkedIn searches, and Telegram commands moving to the application worker.
+
 ## 2026-12-27 — Early alerts, email, and more sources
 
 - Documented newest-page searching, description enrichment, 418 company boards,

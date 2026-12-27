@@ -10,13 +10,13 @@ the linked page.
 |---|---|---|
 | Referrals beat cold applications ✔ | 40% of referred candidates reach an interview, 3% of inbound ones ([Ashby, 38M applications](https://www.ashbyhq.com/talent-trends-report/reports/referrals)) | Correlation; employers trust referred people more |
 | Employer sites beat job boards ✔ | 6.42% against 3.82% ([Huntr, Q2 2026](https://huntr.co/research/job-search-trends-q2-2026)) | Self-reported, mostly North America |
-| Tailored resumes do better ✔ | 5.71% against 3.09% (same report) | The gap "narrows sharply" for the same person |
-| Mass applying does worse ✔ | 2.86% per application above 100, 8.12% for 11–20 (same report) | People who succeed early stop applying |
+| Tailored resumes go with more interviews ✔ | 5.71% against 3.09% (same report) | "Tailored" means rewritten with Huntr's own tool, and the gap "narrows sharply" for the same person |
+| Heavy applicants get fewer interviews per application ✔ | 2.86% above 100 applications, 8.12% for 11–20 (same report) | Not proof that applying less gives more interviews; people who succeed early stop |
 | Early applications do better | About 3 times the invitations within 7 days ([SwiftHunts](https://swifthunts.com/blog/apply-in-the-first-week-what-nearly-19000-job-applications-say-about-timing)) | A vendor's own data |
 
 No independent study shows that mass auto-applying beats targeted applying, and
-no reliable figures exist for backend engineers in India. Use the dashboard's
-Results page to learn from your own applications.
+we found no reliable figures for backend engineers in India. Record every
+application in the dashboard, so your own results can answer this.
 
 ## Tools other people use
 
@@ -28,7 +28,7 @@ Results page to learn from your own applications.
 | [Auto_job_applier_linkedIn](https://github.com/GodsScion/Auto_job_applier_linkedIn) | LinkedIn Easy Apply bot | Free, MIT | Avoid: account risk |
 | [Simplify](https://simplify.jobs) | Browser extension that fills forms; you submit | Free autofill | **Use it beside Job Radar** |
 | [Huntr](https://huntr.co), [Teal](https://www.tealhq.com) | Tracker and autofill | Free tiers | Job Radar already tracks |
-| [The Anti Job Board](https://www.theantijobboard.com/pricing) | Startup roles, hiring lead's email, drafted mail | $33.99 a month | Job Radar drafts the message for free |
+| [The Anti Job Board](https://www.theantijobboard.com/pricing) | Startup roles, a named hiring lead with work email, drafted mail | $33.99 a month | Job Radar drafts a message and links to a people search, but does not find the person or their email |
 
 LinkedIn forbids unauthorized tools that "scrape, modify the appearance of, or
 automate activity" and may restrict the account ✔
@@ -55,20 +55,39 @@ of the tools below is shown to solve those, and all of them cost more memory.
 LinkedIn detail pages (429) get fewer, better-chosen requests. Naukri and
 Instahyre are best covered by their own job-alert emails.
 
-## Next steps, ranked by likely interviews for the effort and risk
+## Next steps, in order
+
+An independent review agreed on the main point: about 60 matches arrived in the first day
+and no application has ever been recorded. More matches add little until that
+changes.
 
 | # | Step | State |
 |---|---|---|
-| 1 | Only send jobs you can take: keep LinkedIn's real location, drop other stacks, recognise "Golang Engineer" and "Back End Developer" | Built 27 December 2026 |
-| 2 | Short mails: 10 full cards, the rest as a list, at most 2 instant alerts a day per company | Built 27 December 2026 |
-| 3 | A message to the hiring team and a people-search link in every alert, for referrals | Built 27 December 2026 |
-| 4 | Telegram buttons answered in about 30 seconds instead of 15 minutes | Built 27 December 2026 |
-| 5 | Follow-up text in the 7-day reminder | Built 27 December 2026 |
-| 6 | Tailored resume per job | Built; **waits for the owner** to mark true bullets in `resumes/facts.yaml` |
-| 7 | Read job-alert mails (Naukri, Instahyre, LinkedIn) | Built, off; **waits for the owner's permission** |
-| 8 | Recognise replies, rejections, and interview invitations in the inbox and update the application | After step 7 |
-| 9 | Fill Ashby and Lever forms, stopping before Submit | After step 6 |
-| 10 | More company boards: Workable, Recruitee XML, Teamtailor RSS; Workday only as a small trial because its route is undocumented | When steps 1–5 have run for a week. Keep a source only if it brings at least 3 matches a week that no other source has |
+| 1 | Send only jobs you can take, and stop missing good ones ([evidence](#what-the-mail-check-found)) | Built 27 December 2026 |
+| 2 | Short mails, a message to the hiring team, people-search link, fast Telegram buttons, follow-up text | Built 27 December 2026 |
+| 3 | A short path from alert to "I applied", with unfinished applications kept in view | Built 27 December 2026 |
+| 4 | Apply to three suitable jobs and record them | **Owner**, now; do not wait for later steps |
+| 5 | Tailored resume per job | Built; **owner** marks the true bullets in `resumes/facts.yaml` |
+| 6 | Read job-alert mails (Naukri, Instahyre, LinkedIn) | Built, off; **needs the owner's permission** and a check on real mails |
+| 7 | Recognise replies, rejections, and interview invitations, and update the application | After step 6 |
+| 8 | Form filling on Ashby and Lever | Use Simplify's free extension first. The Greenhouse worker runs without a window and closes it, so stopping before Submit needs a visible browser handed to the owner |
+| 9 | More boards: Workable, Recruitee XML, Teamtailor RSS; Workday only as a trial, because its route is undocumented | After a week of data. Keep a source only if it brings at least 3 matches a week that no other source has |
 
 Not planned: automatic connection requests or messages, Naukri bots, CAPTCHA
 solving, proxies, and sending cold mail without review.
+
+## What the mail check found
+
+Checked on 27 December 2026 against the 60 jobs sent in the first day and 2,806
+stored jobs.
+
+| Problem | Evidence | Fix |
+|---|---|---|
+| US-only jobs sent as instant alerts | JobSpy drops LinkedIn locations without a comma, such as "United States" | `scraper._linkedin_location` keeps them; a remote LinkedIn job counts only where it is posted |
+| Searches spent on jobs you cannot take | LinkedIn searches without a location: 712 jobs seen, 1 in India. "India" and remote: 20 of 20 in India | One India-remote search per role |
+| Good jobs missed | "Golang Engineer", "Python Developer", and "Back End Developer" had no role score | Added; 30 stored jobs now match, 27 no longer do |
+| Off-target roles | Technical Trainer, Game Developer, test and security roles matched on skills alone | A title needs a target role; `other_stack_title_terms` |
+| One employer, four alerts in an hour | A reposting account on LinkedIn | At most 2 instant alerts a day per company |
+| Unreadable cards | A location listing more than 200 countries | "India + N more places" |
+| Button taps could block each other | Telegram refuses late answers, and the failed tap was retried forever | The worker reads taps every 30 seconds and falls back to a message |
+| A job seeker listed as a job | A profile posted in the Hacker News hiring thread | Skipped |
