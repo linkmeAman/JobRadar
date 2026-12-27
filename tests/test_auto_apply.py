@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -29,6 +30,9 @@ class AutoApplyTests(unittest.TestCase):
         }
         dedupe.filter_new(pd.DataFrame([self.job]))
         self.job_id = dedupe.job_id_for(pd.Series(self.job))
+        notices = patch.object(auto_apply.notifier, "send_text", autospec=True)
+        self.send_text = notices.start()
+        self.addCleanup(notices.stop)
 
     def _approved_packet(self) -> None:
         market_job = market.add_action_scores(
@@ -232,3 +236,66 @@ class AutoApplyTests(unittest.TestCase):
         self.assertNotIn("555", message)
         self.assertNotIn("token=secret", message)
         self.assertTrue(reference.startswith("app-"))
+
+    def test_stopped_application_sends_one_notice_with_reason_and_link(self) -> None:
+        self._approved_packet()
+        auto_apply.queue_job(self.job_id)
+        settings = {"autonomous": {"enabled": True, "max_attempts": 1}}
+        self.send_text.side_effect = RuntimeError("Telegram is down")
+        auto_apply.process_one(
+            settings,
+            submitter=lambda *_: auto_apply.SubmissionResult(
+                "needs_review", "unknown required application question: visa"
+            ),
+        )
+        self.send_text.side_effect = None
+        auto_apply.process_one(settings)
+        auto_apply.process_one(settings)
+
+        self.assertEqual(self.send_text.call_count, 2)  # One failed, one delivered.
+        text = self.send_text.call_args.args[0]
+        self.assertIn("unknown required application question: visa", text)
+        self.assertIn("https://boards.greenhouse.io/acme/jobs/123", text)
+        self.assertNotIn("already have been sent", text)
+
+        auto_apply.retry_job(self.job_id)
+        auto_apply.process_one(
+            settings, submitter=lambda *_: auto_apply.SubmissionResult("retry", "down")
+        )
+        self.assertEqual(self.send_text.call_count, 3)
+        self.assertIn("failed", self.send_text.call_args.args[0])
+
+    def test_started_submission_keeps_its_fence_after_review(self) -> None:
+        self._approved_packet()
+        auto_apply.queue_job(self.job_id)
+
+        def clicked(item, _settings):
+            auto_apply.mark_submission_started(self.job_id, item["attempts"])
+            return auto_apply.SubmissionResult("needs_review", "no answer")
+
+        auto_apply.process_one({"autonomous": {"enabled": True}}, submitter=clicked)
+
+        self.assertTrue(auto_apply.submission_may_have_started(self.job_id))
+        self.assertIn("already have been sent", self.send_text.call_args.args[0])
+
+    def test_old_attempts_without_a_fence_are_read_from_their_message(self) -> None:
+        self._approved_packet()
+        for message, started in (
+            ("application submission confirmation was not verified", True),
+            ("browser timeout: Timeout 30000ms exceeded", True),
+            ("resume upload control is missing", False),
+        ):
+            with self.subTest(message=message):
+                connection = storage.connect(dedupe.DATABASE_PATH)
+                with connection:
+                    connection.execute("DELETE FROM application_attempts")
+                    connection.execute(
+                        """INSERT INTO application_attempts
+                               (job_id, attempt_number, status, message, created_at)
+                           VALUES (?, 1, 'needs_review', ?, '2026-08-22')""",
+                        (self.job_id, message),
+                    )
+                connection.close()
+                self.assertEqual(
+                    auto_apply.submission_may_have_started(self.job_id), started
+                )

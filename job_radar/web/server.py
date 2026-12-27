@@ -1075,7 +1075,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self._guard(mutating=True):
                 return
             try:
-                packet = application_packets.approve_packet(parts[2])
+                packet = application_packets.approve_packet(
+                    parts[2], main.load_config().get("applications") or {}
+                )
                 _audit("application_packet_approved", packet["job_id"], {"packet_id": packet["packet_id"]})
                 self._json(packet, HTTPStatus.ACCEPTED)
             except (ValueError, sqlite3.Error) as exc:

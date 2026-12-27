@@ -13,11 +13,19 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
 
-from . import application_packets, application_tracker, dedupe, scrape_state, storage
+from . import (
+    application_packets,
+    application_tracker,
+    dedupe,
+    notifier,
+    scrape_state,
+    storage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +70,38 @@ def _safe_error(message: str) -> tuple[str, str]:
 def _failure_result(status: str, message: str, **kwargs: Any) -> SubmissionResult:
     safe_message, error_ref = _safe_error(message)
     return SubmissionResult(status, safe_message, error_ref=error_ref, **kwargs)
+
+
+def form_filler_supports(url: Any, settings: dict[str, Any]) -> bool:
+    """Whether the browser worker may fill in the form behind this link."""
+    allowed = {
+        str(value).strip().lower()
+        for value in (settings.get("playwright") or {}).get(
+            "allowed_hosts", ["boards.greenhouse.io", "job-boards.greenhouse.io"]
+        )
+    }
+    parsed = urlsplit(str(url or "").strip())
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() in allowed
+
+
+def submission_may_have_started(job_id: str) -> bool:
+    """Whether an unfinished attempt may already have reached the employer."""
+    connection = _connect()
+    try:
+        # Rows finished by older versions lost the fence but kept the message.
+        return bool(
+            connection.execute(
+                """SELECT 1 FROM application_queue
+                   WHERE job_id = ? AND submission_started_at IS NOT NULL
+                   UNION ALL
+                   SELECT 1 FROM application_attempts
+                   WHERE job_id = ? AND status = 'needs_review'
+                     AND (message LIKE 'browser %' OR message LIKE '%submission%')""",
+                (job_id, job_id),
+            ).fetchone()
+        )
+    finally:
+        connection.close()
 
 
 def queue_job(
@@ -501,7 +541,9 @@ def _finish(
                 UPDATE application_queue
                 SET status = ?, available_at = ?, claimed_at = NULL,
                     claim_token = NULL,
-                    submission_started_at = NULL,
+                    submission_started_at = CASE
+                        WHEN ? IN ('needs_review', 'failed')
+                        THEN submission_started_at END,
                     last_error = ?, external_id = COALESCE(?, external_id),
                     updated_at = ?
                 WHERE job_id = ? AND status = 'processing'
@@ -510,6 +552,7 @@ def _finish(
                 (
                     status,
                     available_at,
+                    status,
                     last_error,
                     result.external_id,
                     now.isoformat(),
@@ -647,6 +690,53 @@ def submit_webhook(item: dict[str, Any], settings: dict[str, Any]) -> Submission
     )
 
 
+def send_review_notices(*, now: datetime | None = None) -> int:
+    """Tell the owner once about each attempt that stopped and needs them."""
+    current = now or _now()
+    connection = _connect()
+    sent = 0
+    try:
+        # A day is enough to retry a failed send without repeating old history.
+        rows = connection.execute(
+            """SELECT q.job_id, q.status, q.last_error, s.title, s.company,
+                      m.job_url,
+                      COALESCE((SELECT MAX(attempt_id) FROM application_attempts a
+                                WHERE a.job_id = q.job_id), 0) AS attempt
+               FROM application_queue q JOIN seen_jobs s ON s.job_id = q.job_id
+               LEFT JOIN market_jobs m ON m.job_id = q.job_id
+               WHERE q.status IN ('needs_review', 'failed') AND q.updated_at >= ?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM application_events e
+                     WHERE e.job_id = q.job_id AND e.event_type = 'review_notice'
+                       AND e.note = CAST(attempt AS TEXT))""",
+            ((current - timedelta(days=1)).isoformat(),),
+        ).fetchall()
+        for job_id, status, reason, title, company, url, attempt in rows:
+            head = "failed" if status == "failed" else "needs you"
+            lines = [
+                f"✋ Application {head}: {title} — {company}",
+                f"Reason: {reason or status}",
+            ]
+            if submission_may_have_started(job_id):
+                lines.append("It may already have been sent, so check before applying.")
+            if url:
+                lines.append(f"🔗 {url}")
+            notifier.send_text("\n".join(lines))
+            with connection:
+                connection.execute(
+                    """INSERT INTO application_events
+                           (job_id, event_type, note, occurred_at)
+                       VALUES (?, 'review_notice', ?, ?)""",
+                    (job_id, str(attempt), current.isoformat()),
+                )
+            sent += 1
+    except (RuntimeError, sqlite3.Error) as exc:
+        logger.error("application_notice=failed error=%s", exc)
+    finally:
+        connection.close()
+    return sent
+
+
 def process_one(
     settings: dict[str, Any],
     *,
@@ -654,10 +744,22 @@ def process_one(
     | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
+    """Process one application, then report any that stopped."""
+    if not (settings.get("autonomous") or {}).get("enabled", False):
+        return None
+    item = _process_next(settings, submitter=submitter, now=now)
+    send_review_notices(now=now)
+    return item
+
+
+def _process_next(
+    settings: dict[str, Any],
+    *,
+    submitter: Callable[[dict[str, Any], dict[str, Any]], SubmissionResult] | None,
+    now: datetime | None,
+) -> dict[str, Any] | None:
     """Claim and process one application, recording every attempt."""
     autonomous = settings.get("autonomous") or {}
-    if not autonomous.get("enabled", False):
-        return None
     current = now or _now()
     item = claim_next(
         lease_minutes=int(autonomous.get("lease_minutes", 30)), now=current

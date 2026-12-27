@@ -302,7 +302,7 @@ class TailoredPacketTests(unittest.TestCase):
         self.tailoring["max_pages"] = 0
         packet = self.confirm(self.packet())
         with self.assertRaisesRegex(ValueError, "tailored resume check failed"):
-            application_packets.approve_packet(packet["packet_id"])
+            application_packets.approve_packet(packet["packet_id"], {})
 
     def test_missing_facts_file_is_an_explicit_error(self) -> None:
         self.facts_path.unlink()

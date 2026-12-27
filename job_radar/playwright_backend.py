@@ -7,7 +7,6 @@ import re
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -205,15 +204,7 @@ def submit_playwright(
     if not url:
         return _result("needs_review", "approved packet has no application URL")
     playwright_settings = settings.get("playwright") or {}
-    allowed_hosts = {
-        str(value).strip().lower()
-        for value in playwright_settings.get(
-            "allowed_hosts", ["boards.greenhouse.io", "job-boards.greenhouse.io"]
-        )
-        if str(value).strip()
-    }
-    host = (urlsplit(url).hostname or "").lower()
-    if urlsplit(url).scheme != "https" or host not in allowed_hosts:
+    if not auto_apply.form_filler_supports(url, settings):
         return _result("needs_review", "application URL is outside the allowed host policy")
     try:
         candidate = _candidate(settings)
