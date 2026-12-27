@@ -6,9 +6,39 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 _TABLES = {
+    "automations": """
+        CREATE TABLE IF NOT EXISTS automations (
+            automation_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            filters TEXT NOT NULL,
+            actions TEXT NOT NULL,
+            enabled INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            start_at TEXT NOT NULL,
+            last_run_at TEXT
+        )
+    """,
+    "automation_runs": """
+        CREATE TABLE IF NOT EXISTS automation_runs (
+            automation_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            actions TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            failures TEXT NOT NULL DEFAULT '{}',
+            ran_at TEXT NOT NULL,
+            prepared_at TEXT,
+            PRIMARY KEY(automation_id, job_id),
+            FOREIGN KEY(automation_id) REFERENCES automations(automation_id)
+                ON DELETE CASCADE,
+            FOREIGN KEY(job_id) REFERENCES market_jobs(job_id) ON DELETE CASCADE
+        )
+    """,
     "seen_jobs": """
         CREATE TABLE IF NOT EXISTS seen_jobs (
             job_id TEXT PRIMARY KEY,

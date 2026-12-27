@@ -19,6 +19,7 @@ import yaml
 from . import (
     application_tracker,
     auto_apply,
+    automations,
     dedupe,
     document_library,
     emailer,
@@ -642,7 +643,8 @@ def run(
             counts["expired_count"] = dedupe.expire_pending(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
-            all_pending = dedupe.pending_notifications()
+            automations.run_for_new_jobs(config)
+            all_pending = market.without_hidden_jobs(dedupe.pending_notifications())
             counts["pending_count"] = len(all_pending)
             max_alerts = int(
                 config["matching"].get("max_alerts_per_run", 10)

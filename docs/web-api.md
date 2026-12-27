@@ -91,7 +91,8 @@ Query parameters:
 - `triage_status`: `unreviewed` or a structured triage decision;
 - `role_family`: backend, Python backend, Go backend, API, or platform;
 - `minimum_action_priority`: integer from 0 through 100;
-- `q`: case-insensitive title/company search text;
+- `q`: every whitespace-separated word must occur in title, company, city,
+  or description, case-insensitively; `%`, `_`, and `\` are literal;
 - `sort`: `newest`, `score`, or `company`;
 - `limit`: integer clamped to 1 through 250; default 100;
 - `offset`: non-negative row offset; default 0.
@@ -107,6 +108,65 @@ location, fit, opportunity, and action-priority scores/reasons, triage state,
 role family, description, URL, posting date,
 and salary fields. `sort=score` prefers opportunity score and falls back to fit
 score for older rows.
+
+### Shared job filters
+
+`GET /api/jobs` and `GET /api/today` accept `q`, repeated `source`, `work`
+(`remote` or `onsite`), repeated canonical `skill`, `min_fit`, `max_years`,
+`has_salary` (`1` or `0`), and `days`. Sources are ORed; `ats` includes every
+`ats:*` site. All skills must occur in `job_requirements`; descriptions and
+resume keywords are never a skill fallback. Unknown experience passes
+`max_years`. Days use first-seen time. Empty searches and lists are ignored.
+All jobs retains legacy rows without market metadata; title/company search
+still finds those rows.
+
+Automation JSON uses the same filters with plural `sources` and `skills`,
+integer numeric fields, and boolean `has_salary`. Unknown keys are rejected.
+Bounds: search 500 characters, at most 40 sources (80 characters each) and 40
+canonical skills, fit 0–100, years 0–60, days 1–365. Numeric booleans are rejected.
+`has_salary: false` selects jobs without a listed salary.
+
+Today returns `{"items": [], "limit": 8, "total": 0}`. Total uses the same
+eligibility conditions before the company cap and page limit. Any active
+filter disables the company cap; an unfiltered view keeps it.
+
+`GET /api/filter-options` returns `sources` and `skills`, each an array of
+`{"value": "python", "label": "Python", "count": 3}` objects. Counts use
+Inbox-eligible jobs first seen in the last 30 days, ordered most frequent
+first; skills are limited to 40.
+
+### Automations
+
+- `GET /api/automations` returns `{"items": [...]}`.
+- `POST /api/automations` creates a rule from `name`, `filters`, `actions`,
+  `enabled` (default true), and `include_current` (default false), returning 201.
+- `PATCH /api/automations/{id}` updates those settings.
+- `DELETE /api/automations/{id}` deletes the rule and its run history.
+- `POST /api/automations/preview` takes `{"filters": {...}}` and returns
+  `{"count": 3, "items": [...]}`, with the first five job IDs, titles,
+  companies, and fit scores. Preview performs no actions.
+
+Rules have unique names of 1–80 characters, with at most 30 rules. Actions are
+`alert`, `save`, `prepare`, and `hide`; at least one is required. Rules require
+at least one effective filter. Hide cannot accompany other actions.
+Responses include `automation_id`, settings, `created_at`, `updated_at`,
+`job_count`, `last_run_at`, and up to ten recent job results (`job_id`, `title`,
+`company`, completed `actions`, `status`, safe `detail`, and `ran_at`).
+
+Enabled rules process at most 25 eligible jobs per run, beginning at creation
+time, or all current jobs when requested. Only matched, country-eligible jobs
+without triage or an application qualify. A non-hide rule takes precedence
+when rules disagree. Alert uses the usual Telegram card and marks delivery;
+already notified jobs are never alerted again. Save and prepare in the same
+rule continue after save has triaged the job. Prepare creates only a reviewable
+draft through the dashboard packet path, capped at ten per UTC day across all
+rules; overflow waits. Hide records `reject`/`other` with actor `automation`,
+without matcher feedback, and suppresses urgent and digest delivery.
+
+Each rule/job pair keeps completed actions so retries skip successful actions.
+Failures use safe messages, are isolated, and stop after three failed attempts.
+These routes use the existing authentication, mutation, body limit, and audit
+guards. They never approve a packet or submit an application.
 
 ### `GET /api/runs`
 

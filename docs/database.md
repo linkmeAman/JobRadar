@@ -31,6 +31,8 @@ SQLite's backup API and produces a consistent database image.
 | `application_queue` | Durable job outbox with priority, lease, retry, status, external submission ID, and the pre-click `submission_started_at` fence. |
 | `application_attempts` | One durable record per claimed attempt, including safe message, screenshot/trace relative paths, and an opaque redacted error reference. |
 | `market_jobs` | Canonical evaluated listings, eligibility, role family, quality, and action priority. |
+| `automations` | Named filter/action rules, enabled state, start time, and last run time. |
+| `automation_runs` | Per-rule/job completed actions, retry state, safe result detail, and draft time. |
 | `job_sightings` | Per-run/search observations retained for 180 days by default. |
 | `job_requirements` | Versioned local skill/requirement extraction with evidence excerpts. |
 | `job_triage` | Current structured apply/network/save/reject/ineligible decision. |
@@ -147,6 +149,18 @@ Schema version 13 adds nullable `documents.resume_set_at`: when the document was
 chosen as the CV. The CV in use is the processed row with the latest value whose
 file still exists. Null means not chosen, so older rows change nothing and older
 code ignores the column.
+
+Schema version 14 adds `automations` and `automation_runs` without changing
+existing jobs. Rules store validated filters/actions as JSON and a `start_at`
+watermark (`created_at`, or the beginning of current history when requested).
+`automation_runs` uses primary key `(automation_id, job_id)` and cascading
+foreign keys to the rule and market job. Completed actions survive failed
+attempts; `failures` bounds each action's retries, `attempts` counts failed job
+attempts, and `prepared_at` records draft creation.
+The `runtime_state` key `automation_prepares` stores the UTC day and count for
+the shared daily draft cap, which survives rule deletion.
+Deleting a rule deletes its run history but keeps jobs and
+draft packets. Older code ignores these tables on rollback.
 
 ## Backup
 

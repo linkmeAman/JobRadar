@@ -24,11 +24,13 @@ from .. import (
     application_packets,
     application_tracker,
     auto_apply,
+    automations,
     dedupe,
     document_library,
     emailer,
     environment,
     funnel,
+    job_filters,
     main,
     market,
     outreach,
@@ -267,6 +269,7 @@ def _job_filters(
     triage_status: str | None = None,
     role_family: str | None = None,
     minimum_action_priority: int | None = None,
+    filters: dict[str, Any] | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     parameters: list[Any] = []
@@ -304,18 +307,19 @@ def _job_filters(
     if minimum_action_priority is not None:
         clauses.append("COALESCE(m.action_priority, 0) >= ?")
         parameters.append(max(0, min(int(minimum_action_priority), 100)))
-    normalized_query = str(query or "").strip()
-    if normalized_query:
-        clauses.append(
-            """
-            (LOWER(COALESCE(json_extract(s.notification_payload, '$.title'), s.title, ''))
-             LIKE LOWER(?) OR
-             LOWER(COALESCE(json_extract(s.notification_payload, '$.company'), s.company, ''))
-             LIKE LOWER(?))
-            """
-        )
-        pattern = f"%{normalized_query}%"
-        parameters.extend((pattern, pattern))
+    shared_filters = job_filters.normalize(filters)
+    if query is not None:
+        shared_filters["q"] = query
+    shared_sql, shared_parameters = job_filters.where(
+        shared_filters,
+        text_columns=(
+            "COALESCE(m.title,json_extract(s.notification_payload,'$.title'),s.title)",
+            "COALESCE(m.company,json_extract(s.notification_payload,'$.company'),s.company)",
+            "m.city", "m.description",
+        ),
+    )
+    clauses.append(shared_sql)
+    parameters.extend(shared_parameters)
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), parameters
 
 
@@ -330,10 +334,11 @@ def jobs(
     role_family: str | None = None,
     minimum_action_priority: int | None = None,
     sort: str = "newest",
+    filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     where_sql, parameters = _job_filters(
         status, query, application_status, triage_status,
-        role_family, minimum_action_priority,
+        role_family, minimum_action_priority, filters,
     )
     order_sql = {
         "newest": "s.first_seen_at DESC, s.rowid DESC",
@@ -453,12 +458,13 @@ def jobs_page(
     role_family: str | None = None,
     minimum_action_priority: int | None = None,
     sort: str = "newest",
+    filters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     page_limit = max(1, min(limit, 250))
     page_offset = max(0, offset)
     where_sql, parameters = _job_filters(
         status, query, application_status, triage_status,
-        role_family, minimum_action_priority,
+        role_family, minimum_action_priority, filters,
     )
     connection = _connection()
     try:
@@ -488,6 +494,7 @@ def jobs_page(
             role_family=role_family,
             minimum_action_priority=minimum_action_priority,
             sort=sort,
+            filters=filters,
         ),
         "total": total,
         "limit": page_limit,
@@ -812,6 +819,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         if "minimum_action_priority" in query else None
                     ),
                     sort=query.get("sort", ["newest"])[0],
+                    filters=job_filters.from_query(query),
                 ))
             elif parsed.path == "/api/today":
                 if not self._guard():
@@ -819,15 +827,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                 query = parse_qs(parsed.query)
                 limit = int(query.get("limit", [8])[0])
                 newest = query.get("sort", ["priority"])[0] == "newest"
-                self._json({
-                    "items": market.today(
-                        limit,
-                        company_limit=5 if newest else 2,
-                        newest_first=newest,
-                        max_age_days=int(query.get("days", [0])[0]) or None,
-                    ),
-                    "limit": limit,
-                })
+                self._json(market.today_page(
+                    limit,
+                    company_limit=5 if newest else 2,
+                    newest_first=newest,
+                    filters=job_filters.from_query(query),
+                ))
+            elif parsed.path == "/api/filter-options":
+                if not self._guard():
+                    return
+                self._json(market.filter_options())
+            elif parsed.path == "/api/automations":
+                if not self._guard():
+                    return
+                self._json({"items": automations.list_automations()})
             elif parsed.path == "/api/unfinished":
                 if not self._guard():
                     return
@@ -926,6 +939,25 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in {"/api/automations", "/api/automations/preview"}:
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                if path.endswith("/preview"):
+                    if set(body) != {"filters"}:
+                        raise ValueError("provide filters")
+                    result = automations.preview(body["filters"])
+                    self._json(result)
+                else:
+                    result = automations.create(body)
+                    _audit("automation_created", None, {
+                        "automation_id": result["automation_id"],
+                    })
+                    self._json(result, HTTPStatus.CREATED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc), HTTPStatus.BAD_REQUEST)
+            return
         if path == "/api/documents":
             if not self._guard(mutating=True):
                 return
@@ -1103,6 +1135,20 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         path = urlsplit(self.path).path
         parts = [unquote(value) for value in path.strip("/").split("/")]
+        if len(parts) == 3 and parts[:2] == ["api", "automations"]:
+            if not self._guard(mutating=True):
+                return
+            try:
+                result = automations.update(parts[2], self._body())
+                _audit("automation_updated", None, {"automation_id": parts[2]})
+                self._json(result)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(
+                    str(exc),
+                    HTTPStatus.NOT_FOUND if "not found" in str(exc)
+                    else HTTPStatus.BAD_REQUEST,
+                )
+            return
         if (
             len(parts) == 3
             and parts[:2] == ["api", "application-packets"]
@@ -1246,6 +1292,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         if not self._guard(mutating=True):
             return
         try:
+            if len(parts) == 3 and parts[:2] == ["api", "automations"]:
+                try:
+                    automations.delete(parts[2])
+                except ValueError as exc:
+                    self._error(str(exc), HTTPStatus.NOT_FOUND)
+                    return
+                _audit("automation_deleted", None, {"automation_id": parts[2]})
+                self._json({"automation_id": parts[2], "deleted": True})
+                return
             if len(parts) == 3 and parts[:2] == ["api", "documents"]:
                 document_library.delete_document(parts[2])
                 _audit("document_deleted", None, {"document_id": parts[2]})

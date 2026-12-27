@@ -62,6 +62,19 @@ get no alert. The same fingerprint skips rejudging; a failure keeps finished bat
 
 ## Where to change what
 
+`job_filters.normalize`, `from_query`, and `where` are the shared filter
+contract for Inbox, All jobs, automation preview, and execution. Keep search
+escaping and skill matching in this module. All jobs supplies trusted SQL
+title/company fallbacks for older `seen_jobs` rows without market metadata.
+
+`automations.run_for_new_jobs(config)` runs after storing jobs and before
+notification selection; importers call the same hook after adding a job.
+The runner uses a separate advisory lock, records completed actions after each
+success, and isolates failures without exposing exception text. Prepare calls
+the dashboard's packet builder and never queues or approves a submission.
+Mock the notifier and packet builder in offline tests. Automatic hide must
+never write matcher feedback; notification selectors must exclude hidden jobs.
+
 | To change | Edit | Tests |
 |---|---|---|
 | Which jobs count as a match | `matcher.py`, `matching:` in `config.yaml` | `test_matcher.py` |

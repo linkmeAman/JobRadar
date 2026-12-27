@@ -126,6 +126,56 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(decision["decision"], "reject")
         self.assertEqual(market.today(), [])
 
+    def test_filters_remove_company_cap_and_total_precedes_limits(self) -> None:
+        jobs = self._jobs(5)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        unfiltered = market.today_page(limit=3)
+        self.assertEqual(unfiltered["total"], 5)
+        self.assertEqual(len(unfiltered["items"]), 3)
+        filtered = market.today_page(filters={"q": "Python Acme"})
+        self.assertEqual(filtered["total"], 3)
+        self.assertEqual(len(filtered["items"]), 3)
+        market.set_triage(filtered["items"][0]["job_id"], "save")
+        self.assertEqual(market.today_page(filters={"q": "Python Acme"})["total"], 2)
+
+    def test_automation_hide_never_teaches_or_gets_alerted(self) -> None:
+        jobs = self._jobs(1)
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        market.set_triage(
+            dedupe.job_id_for(jobs.iloc[0]), "reject",
+            reason="other", actor="automation",
+        )
+        self.assertEqual(market.today(pending_only=True), [])
+        self.assertTrue(market.pending_urgent_jobs(50).empty)
+        self.assertTrue(market.without_hidden_jobs(dedupe.pending_notifications()).empty)
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            for table in ("job_feedback", "feedback_events"):
+                self.assertEqual(
+                    connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0
+                )
+        finally:
+            connection.close()
+
+    def test_filter_options_only_cover_recent_inbox_jobs(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(5)
+        jobs.loc[2, "site"] = "ats:lever"
+        jobs.loc[3, "country_eligible"] = False
+        market.persist_evaluated(jobs.iloc[:4], 1, now=now)
+        market.persist_evaluated(jobs.iloc[[4]], 2, now=now - timedelta(days=31))
+        market.set_triage(dedupe.job_id_for(jobs.iloc[0]), "save")
+        options = market.filter_options()
+        self.assertEqual(
+            options["sources"],
+            [{"value": "ats", "label": "Company boards", "count": 2}],
+        )
+        python = next(item for item in options["skills"] if item["value"] == "python")
+        self.assertEqual(python["count"], 2)
+        self.assertLessEqual(len(options["skills"]), 40)
+
     def test_analytics_report_posting_and_employer_frequency(self) -> None:
         jobs = self._jobs(4)
         dedupe.filter_new(jobs)
