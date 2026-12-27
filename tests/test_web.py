@@ -16,7 +16,14 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from job_radar import auto_apply, dedupe, document_library, market, resume_profile
+from job_radar import (
+    application_packets,
+    auto_apply,
+    dedupe,
+    document_library,
+    market,
+    resume_profile,
+)
 from job_radar.web import server
 
 
@@ -265,6 +272,83 @@ class WebStateTests(unittest.TestCase):
                     urlopen(request)
             self.assertEqual(context.exception.code, 400)
             self.assertIn("autonomous", context.exception.read().decode("utf-8"))
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
+
+    def test_unfinished_lists_undone_decisions_until_applied(self) -> None:
+        rows = market.add_action_scores(pd.DataFrame([
+            {
+                "title": f"Backend Engineer {number}", "company": f"Firm {number}",
+                "site": "ats:lever", "job_url": f"https://example.test/u/{number}",
+                "description": "Required Python and PostgreSQL. " * 5,
+                "country_eligible": True, "matched": True, "match_score": 12,
+            }
+            for number in range(7)
+        ]))
+        dedupe.filter_new(rows)
+        market.persist_evaluated(rows, 1)
+        ids = [dedupe.job_id_for(row) for _, row in rows.iterrows()]
+        saved, prepared, draft_only, rejected, removed, _untouched, oldest = ids
+        market.set_triage(oldest, "network_first")
+        market.set_triage(saved, "save")
+        market.set_triage(prepared, "apply")
+        resume = Path(self.temporary_directory.name) / "resume.md"
+        resume.write_text("Python", encoding="utf-8")
+        with (
+            patch.object(application_packets, "_resume_text", return_value="Python"),
+            patch.object(
+                resume_profile, "application_resume_path", return_value=resume
+            ),
+        ):
+            for job_id in (prepared, draft_only, rejected):
+                application_packets.create_packet(job_id, str(resume))
+        market.set_triage(rejected, "reject", reason="stack")
+        market.set_triage(removed, "save")
+        dedupe.set_active(removed, False)
+
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://{web_server.server_address[0]}:{web_server.server_address[1]}"
+
+        def listed() -> dict:
+            with urlopen(f"{base_url}/api/unfinished") as response:
+                return json.loads(response.read())
+
+        try:
+            page = listed()
+            self.assertEqual(page["total"], 4)
+            self.assertEqual(
+                [item["job_id"] for item in page["items"]],
+                [draft_only, prepared, saved],
+            )
+            self.assertTrue(page["items"][1]["packet_id"])
+            self.assertIsNone(page["items"][2]["packet_id"])
+
+            request = Request(
+                f"{base_url}/api/jobs/{prepared}/submitted",
+                data=b'{"channel": "cold"}',
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                self.assertEqual(response.status, 201)
+            page = listed()
+            self.assertEqual(page["total"], 3)
+            self.assertEqual(
+                [item["job_id"] for item in page["items"]],
+                [draft_only, saved, oldest],
+            )
+
+            os.environ["JOB_RADAR_UI_TOKEN"] = "secret"
+            with self.assertRaises(HTTPError) as context:
+                listed()
+            self.assertEqual(context.exception.code, 401)
         finally:
             web_server.shutdown()
             web_server.server_close()

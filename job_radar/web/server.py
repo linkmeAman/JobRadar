@@ -460,6 +460,36 @@ def jobs_page(
     }
 
 
+def unfinished(limit: int = 3) -> dict[str, Any]:
+    """Return the newest jobs saved or prepared but never recorded as applied."""
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT m.job_id, m.title, m.company, m.job_url, t.decision,
+                   p.packet_id, COUNT(*) OVER ()
+            FROM market_jobs m
+            JOIN seen_jobs s ON s.job_id = m.job_id AND s.is_active = 1
+            LEFT JOIN job_triage t ON t.job_id = m.job_id
+            LEFT JOIN application_packets p ON p.job_id = m.job_id
+            LEFT JOIN applications a ON a.job_id = m.job_id
+            WHERE a.job_id IS NULL
+              AND (t.decision IN ('save', 'apply', 'network_first')
+                   OR (t.job_id IS NULL AND p.status = 'draft'))
+            ORDER BY COALESCE(t.updated_at, p.updated_at) DESC, m.job_id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    finally:
+        connection.close()
+    columns = ("job_id", "title", "company", "job_url", "decision", "packet_id")
+    return {
+        "items": [dict(zip(columns, row)) for row in rows],
+        "total": rows[0][-1] if rows else 0,
+    }
+
+
 def sources() -> list[dict[str, Any]]:
     """Return the latest recorded state of every job source."""
     connection = _connection()
@@ -755,6 +785,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     ),
                     "limit": limit,
                 })
+            elif parsed.path == "/api/unfinished":
+                if not self._guard():
+                    return
+                self._json(unfinished())
             elif parsed.path == "/api/sources":
                 if not self._guard():
                     return
