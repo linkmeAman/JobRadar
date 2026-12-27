@@ -149,7 +149,7 @@ Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `ats_apis`,
 `himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `mail_alerts`, and
 `discovery`. Source-specific keys are documented in [Sources](sources.md).
 
-`mail_alerts` is disabled by default with a 0.4-hour interval and reuses `JOB_RADAR_SMTP_USER` and `JOB_RADAR_SMTP_PASSWORD` for IMAP login. `JOB_RADAR_IMAP_HOST` defaults to `imap.gmail.com`; the connection always uses TLS port 993.
+`mail_alerts` is enabled in the shipped configuration with a 0.4-hour interval and reuses `JOB_RADAR_SMTP_USER` and `JOB_RADAR_SMTP_PASSWORD` for IMAP login. `JOB_RADAR_IMAP_HOST` defaults to `imap.gmail.com`; the connection always uses TLS port 993.
 
 ### `ats_companies[]`
 

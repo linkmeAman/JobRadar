@@ -7,13 +7,14 @@ import imaplib
 import json
 import os
 import re
+import ssl
 from calendar import month_abbr
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import pandas as pd
 import requests
@@ -46,7 +47,17 @@ _BOILERPLATE = {
     "view job",
     "view this job",
 }
+# Subjects that mean a person or an application moved, on any allowlisted sender.
+_REPLY = re.compile(
+    r"^re:|shortlist|questionnaire|interview (?:invit|schedul)"
+    r"|(?:new|sent you an?) message",
+    re.IGNORECASE,
+)
+_INVITE = re.compile(r"\bjob\s*\|\s*(?P<title>.+)\s+in\s+(?P<city>.+)$", re.IGNORECASE)
+_INVITE_LEAD = "invited to apply to this job"
+_INVITE_END = "block this recruiter"
 _pending_state: tuple[str, str] | None = None
+_pending_replies: list[dict[str, str]] = []
 
 
 def _provider(host: str | None) -> str | None:
@@ -203,15 +214,22 @@ def _usable_title(value: str) -> bool:
 
 
 def _context(anchor: Any, title: str) -> tuple[str, str | None]:
-    for container in (anchor.find_parent("td"), anchor.find_parent("tr")):
-        if container is None:
-            continue
+    own_url = _job_url(str(anchor.get("href") or ""))
+    for container in list(anchor.parents)[:8]:
+        links = {
+            _job_url(str(item.get("href") or ""))
+            for item in container.find_all("a", href=True)
+        }
+        if links - {own_url, None}:
+            break  # The next level already mixes in another job.
         anchor_texts = {
             _text(item.get_text(" ", strip=True)).casefold()
             for item in container.find_all("a")
         }
         values: list[str] = []
         for string in container.stripped_strings:
+            if _text(string).casefold() in {*anchor_texts, title.casefold()}:
+                continue
             for candidate in re.split(r"\s*[|·•]\s*", _text(string)):
                 lowered = candidate.casefold()
                 if (
@@ -254,7 +272,74 @@ def _posted_at(message: Any) -> str | None:
         return None
 
 
-def _rows(message: Any) -> list[dict[str, Any]]:
+def _mail_link(message: Any, host: str, identity: str = "") -> str:
+    """Link to the message in Gmail; links inside it can sign the owner in."""
+    message_id = _text(message.get("Message-ID", "")).strip("<>")
+    if host != DEFAULT_HOST or not message_id:
+        return ""
+    # Job identity ignores the fragment, so the job number goes in the query.
+    query = f"?{urlencode({'job': identity})}" if identity else ""
+    return (
+        f"https://mail.google.com/mail/u/0/{query}"
+        f"#search/{quote(f'rfc822msgid:{message_id}', safe='')}"
+    )
+
+
+def _invite_rows(message: Any, html: str, host: str) -> list[dict[str, Any]]:
+    """Read a Naukri invite, where a recruiter sends one full job to the owner."""
+    match = _INVITE.search(_text(message.get("Subject", "")))
+    soup = BeautifulSoup(html, "lxml")
+    strings = [_text(value) for value in soup.stripped_strings]
+    start = next(
+        (index for index, value in enumerate(strings) if _INVITE_LEAD in value.lower()),
+        None,
+    )
+    if not match or start is None or start + 1 >= len(strings):
+        return []
+    details = strings[start + 1 :]
+    end = next(
+        (index for index, value in enumerate(details) if _INVITE_END in value.lower()),
+        len(details),
+    )
+    identity = next(
+        (
+            value
+            for anchor in soup.find_all("a", href=True)
+            for key, value in parse_qsl(urlsplit(str(anchor["href"])).query)
+            if key == "f" and value.isdigit()
+        ),
+        "",
+    ) or hashlib.sha256(_text(message.get("Message-ID", "")).encode()).hexdigest()[:16]
+    link = _mail_link(message, host, identity)
+    if not link:
+        return []
+    city = match["city"].strip()
+    return [
+        {
+            "title": match["title"].strip(),
+            "company": details[0],
+            "city": city,
+            "country": "India",
+            "location": city,
+            "job_url": link,
+            "description": "\n".join(details[:end])[:12000],
+            "is_remote": bool(re.search(r"\bremote\b", city, re.I)),
+            "remote_restriction": None,
+            "site": "naukri",
+            "date_posted": _posted_at(message),
+        }
+    ]
+
+
+def _reply(message: Any, host: str) -> dict[str, str] | None:
+    sender = parseaddr(message.get("From", ""))[1]
+    subject = _text(message.get("Subject", ""))
+    if not _provider(sender.rpartition("@")[2]) or not _REPLY.search(subject):
+        return None
+    return {"subject": subject[:160], "link": _mail_link(message, host)}
+
+
+def _rows(message: Any, host: str = DEFAULT_HOST) -> list[dict[str, Any]]:
     sender = parseaddr(message.get("From", ""))[1]
     sender_domain = sender.rpartition("@")[2]
     if not _provider(sender_domain):
@@ -262,6 +347,10 @@ def _rows(message: Any) -> list[dict[str, Any]]:
     html = _html_part(message)
     if not html:
         return []
+    if _provider(sender_domain) == "naukri":
+        invite = _invite_rows(message, html, host)
+        if invite:
+            return invite
 
     posted = _posted_at(message)
     jobs: dict[str, dict[str, Any]] = {}
@@ -301,6 +390,7 @@ def scrape(
     """Read fresh allowlisted alert messages and stage their UID checkpoint."""
     global _pending_state
     _pending_state = None
+    _pending_replies.clear()
     user = os.environ.get("JOB_RADAR_SMTP_USER", "").strip()
     password = os.environ.get("JOB_RADAR_SMTP_PASSWORD", "").replace(" ", "")
     if not user or not password:
@@ -309,7 +399,10 @@ def scrape(
     state_key = _state_key(host, user)
     saved_validity, saved_uid = _saved_state(state_key)
 
-    mailbox = imaplib.IMAP4_SSL(host, 993, timeout=timeout)
+    # imaplib does not verify the server's certificate unless told to.
+    mailbox = imaplib.IMAP4_SSL(
+        host, 993, ssl_context=ssl.create_default_context(), timeout=timeout
+    )
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     checked = 0
@@ -354,7 +447,10 @@ def scrape(
                 continue
             try:
                 message = BytesParser(policy=policy.default).parsebytes(raw_message)
-                rows.extend(_rows(message))
+                rows.extend(_rows(message, host))
+                reply = _reply(message, host)
+                if reply:
+                    _pending_replies.append(reply)
             except Exception as exc:
                 errors.append(f"UID {uid} parse failed: {type(exc).__name__}")
             processed_uid = uid
@@ -383,9 +479,24 @@ def scrape(
     return result
 
 
+def format_replies() -> str:
+    """Describe new recruiter replies, newest first; empty when there are none."""
+    if not _pending_replies:
+        return ""
+    lines = [f"💬 Replies to your applications: {len(_pending_replies)}"]
+    for reply in list(reversed(_pending_replies))[:12]:
+        lines.append(f"\n• {reply['subject']}")
+        if reply["link"]:
+            lines.append(reply["link"])
+    if len(_pending_replies) > 12:
+        lines.append(f"\n…and {len(_pending_replies) - 12} more in your inbox")
+    return "\n".join(lines)
+
+
 def commit_uids() -> None:
     """Persist the staged mailbox checkpoint after returned jobs are stored."""
     global _pending_state
+    _pending_replies.clear()
     if _pending_state:
         scrape_state.set_runtime_value(*_pending_state)
         _pending_state = None

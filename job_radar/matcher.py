@@ -70,7 +70,7 @@ _COUNTRY_ALIASES = {
         "india", "ind", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai",
         "gurgaon", "gurugram", "noida", "chennai", "delhi", "kolkata", "ahmedabad",
         "kochi", "jaipur", "indore", "coimbatore", "trivandrum",
-        "thiruvananthapuram", "chandigarh",
+        "thiruvananthapuram", "chandigarh", "thane",
     ),
     "canada": ("canada",),
     "australia": ("australia",),

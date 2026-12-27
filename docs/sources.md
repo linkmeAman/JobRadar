@@ -166,7 +166,17 @@ supplies a parseable date.
 
 ## Mail alerts
 
-The disabled-by-default `mail_alerts` adapter reads at most 100 oldest fresh messages from allowlisted LinkedIn, Naukri, Indeed, Instahyre, Cutshort, Hirist, Foundit, and Wellfound senders, using readonly `INBOX`, `BODY.PEEK`, and a 2 MiB per-message limit. It rechecks each parsed sender domain, accepts only HTTPS job links on the same fixed domain allowlist, and unwraps tracking query values locally without following them. Mailbox UID and UIDVALIDITY state is committed only after returned jobs reach the normal storage boundary, so an interrupted run rereads them.
+The `mail_alerts` adapter, on since 27 December 2026, reads at most 100 oldest fresh messages from allowlisted LinkedIn, Naukri, Indeed, Instahyre, Cutshort, Hirist, Foundit, and Wellfound senders, using readonly `INBOX`, `BODY.PEEK`, and a 2 MiB per-message limit. It rechecks each parsed sender domain, accepts only HTTPS job links on the same fixed domain allowlist, and unwraps tracking query values locally without following them. Mailbox UID and UIDVALIDITY state is committed only after returned jobs reach the normal storage boundary, so an interrupted run rereads them.
+
+Three kinds of message are used:
+
+- **Job alerts** (LinkedIn cards and direct links): title, company, and place.
+- **Naukri invites** ("Job | title in city"): the whole description is in the
+  mail, so normal matching decides. The stored link opens the mail in Gmail,
+  because Naukri's own links can sign the owner in.
+- **Replies** (subjects such as "RE:", "shortlisted", "questionnaire", "new
+  message"): one Telegram message lists the subjects with Gmail links. Message
+  text is never stored or sent. If Telegram fails, the next run tries again.
 
 ## ATS discovery
 

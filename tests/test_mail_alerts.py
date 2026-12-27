@@ -4,20 +4,27 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import unittest
 from email.message import EmailMessage
 from unittest.mock import patch
 
-from job_radar import scrape_state
+from job_radar import dedupe, scrape_state
 from job_radar.sources import mail_alerts
 
 
-def _message(sender: str, html: str, date: str = "Sat, 27 Dec 2026 15:30:00 +0530") -> bytes:
+def _message(
+    sender: str,
+    html: str,
+    date: str = "Sat, 27 Dec 2026 15:30:00 +0530",
+    subject: str = "Synthetic alert",
+) -> bytes:
     message = EmailMessage()
     message["From"] = sender
     message["To"] = "owner@example.test"
     message["Date"] = date
-    message["Subject"] = "Synthetic alert"
+    message["Subject"] = subject
+    message["Message-ID"] = "<synthetic-1@example.test>"
     message.set_content("Plain text is intentionally ignored.")
     message.add_alternative(html, subtype="html")
     return message.as_bytes()
@@ -71,6 +78,7 @@ class FakeIMAP:
 class MailAlertsTests(unittest.TestCase):
     def setUp(self) -> None:
         mail_alerts._pending_state = None
+        mail_alerts._pending_replies.clear()
         self.environment = patch.dict(
             os.environ,
             {
@@ -100,7 +108,11 @@ class MailAlertsTests(unittest.TestCase):
             result = mail_alerts.scrape(
                 {"max_posting_age_days": 14}, object(), timeout=19
             )
-        create_imap.assert_called_once_with("imap.gmail.com", 993, timeout=19)
+        create_imap.assert_called_once()
+        self.assertEqual(create_imap.call_args.args, ("imap.gmail.com", 993))
+        context = create_imap.call_args.kwargs["ssl_context"]
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
         return result
 
     def test_canonicalizes_supported_alert_links_and_uses_best_title(self) -> None:
@@ -146,6 +158,76 @@ class MailAlertsTests(unittest.TestCase):
         self.assertEqual(jobs[jobs["site"] == "naukri"].iloc[0]["country"], "India")
         size_order = [call[2] for call in fake.calls if call[:2] == ("uid", "fetch")]
         self.assertEqual(size_order[::2], ["1", "2", "3"])
+
+    def test_linkedin_card_keeps_each_company_with_its_own_title(self) -> None:
+        def card(number: int, title: str, line: str) -> str:
+            return (
+                "<table><tr><td><a href='https://www.linkedin.com/comm/jobs/view/"
+                f"{number}'>{title}</a></td></tr><tr><td>{line}</td></tr>"
+                "<tr><td>8 connections</td></tr></table>"
+            )
+
+        html = (
+            "<table><tr><td>"
+            + card(1, "Python Developer | Remote", "Acme · Pune (Hybrid)")
+            + card(2, "Backend Engineer", "Globex · Mumbai")
+            + "</td></tr></table>"
+        )
+        jobs = self._scrape(FakeIMAP({1: _message("jobs@linkedin.com", html)}))
+        self.assertEqual(
+            {
+                row["title"]: (row["company"], row["location"])
+                for row in jobs.to_dict("records")
+            },
+            {
+                "Python Developer | Remote": ("Acme", "Pune (Hybrid)"),
+                "Backend Engineer": ("Globex", "Mumbai"),
+            },
+        )
+
+    def test_naukri_invite_becomes_a_job_without_its_sign_in_link(self) -> None:
+        html = (
+            "<p>Ada, you're invited to apply to this job</p><p>Acme Services</p>"
+            "<p>Backend Engineer</p><p>3 - 5 years</p>"
+            "<a href='https://my.naukri.com/Apply/SECRET?f=091226000001'>Apply now</a>"
+            "<p>Job description</p><p>Python and FastAPI</p>"
+            "<a href='https://www.naukri.com/x'>block this recruiter</a>"
+        )
+        jobs = self._scrape(
+            FakeIMAP({
+                1: _message(
+                    "someone@naukri.com", html,
+                    subject="Job | Backend Engineer in Pune, Mumbai",
+                )
+            })
+        )
+        row = jobs.iloc[0]
+        self.assertEqual(
+            (row["title"], row["company"], row["city"]),
+            ("Backend Engineer", "Acme Services", "Pune, Mumbai"),
+        )
+        self.assertIn("Python and FastAPI", row["description"])
+        self.assertNotIn("block this recruiter", row["description"])
+        self.assertTrue(row["job_url"].startswith("https://mail.google.com/"))
+        self.assertNotIn("SECRET", str(row.to_dict()))
+        # The fragment is ignored in job identity, so the number must survive.
+        self.assertIn("091226000001", dedupe.normalize_job_url(row["job_url"]))
+
+    def test_recruiter_replies_are_listed_until_committed(self) -> None:
+        self._scrape(
+            FakeIMAP({
+                1: _message("a@reply.cutshort.io", "<p>Hi</p>", subject="RE: Backend Engineer at Acme"),
+                2: _message("a@cutshort.io", "<p>Hi</p>", subject="Weekly tips"),
+                3: _message("a@example.test", "<p>Hi</p>", subject="RE: private"),
+            })
+        )
+        text = mail_alerts.format_replies()
+        self.assertIn("Replies to your applications: 1", text)
+        self.assertIn("RE: Backend Engineer at Acme", text)
+        self.assertNotIn("private", text)
+        with patch.object(scrape_state, "set_runtime_value"):
+            mail_alerts.commit_uids()
+        self.assertEqual(mail_alerts.format_replies(), "")
 
     def test_rechecks_sender_domain_and_ignores_nonallowlisted_links(self) -> None:
         messages = {

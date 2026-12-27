@@ -139,7 +139,7 @@ against the real source, then switch it on.
 |---|---|---|
 | 1. Fix the losses found in review | Alerts and jobs could vanish after a crash or one failed page | Done 27 December 2026 |
 | 2. Email alerts | Second channel, full digest | On; test email accepted by Gmail |
-| 3. Read job-alert emails (`mail_alerts`) | The only reliable way to get Naukri, Instahyre, and more LinkedIn without being blocked | Built and tested offline, switched off. Turn on with `mail_alerts: enabled: true` in `config.yaml` after the owner allows mailbox reading and creates alerts on those sites. Untested against real alert emails; expect to adjust `_context` and the link patterns |
+| 3. Read job-alert emails (`mail_alerts`) | Adds LinkedIn alerts, Naukri invites, and recruiter replies without being blocked | On since 27 December 2026 with the owner's permission. Checked on 74 real mails. Naukri's "new jobs in your inbox" summaries are not read: their jobs were mostly unrelated |
 | 4. Message to the hiring team | A short, truthful draft and a people-search link beside each job; replies come from contact, not only forms | Done: "Message hiring team" (`m`) in the dashboard, `outreach.py` |
 | 5. Watch one week of real runs | Shows LinkedIn's real tolerance and which sources give jobs you save | Needs time |
 | 6. Refresh the company list | Boards close and new companies appear | Later, about every 3 months |

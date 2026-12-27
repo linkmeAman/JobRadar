@@ -276,7 +276,7 @@ external_sources:
 
     # Read allowlisted job-alert messages without marking them read.
     mail_alerts:
-      enabled: false
+      enabled: true
       interval_hours: 0.4
 
     # DuckDuckGo answers every automated query with a bot check.

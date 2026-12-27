@@ -58,8 +58,9 @@ Instahyre are best covered by their own job-alert emails.
 ## Next steps, in order
 
 An independent review agreed on the main point: about 60 matches arrived in the first day
-and no application has ever been recorded. More matches add little until that
-changes.
+and no application was recorded in Job Radar. The owner's mailbox later showed
+that applications were being made on Cutshort and Indeed, with replies waiting.
+Answering and recording those comes before more matches.
 
 | # | Step | State |
 |---|---|---|
@@ -68,8 +69,8 @@ changes.
 | 3 | A short path from alert to "I applied", with unfinished applications kept in view | Built 27 December 2026 |
 | 4 | Apply to three suitable jobs and record them | **Owner**, now; do not wait for later steps |
 | 5 | Tailored resume per job | Built; **owner** marks the true bullets in `resumes/facts.yaml` |
-| 6 | Read job-alert mails (Naukri, Instahyre, LinkedIn) | Built, off; **needs the owner's permission** and a check on real mails |
-| 7 | Recognise replies, rejections, and interview invitations, and update the application | After step 6 |
+| 6 | Read job-alert mails, Naukri invites, and recruiter replies | On since 27 December 2026. **Owner**: recreate the LinkedIn alert, whose mails stopped on 10 December, and add Instahyre |
+| 7 | Record applications made elsewhere (Cutshort, Indeed) from their mails, and update their status | Next; replies are announced on Telegram but not yet linked to an application |
 | 8 | Form filling on Ashby and Lever | Use Simplify's free extension first. The Greenhouse worker runs without a window and closes it, so stopping before Submit needs a visible browser handed to the owner |
 | 9 | More boards: Workable, Recruitee XML, Teamtailor RSS; Workday only as a trial, because its route is undocumented | After a week of data. Keep a source only if it brings at least 3 matches a week that no other source has |
 

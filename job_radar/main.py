@@ -400,7 +400,14 @@ def run(
             if external_outcome.provider_status.get("mail_alerts", {}).get("status") in {
                 "success", "partial_success"
             }:
-                mail_alerts.commit_uids()
+                try:
+                    replies = mail_alerts.format_replies()
+                    if replies:
+                        notifier.send_text(replies)
+                    mail_alerts.commit_uids()
+                except RuntimeError as exc:
+                    # Not committed, so the next run reads and sends them again.
+                    logging.error("mail_replies=failed error=%s", exc)
             application_queued_count = len(
                 auto_apply.enqueue_eligible(
                     new_jobs, config.get("applications", {})

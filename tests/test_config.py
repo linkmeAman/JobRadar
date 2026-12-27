@@ -97,7 +97,7 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             external["sources"]["mail_alerts"],
-            {"enabled": False, "interval_hours": 0.4},
+            {"enabled": True, "interval_hours": 0.4},
         )
 
     def test_application_followup_defaults_are_daily(self) -> None:
