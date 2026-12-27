@@ -34,8 +34,7 @@ def _linkedin_location(self: Any, metadata_card: Any) -> Location | None:
     return original
 
 
-if getattr(LinkedIn._get_location, "__name__", "") != _linkedin_location.__name__:
-    LinkedIn._get_location = _linkedin_location
+LinkedIn._get_location = _linkedin_location
 
 
 @dataclass

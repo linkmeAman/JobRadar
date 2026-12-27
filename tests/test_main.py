@@ -7,17 +7,12 @@ import os
 import sqlite3
 import sys
 import tempfile
-import types
 import unittest
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
-
-jobspy_stub = types.ModuleType("jobspy")
-jobspy_stub.scrape_jobs = lambda **_params: pd.DataFrame()
-sys.modules.setdefault("jobspy", jobspy_stub)
 
 from job_radar import main, resume_profile, scraper
 

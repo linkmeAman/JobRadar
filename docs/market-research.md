@@ -1,0 +1,74 @@
+# Market research and next automation steps
+
+Researched on 27 December 2026 with two independent web-research passes. Figures
+marked ✔ were checked again on the source page. Everything else is the word of
+the linked page.
+
+## What decides whether you get an interview
+
+| Finding | Figure | Caution |
+|---|---|---|
+| Referrals beat cold applications ✔ | 40% of referred candidates reach an interview, 3% of inbound ones ([Ashby, 38M applications](https://www.ashbyhq.com/talent-trends-report/reports/referrals)) | Correlation; employers trust referred people more |
+| Employer sites beat job boards ✔ | 6.42% against 3.82% ([Huntr, Q2 2026](https://huntr.co/research/job-search-trends-q2-2026)) | Self-reported, mostly North America |
+| Tailored resumes do better ✔ | 5.71% against 3.09% (same report) | The gap "narrows sharply" for the same person |
+| Mass applying does worse ✔ | 2.86% per application above 100, 8.12% for 11–20 (same report) | People who succeed early stop applying |
+| Early applications do better | About 3 times the invitations within 7 days ([SwiftHunts](https://swifthunts.com/blog/apply-in-the-first-week-what-nearly-19000-job-applications-say-about-timing)) | A vendor's own data |
+
+No independent study shows that mass auto-applying beats targeted applying, and
+no reliable figures exist for backend engineers in India. Use the dashboard's
+Results page to learn from your own applications.
+
+## Tools other people use
+
+| Tool | What it does | Cost | Verdict here |
+|---|---|---|---|
+| [career-ops](https://github.com/career-ops-hq/career-ops) | Scores, tailors, tracks, drafts; stops before Submit | Free, MIT | Same approach as Job Radar |
+| [AIHawk](https://github.com/feder-cr/Jobs_Applier_AI_Agent) | Fills and submits employer forms | Free, MIT | Applying does not work on macOS |
+| [ApplyPilot](https://github.com/Pickle-Pixel/ApplyPilot) | Fully automatic applying | Free, AGPL | Its maker reported 7 interviews from 1,000 applications |
+| [Auto_job_applier_linkedIn](https://github.com/GodsScion/Auto_job_applier_linkedIn) | LinkedIn Easy Apply bot | Free, MIT | Avoid: account risk |
+| [Simplify](https://simplify.jobs) | Browser extension that fills forms; you submit | Free autofill | **Use it beside Job Radar** |
+| [Huntr](https://huntr.co), [Teal](https://www.tealhq.com) | Tracker and autofill | Free tiers | Job Radar already tracks |
+| [The Anti Job Board](https://www.theantijobboard.com/pricing) | Startup roles, hiring lead's email, drafted mail | $33.99 a month | Job Radar drafts the message for free |
+
+LinkedIn forbids unauthorized tools that "scrape, modify the appearance of, or
+automate activity" and may restrict the account ✔
+([rule](https://www.linkedin.com/help/linkedin/answer/a1341543)). AIHawk's maker
+reported a one-year ban. So Job Radar never logs in to LinkedIn or Naukri and
+never sends a connection request, message, or application there by itself.
+
+## Crawlers
+
+**Decision: keep plain HTTP.** The blocks we see are rate limits and CAPTCHAs. None
+of the tools below is shown to solve those, and all of them cost more memory.
+
+| Tool | Free allowance | Fit |
+|---|---|---|
+| Firecrawl cloud | 1,000 credits a month | One page per 15-minute run needs 2,880 a month |
+| Firecrawl self-hosted | Unlimited, AGPL | Its containers allow 8 GB and 4 GB; this Mac has 8 GB |
+| Firecrawl Local (November 2026) ✔ | Unlimited locally | Light, but sends blocked pages to its cloud unless `FIRECRAWL_CLOUD=off`; first choice if a site ever needs a crawler |
+| Crawl4AI | Unlimited, Apache 2.0 | Asks for 4 GB in Docker |
+| Scrapling, Camoufox | Unlimited | Built to get past bot checks; not wanted here |
+| Playwright | Unlimited | Already used for Greenhouse forms |
+| Jina Reader | 20 pages a minute without a key | Fallback for reading one page |
+| Apify | $5 credit a month | Pays someone else to scrape LinkedIn; same terms problem |
+
+LinkedIn detail pages (429) get fewer, better-chosen requests. Naukri and
+Instahyre are best covered by their own job-alert emails.
+
+## Next steps, ranked by likely interviews for the effort and risk
+
+| # | Step | State |
+|---|---|---|
+| 1 | Only send jobs you can take: keep LinkedIn's real location, drop other stacks, recognise "Golang Engineer" and "Back End Developer" | Built 27 December 2026 |
+| 2 | Short mails: 10 full cards, the rest as a list, at most 2 instant alerts a day per company | Built 27 December 2026 |
+| 3 | A message to the hiring team and a people-search link in every alert, for referrals | Built 27 December 2026 |
+| 4 | Telegram buttons answered in about 30 seconds instead of 15 minutes | Built 27 December 2026 |
+| 5 | Follow-up text in the 7-day reminder | Built 27 December 2026 |
+| 6 | Tailored resume per job | Built; **waits for the owner** to mark true bullets in `resumes/facts.yaml` |
+| 7 | Read job-alert mails (Naukri, Instahyre, LinkedIn) | Built, off; **waits for the owner's permission** |
+| 8 | Recognise replies, rejections, and interview invitations in the inbox and update the application | After step 7 |
+| 9 | Fill Ashby and Lever forms, stopping before Submit | After step 6 |
+| 10 | More company boards: Workable, Recruitee XML, Teamtailor RSS; Workday only as a small trial because its route is undocumented | When steps 1–5 have run for a week. Keep a source only if it brings at least 3 matches a week that no other source has |
+
+Not planned: automatic connection requests or messages, Naukri bots, CAPTCHA
+solving, proxies, and sending cold mail without review.
