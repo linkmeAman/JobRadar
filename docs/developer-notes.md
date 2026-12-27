@@ -51,13 +51,13 @@ uses stored description/country/remote/date values before raw payload values;
 raw payloads and sighting timestamps are preserved. Complete descriptions with
 an older extractor version get fresh requirements. No semantic API is called.
 
-The recheck updates decisions, requirements, pending alerts and fingerprint in
-one transaction. Unmatched pending jobs expire; fresh gains enter normal
+Each batch saves its decisions, requirements and pending alerts together, so the
+dashboard never waits for the whole pass; the fingerprint is saved last. Unmatched pending jobs expire; fresh gains enter normal
 delivery, including never-notified jobs expired by an earlier recheck. Gains
 older than `matching.pending_expiry_days` stay in the Inbox without alerts,
 including on later sightings. Triaged and applied jobs retain their state and
-get no alert. The same fingerprint skips rejudging; failures roll back, log
-`rejudge=failed`, and allow collection to continue. Success logs
+get no alert. The same fingerprint skips rejudging; a failure keeps finished batches, logs
+`rejudge=failed`, repeats the pass at the next run, and allow collection to continue. Success logs
 `rejudge=done judged=N gained=N removed=N`. Dry runs never rejudge stored jobs.
 
 ## Where to change what
