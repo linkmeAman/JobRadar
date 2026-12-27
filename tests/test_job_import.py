@@ -504,6 +504,7 @@ class JobImportTests(unittest.TestCase):
     def test_schema_adds_the_table_to_an_older_database(self) -> None:
         connection = storage.connect(dedupe.DATABASE_PATH)
         connection.execute("DROP TABLE job_imports")
+        connection.execute("DELETE FROM schema_version")
         connection.commit()
         connection.close()
         self.assertEqual(job_import.list_imports(), [])

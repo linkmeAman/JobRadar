@@ -9,7 +9,11 @@ import logging
 import os
 import smtplib
 import sqlite3
-from datetime import datetime, timezone
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -20,6 +24,7 @@ from . import (
     application_tracker,
     auto_apply,
     automations,
+    backup,
     dedupe,
     document_library,
     emailer,
@@ -42,6 +47,10 @@ from .sources import ats_apis, mail_alerts
 from .sources import runner as source_runner
 
 CONFIG_PATH = Path(os.environ.get("JOB_RADAR_CONFIG_PATH", "config.yaml"))
+RUN_LIMIT_SECONDS = 20 * 60
+BACKUP_INTERVAL_SECONDS = 23 * 60 * 60
+WORKER_SILENCE = timedelta(minutes=15)
+_alerted: dict[str, str] = {}
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
@@ -417,7 +426,9 @@ def run(
     """Execute one locked scrape; diagnostic runs make no SQLite changes."""
     environment.load_env_file()
     config = load_config()
-    with run_lock.single_instance():
+    # Dry runs are watched by whoever started them.
+    limit = nullcontext() if dry_run else _time_limit()
+    with run_lock.single_instance(), limit:
         semantic.validate_settings(config.get("semantic", {}))
         if not dry_run:
             try:
@@ -808,11 +819,33 @@ def _email_jobs(jobs: list[dict[str, Any]], heading: str) -> bool:
         return False
 
 
+def _alert_marker(key: str) -> Path:
+    # Beside the database but not in it: a broken database must still be reported.
+    return dedupe.DATABASE_PATH.parent / f"alert-{key}.txt"
+
+
+def _alerted_today(key: str) -> bool:
+    today = datetime.now(timezone.utc).date().isoformat()
+    if _alerted.get(key) == today:
+        return True
+    try:
+        return _alert_marker(key).read_text(encoding="utf-8") == today
+    except OSError:
+        return False
+
+
+def _remember_alert(key: str) -> None:
+    today = datetime.now(timezone.utc).date().isoformat()
+    _alerted[key] = today
+    try:
+        _alert_marker(key).write_text(today, encoding="utf-8")
+    except OSError as exc:
+        logging.error("alert_marker=failed error=%s", type(exc).__name__)
+
+
 def _alert_once(key: str, message: str) -> None:
     """Warn on every available channel, at most once a day per problem."""
-    today = datetime.now(timezone.utc).date().isoformat()
-    state_key = f"operational_alert:{key}"
-    if scrape_state.get_runtime_value(state_key) == today:
+    if _alerted_today(key):
         return
     text = scrape_state.redact_secrets(message) or ""
     delivered = False
@@ -827,7 +860,91 @@ def _alert_once(key: str, message: str) -> None:
         except Exception as exc:
             logging.error("alert_email=failed error=%s", type(exc).__name__)
     if delivered:
-        scrape_state.set_runtime_value(state_key, today)
+        _remember_alert(key)
+
+
+def worker_heartbeat_path() -> Path:
+    """Return the file the Telegram and application worker touches while alive."""
+    return dedupe.DATABASE_PATH.parent / "worker.alive"
+
+
+def _check_worker() -> None:
+    """Report a worker that has been silent since before the previous run."""
+    try:
+        seen = datetime.fromtimestamp(
+            worker_heartbeat_path().stat().st_mtime, tz=timezone.utc
+        )
+    except FileNotFoundError:
+        return  # Not every installation runs the worker.
+    previous = scrape_state.previous_run_completed_at()
+    # Comparing with a run, not with the clock, ignores time spent asleep.
+    if previous and seen < previous - WORKER_SILENCE:
+        _alert_once(
+            "worker",
+            "The Telegram and application worker has stopped. Buttons and "
+            "commands will not answer until it runs again.",
+        )
+
+
+def _daily_backup(config: dict[str, Any]) -> None:
+    """Back up the database when the newest copy is about a day old."""
+    settings = config.get("backups") or {}
+    if settings.get("enabled", True) is False:
+        return
+    destination = Path(str(settings.get("path", "data/backups")))
+    try:
+        newest = max(
+            (path.stat().st_mtime for path in destination.glob("jobs-*.db")), default=0
+        )
+        if time.time() - newest < BACKUP_INTERVAL_SECONDS:
+            return
+        target = backup.backup_database(
+            destination, int(settings.get("retention_days", 7))
+        )
+        logging.info("backup_created=%s", target)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logging.error("backup=failed error=%s", type(exc).__name__)
+        _alert_once("backup", f"Daily database backup failed: {type(exc).__name__}")
+
+
+def _report_stuck_run() -> None:
+    message = f"Job search stopped after {RUN_LIMIT_SECONDS // 60} minutes without finishing."
+    logging.error("run=stuck")
+    # The alarm goes first: the stuck part may be holding the database.
+    _alert_once("stuck", message)
+    try:
+        scrape_state.fail_unfinished_run(message)
+    except (OSError, sqlite3.Error) as exc:
+        logging.error("stuck_run_record=failed error=%s", type(exc).__name__)
+
+
+def _stop_stuck_run() -> None:
+    report = threading.Thread(target=_report_stuck_run, daemon=True)
+    report.start()
+    # Telegram may ask for two 60-second waits before the email copy is tried.
+    report.join(300)
+    # A hung network call cannot be interrupted, only ended. launchd starts the next run.
+    os._exit(1)
+
+
+@contextmanager
+def _time_limit() -> Iterator[None]:
+    """End the process when a run hangs, because its lock blocks every later run."""
+    finished = threading.Event()
+
+    def watch() -> None:
+        # macOS pauses the monotonic clock during sleep, so only awake time counts.
+        deadline = time.monotonic() + RUN_LIMIT_SECONDS
+        while not finished.wait(min(5, RUN_LIMIT_SECONDS)):
+            if time.monotonic() >= deadline:
+                _stop_stuck_run()
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        finished.set()
 
 
 def _maybe_send_health_alert(
@@ -883,6 +1000,7 @@ def _maybe_send_provider_alert(
             scrape_state.mark_provider_alert_sent(
                 [str(item["provider"]) for item in degraded]
             )
+            _remember_alert("providers")
         except RuntimeError as exc:
             logging.error("provider_health_alert=failed error=%s", exc)
 
@@ -893,6 +1011,13 @@ def _maybe_send_provider_alert(
             scrape_state.mark_provider_recovered(recovered)
         except RuntimeError as exc:
             logging.error("provider_recovery_alert=failed error=%s", exc)
+
+    ended = {*recovered, *(str(item["provider"]) for item in degraded)}
+    still_down = [
+        name for name in scrape_state.known_degraded(provider_status) if name not in ended
+    ]
+    if still_down:
+        _alert_once("providers", f"Still not working: {', '.join(sorted(still_down))}")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -994,7 +1119,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     dry_run = args.dry_run or args.explain
     try:
-        run(dry_run=dry_run, explain=args.explain)
+        if dry_run:
+            run(dry_run=True, explain=args.explain)
+            return
+        run()
+        _check_worker()
+        _daily_backup(load_config())
     except run_lock.AlreadyRunningError:
         raise
     except Exception as exc:
