@@ -966,7 +966,7 @@ class RejudgeTests(unittest.TestCase):
         dedupe.filter_new(self._evaluate(self.jobs.iloc[:3], self.java))
         self.assertTrue(dedupe.pending_notifications().empty)
 
-    def test_failure_in_later_batch_rolls_back_everything_and_fingerprint(self):
+    def test_failure_in_later_batch_keeps_finished_batches_and_is_retried(self):
         self.jobs = pd.concat(
             [
                 self.jobs.iloc[[0]].assign(
@@ -993,8 +993,9 @@ class RejudgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "second batch"):
                 self._rejudge(self.java)
         self.assertEqual(calls, 2)
-        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(0,)])
-        self.assertEqual(self._rows("SELECT COUNT(*) FROM seen_jobs"), [(0,)])
+        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(200,)])
         self.assertEqual(self._rows("SELECT * FROM runtime_state"), before)
         self._rejudge(self.java)
+        # No alert is lost for a batch that was saved before the failure.
+        self.assertEqual(self._rows("SELECT COUNT(*) FROM seen_jobs"), [(201,)])
         self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(201,)])

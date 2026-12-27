@@ -204,7 +204,7 @@ def _rejudge_stored(
     feedback: dict[str, Any],
     pending_expiry_days: int,
 ) -> None:
-    """Atomically refresh stored decisions when the CV or local rules change."""
+    """Refresh stored decisions when the CV or local rules change."""
     fingerprint = hashlib.sha256()
     fingerprint.update(
         json.dumps(
@@ -254,10 +254,11 @@ def _rejudge_stored(
         "matched",
     )
     try:
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
-            after = ""
-            while True:
+        after = ""
+        while True:
+            # Commit each batch, so the dashboard never waits for the whole pass.
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
                 rows = connection.execute(
                     """SELECT m.*,
                            (julianday(m.first_seen_at) >= julianday('now', ?))
@@ -393,6 +394,7 @@ def _rejudge_stored(
                         pd.DataFrame(alerts), connection=connection, revive_expired=True
                     )
                 after = rows[-1]["job_id"]
+        with connection:
             connection.execute(
                 """INSERT INTO runtime_state(key, value) VALUES ('judged_with', ?)
                    ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
