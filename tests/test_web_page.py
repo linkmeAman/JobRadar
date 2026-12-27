@@ -16,7 +16,8 @@ JOB = {
     "company": "Example Labs", "site": "manual", "city": "Pune",
     "is_remote": False, "match_score": 12, "match_reasons": "python",
     "description": "Python and Kafka", "job_url": "javascript:boom()",
-    "first_seen_at": "2026-01-01T00:00:00+00:00",
+    "first_seen_at": "2026-01-01T00:00:00+00:00", "skills": ["Python", "Kafka"],
+    "min_amount": 1800000, "max_amount": 2500000, "currency": "INR",
 }
 IMPORT = {
     "import_id": "i1", "original_name": "post.png", "origin": "web",
@@ -103,6 +104,9 @@ class DashboardPageTests(unittest.TestCase):
         pane = self.page.locator("#jobPane")
         pane.get_by_text("requires 8 years").wait_for()
         pane.get_by_text("Missing:").wait_for()
+        self.assertEqual(pane.locator(".chip.good").all_inner_texts(), ["Python"])
+        self.assertEqual(pane.locator(".chip.gap").all_inner_texts(), ["Kafka"])
+        pane.get_by_text("₹18,00,000 – ₹25,00,000").wait_for()
         self.assertEqual(pane.locator("h2").inner_text(), JOB["title"])
         self.assertEqual(self.page.locator("img").count(), 0)
         self.assertIn("Added by you", pane.inner_text())

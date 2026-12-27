@@ -3,6 +3,11 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — New dashboard
+
+- Replaced the old tab names in the README, `PROJECT.md`, and the operations guide,
+  and documented `skills` on `GET /api/today`.
+
 ## 2026-12-27 — Jobs from screenshots, documents, and text
 
 - Documented the job import routes, `JOB_RADAR_IMPORTS_PATH`, sending jobs to the

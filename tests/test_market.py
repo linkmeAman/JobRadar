@@ -133,6 +133,7 @@ class MarketTests(unittest.TestCase):
         unfiltered = market.today_page(limit=3)
         self.assertEqual(unfiltered["total"], 5)
         self.assertEqual(len(unfiltered["items"]), 3)
+        self.assertIn("Python", unfiltered["items"][0]["skills"])
         filtered = market.today_page(filters={"q": "Python Acme"})
         self.assertEqual(filtered["total"], 3)
         self.assertEqual(len(filtered["items"]), 3)

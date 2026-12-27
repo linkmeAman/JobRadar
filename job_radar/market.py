@@ -437,7 +437,28 @@ def today_page(
         companies[company] = companies.get(company, 0) + 1
         if len(selected) >= limit:
             break
+    _add_skills(selected)
     return {"items": selected, "limit": limit, "total": total}
+
+
+def _add_skills(jobs: list[dict[str, Any]]) -> None:
+    """Give each job the skills its post names, required ones first."""
+    by_id: dict[str, dict[str, Any]] = {job["job_id"]: job for job in jobs}
+    for job in jobs:
+        job["skills"] = []
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            f"""SELECT job_id,normalized_term FROM job_requirements
+                WHERE job_id IN ({",".join("?" * len(by_id))})
+                ORDER BY CASE requirement_type WHEN 'required' THEN 0
+                         WHEN 'preferred' THEN 1 ELSE 2 END,requirement_id""",
+            list(by_id),
+        ).fetchall()
+    finally:
+        connection.close()
+    for job_id, term in rows:
+        by_id[job_id]["skills"].append(display_name(term))
 
 
 def filter_options() -> dict[str, list[dict[str, Any]]]:

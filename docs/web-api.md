@@ -189,6 +189,7 @@ breakdowns.
 
 - `GET /api/today` returns company-bounded decisions not yet triaged or applied
   to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
+  Each item lists the `skills` its post names, required ones first.
 - `GET /api/unfinished` returns the three newest active jobs with a `save`,
   `apply`, or `network_first` decision (or an undecided draft packet) and no
   recorded application, plus the `total`. The inbox shows them as "Finish

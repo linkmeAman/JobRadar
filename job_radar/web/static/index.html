@@ -50,7 +50,7 @@
     .bottom, .phone { display:none; }
 
     .app { display:flex; flex-direction:column; min-width:0; min-height:0; }
-    main { flex:1; min-height:0; overflow:auto; padding:28px 32px 48px; }
+    main { flex:1; min-height:0; overflow:auto; padding:28px 32px 96px; }
     main:focus { outline:0; }
     main > section { max-width:1120px; margin:0 auto; }
     #jobsView, #applicationsView { max-width:1400px; }
@@ -317,7 +317,7 @@
       .finder.open .strip .own { display:flex; flex-basis:100%; margin:0; }
       .strip #resultCount { margin-left:auto; }
       .unfinished summary { min-height:42px; } .unfinished summary .mini { display:none; }
-      main { padding:18px 16px 32px; }
+      main { padding:18px 16px 96px; }
       .inbox { grid-template-columns:1fr; }
       .inbox-list { border-right:0; }
       .job-pane { display:none; padding:12px 16px 32px; }
@@ -549,7 +549,13 @@
     const safeUrl = value => /^https?:\/\//i.test(value || '') ? value : '#';
     const hasUrl = job => safeUrl(job.job_url) !== '#';
     const dateText = value => value ? new Date(value).toLocaleString() : '—';
-    const moneyText = job => job.min_amount == null && job.max_amount == null ? '' : `${job.currency || ''} ${job.min_amount ?? ''}${job.max_amount != null ? '–' + job.max_amount : ''}`.trim();
+    function moneyText(job) {
+      const amount = value => {
+        const options = /^[A-Z]{3}$/.test(job.currency || '') ? { style:'currency', currency:job.currency } : {};
+        return new Intl.NumberFormat('en-IN', { ...options, maximumFractionDigits:0 }).format(value);
+      };
+      return [...new Set([job.min_amount, job.max_amount].filter(value => value != null).map(amount))].join(' – ');
+    }
     const textList = value => Array.isArray(value) ? value : typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : [];
     const reasonsList = job => textList(job.match_reasons);
     const opportunityReasonsList = job => textList(job.opportunity_reasons);
@@ -739,18 +745,11 @@
       renderPane(items.find(job => job.job_id === state.selected));
     }
     const fitBadge = job => job.match_score == null ? '' : `<span class="fit ${job.match_score >= 14 ? 'high' : ''}">Fit ${esc(job.match_score)}</span>`;
-    // shortcut: matches labels only, so a post that uses another spelling is not counted; use skills from the API when it returns them per job.
-    function isNamed(text, label) {
-      const word = label.replace(/([a-zA-Z]{2})s$/, '$1').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const everyday = /^(Go|React|Rust|Ruby|Angular|Celery|Helm|Spark|RAG|MCP)$/.test(label);
-      return new RegExp(`(?<![A-Za-z0-9])${word}s?(?![A-Za-z0-9+#])${everyday ? '(?! (?:to|above|beyond|ahead|live|back|through|over|out|the|a|our|your)\\b)' : ''}`, everyday ? '' : 'i').test(text);
-    }
     function whyHtml(job) {
-      const text = descriptionText(job.description);
-      const mine = state.profile?.skills || [];
-      const have = text ? mine.filter(label => isNamed(text, label)) : [];
-      const own = new Set(mine.map(label => label.toLowerCase()));
-      const missing = text && mine.length ? state.options.skills.filter(item => !own.has(item.label.toLowerCase()) && isNamed(text, item.label)).map(item => item.label) : [];
+      const own = new Set((state.profile?.skills || []).map(label => label.toLowerCase()));
+      const named = own.size ? job.skills || [] : [];
+      const have = named.filter(label => own.has(label.toLowerCase()));
+      const missing = named.filter(label => !own.has(label.toLowerCase()));
       const line = (name, values, kind) => values.length ? `<div><span>${name}:</span>${values.map(value => `<span class="chip ${kind}">${esc(value)}</span>`).join('')}</div>` : '';
       const lines = have.length || missing.length ? line('Have', have, 'good') + line('Missing', missing, 'gap') : line('Rules', reasonsList(job), 'good');
       return lines && `<section class="why"><h3>Why it matches</h3>${lines}</section>`;
