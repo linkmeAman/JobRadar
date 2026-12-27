@@ -76,8 +76,8 @@ silently falling back to the static resume.
 | `minimum_score` | integer | `6` | Final alert threshold. |
 | `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
 | `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
-| `maximum_required_years` | integer | `5` | Hard exclusion when detected experience exceeds this value. |
-| `years_of_experience` | integer | `0` | Owner's experience; shipped config uses `3`. For a range `a-b years`, use `a` when `a <= years_of_experience`, otherwise `b`. |
+| `maximum_required_years` | integer | `5` | Fallback hard experience ceiling when the CV has no detected years; otherwise CV years plus two. |
+| `years_of_experience` | integer | `0` | Fallback experience when the CV has no detected years; shipped config uses `3`. For a range `a-b years`, use `a` when `a <= years_of_experience`, otherwise `b`. |
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
@@ -86,11 +86,21 @@ silently falling back to the static resume.
 | `allow_relocation` | boolean | `false` | Accept foreign on-site or hybrid listings only when the title, location, or description explicitly offers relocation or visa sponsorship. |
 | `excluded_seniority_title_terms` | list | built-in seniority list | Hard title exclusions evaluated first. |
 | `excluded_title_terms` | list | empty | Additional hard, token-aware title exclusions. |
-| `other_stack_title_terms` | list | empty | Hard title exclusions for another stack (`other stack: <term>`). A mixed title is kept when it also names `python` or `go`/`golang` and the resume profile actually has that skill. |
+| `other_stack_title_terms` | list | empty | Hard title exclusions for another stack (`other stack: <term>`), except when the term is a CV primary language or the title names a CV primary language. Profiles without `primary_languages` retain the Python/Go skill rule. |
 | `seniority_penalty_terms` | list | empty | First matching term subtracts two points when not already hard-excluded. |
 
 A title with no target role and no resume-profile skill is excluded as
-`off-target title` before skill-only scoring.
+`off-target title` before skill-only scoring. A role explicitly named by the CV
+also qualifies as a target title and scores eight role points. Engineer and
+developer variants are equivalent, as are full stack and full-stack.
+
+HN Who's Hiring candidate introductions are excluded as `job seeker post`,
+including stored listings. HN on-site and hybrid posts must name an allowed
+country or city in the title or description, or explicitly offer relocation
+when `allow_relocation` is enabled. Work mode comes from the headline before
+the body; `ONSITE` and `no remote` cannot become remote from a body mention.
+Remote regions are checked against the country allowlist, including EEA/EU
+and US/CAN restrictions. `Remote (Full-time)` has no place restriction.
 
 Hard exclusions always win, even when deterministic or semantic scores are
 high. See [Architecture](architecture.md) for lifecycle order.

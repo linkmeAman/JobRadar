@@ -95,6 +95,17 @@ The adapter finds the newest exact monthly Who's Hiring thread, reads top-level
 comments, removes HTML, derives a company/title headline, and identifies remote
 region restrictions. The comment URL becomes the stable job URL.
 
+The adapter and matcher share candidate-post detection, so personal
+introductions, `SEEKING WORK`, and candidate `Location`/`Technologies` forms
+are excluded even for stored listings. Hiring founders and company posts stay.
+Remote status comes from the derived headline before the body: `ONSITE` and
+`no remote` take
+precedence over body mentions. EEA/EU, US/CAN, and other explicit regions limit
+remote eligibility; worldwide, India, unrestricted `REMOTE`, and
+`Remote (Full-time)` remain eligible for India. On-site/hybrid posts must name
+an allowed country or city or offer enabled relocation, rather than passing
+because their country field is missing.
+
 HN posts are free-form. Company, location, and role parsing is necessarily
 heuristic and should be checked when a result appears incorrect.
 

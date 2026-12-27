@@ -88,8 +88,8 @@ matching:
   minimum_score: 6
   max_alerts_per_run: 10
   pending_expiry_days: 7
-  # The resume describes 3+ years of backend development. Keep the useful
-  # 3-5 year band, while rejecting clearly more experienced requirements.
+  # Fallbacks when the CV has no experience total; otherwise use CV years
+  # and CV years + 2 as the maximum requirement.
   maximum_required_years: 5
   years_of_experience: 3
   minimum_salary: 0

@@ -15,6 +15,147 @@ from job_radar.sources.common import infer_remote_restriction, remote_restrictio
 
 
 class MatcherTests(unittest.TestCase):
+    def test_hn_job_seeker_exclusion_covers_stored_titles(self) -> None:
+        titles = [
+            "I'm Vexa, A Software Engineer focused on Python services",
+            "Location: Riverton Remote: Yes Willing to relocate: Yes Technologies: Go",
+            "SEEKING WORK | Backend Engineer | Python",
+            "I am the founder of Orbitnest, we are hiring Backend Engineers",
+            "We're Orbitnest | Backend Engineer | REMOTE",
+        ]
+        jobs = pd.DataFrame([
+            {"title": title, "description": "Python", "site": "hn_whos_hiring"}
+            for title in titles
+        ])
+        evaluated = matcher.evaluate_jobs(jobs, {"skills": ["python"]}, 1)
+        self.assertEqual(
+            list(evaluated["exclusion_reason"][:3]), ["job seeker post"] * 3
+        )
+        self.assertFalse(
+            evaluated["exclusion_reason"][3:].eq("job seeker post").any()
+        )
+        other_site = jobs.iloc[:1].assign(site="linkedin", is_remote=True)
+        self.assertTrue(
+            matcher.evaluate_jobs(other_site, {"skills": ["python"]}, 1)
+            ["matched"].all()
+        )
+
+    def test_ordinary_words_are_not_hn_places(self) -> None:
+        for body in ("REMOTE. Contact us at Orbitnest", "You can work remote, join us"):
+            self.assertEqual(
+                matcher.hn_remote_status("Orbitnest | Backend Engineer", body), (True, None)
+            )
+
+    def test_title_with_a_primary_language_scores_as_a_developer_role(self) -> None:
+        jobs = pd.DataFrame([
+            {"title": "Orbitnest - Java/Kafka Developer", "site": "linkedin"},
+            {"title": "Java Evangelist", "site": "linkedin"},
+        ])
+        profile = {"skills": ["java"], "primary_languages": ["java"]}
+        self.assertEqual(
+            list(matcher.evaluate_jobs(jobs, profile, 6)["match_score"]), [9, 3]
+        )
+
+    def test_hn_places_and_headline_work_mode_override_old_remote_flag(self) -> None:
+        cases = [
+            ("ONSITE | no remote", "Python services", False, False),
+            ("Not remote", "Python services", False, False),
+            ("ONSITE", "Python remote collaboration", False, False),
+            ("HYBRID", "Python services", False, False),
+            ("ONSITE | Bengaluru", "Python services", False, True),
+            ("ONSITE", "Python services in India", False, True),
+            ("ONSITE", "Python services; visa sponsorship available", False, True),
+            ("ONSITE", "Python services; no relocation", False, False),
+            ("REMOTE (EEA)", "Python services", True, False),
+            ("Remote (Japan)", "Python services", True, False),
+            ("Remote (US)", "Python services", True, False),
+            ("REMOTE US/CAN", "Python services", True, False),
+            ("Remote within Europe", "Python services", True, False),
+            ("Switzerland, EU (Remote)", "Python services", True, False),
+            ("100% Remote (Global)", "Python services", True, True),
+            ("Remote (worldwide)", "Python services", True, True),
+            ("REMOTE", "Python services", True, True),
+            ("Remote (India)", "Python services", True, True),
+            ("Remote (Full-time)", "Python services", True, True),
+            ("Backend Engineer", "Remote within Europe", True, False),
+            ("Backend Engineer", "REMOTE", True, True),
+        ]
+        jobs = pd.DataFrame([
+            {"title": f"Orbitnest | Backend Engineer | {mode}",
+             "description": body, "site": "hn_whos_hiring", "is_remote": True,
+             "country": float("nan"), "remote_restriction": "Worldwide"}
+            for mode, body, _, _ in cases
+        ])
+        evaluated = matcher.evaluate_jobs(
+            jobs, {"skills": ["python"]}, 1, allowed_countries=["India"],
+            allow_global_remote=True, allow_relocation=True,
+        )
+        self.assertEqual(list(evaluated["is_remote"]), [c[2] for c in cases])
+        self.assertEqual(list(evaluated["country_eligible"]), [c[3] for c in cases])
+        self.assertEqual(list(evaluated["matched"]), [c[3] for c in cases])
+
+    def test_primary_languages_control_other_stack_titles(self) -> None:
+        jobs = pd.DataFrame([
+            {"title": title} for title in (
+                "Java Backend Engineer", "Python Backend Engineer",
+                "Java/Go Backend Engineer", "JavaScript Backend Engineer",
+            )
+        ])
+        options = {"minimum_score": 1, "other_stack_title_terms": ["java", "python"]}
+        java = matcher.evaluate_jobs(
+            jobs, {"skills": ["python", "java", "go"],
+                   "primary_languages": ["java"]}, **options,
+        )
+        self.assertEqual(list(java["matched"]), [True, False, True, True])
+        python = matcher.evaluate_jobs(
+            jobs, {"skills": ["python", "java", "go"],
+                   "primary_languages": ["python"]}, **options,
+        )
+        self.assertEqual(list(python["matched"]), [False, True, False, True])
+        empty = matcher.evaluate_jobs(
+            jobs.iloc[:1], {"skills": ["java"], "primary_languages": []}, **options,
+        )
+        self.assertEqual(empty.loc[0, "exclusion_reason"], "other stack: java")
+
+    def test_hn_normalizes_numeric_and_missing_remote_without_changing_other_sites(
+        self,
+    ) -> None:
+        for stored_remote in (1, 1.0, None, float("nan")):
+            with self.subTest(stored_remote=stored_remote):
+                jobs = pd.DataFrame([
+                    {"title": "Backend Engineer | ONSITE", "site": "hn_whos_hiring",
+                     "is_remote": stored_remote},
+                    {"title": "Backend Engineer | REMOTE", "site": "hn_whos_hiring",
+                     "is_remote": stored_remote},
+                    {"title": "Backend Engineer | ONSITE", "site": "linkedin",
+                     "is_remote": stored_remote},
+                ])
+                evaluated = matcher.evaluate_jobs(jobs, {"skills": []}, 1)
+                self.assertEqual(list(evaluated["is_remote"][:2]), [False, True])
+                if pd.isna(stored_remote):
+                    self.assertTrue(pd.isna(evaluated.loc[2, "is_remote"]))
+                else:
+                    self.assertEqual(evaluated.loc[2, "is_remote"], stored_remote)
+                self.assertEqual(list(evaluated["match_score"][:2]), [8, 9])
+
+    def test_named_roles_score_eight_and_keep_hard_exclusions(self) -> None:
+        jobs = pd.DataFrame([
+            {"title": title} for title in (
+                "Data Developer", "Full-stack Engineer", "Senior Data Engineer",
+                "Data Engineer Trainer", "Metadata Developer",
+            )
+        ])
+        evaluated = matcher.evaluate_jobs(
+            jobs, {"skills": [], "named_roles": ["data engineer", "full stack developer"]},
+            minimum_score=8, excluded_title_terms=["trainer"],
+        )
+        self.assertEqual(list(evaluated["matched"]), [True, True, False, False, False])
+        self.assertEqual(list(evaluated["match_score"][:2]), [8, 8])
+        self.assertEqual(evaluated.loc[0, "match_reasons"], "data engineer")
+        self.assertEqual(evaluated.loc[2, "exclusion_reason"], "seniority title: senior")
+        self.assertEqual(evaluated.loc[3, "exclusion_reason"], "excluded title: trainer")
+        self.assertEqual(evaluated.loc[4, "exclusion_reason"], "off-target title")
+
     def test_profile_extracts_backend_skills_and_roles(self) -> None:
         profile = resume_profile.build_profile(
             "Backend engineer with Python, Go, FastAPI, AWS, Docker and Linux.",

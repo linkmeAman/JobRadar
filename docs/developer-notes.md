@@ -42,6 +42,24 @@ launchctl list | grep job-radar                    # 3 services; -15 only means 
 6. The worker process separately warns after two awake hours without a completed
    run.
 
+Before scraping, a normal run fingerprints the current profile's skills, primary
+languages, named roles and experience, the matching options, matcher/taxonomy
+bytes, and extractor version. When `runtime_state.judged_with` changes, it
+rejudges jobs seen within 30 days and all currently matched jobs, in batches of
+200 using deterministic matching, opportunity scoring and action scoring. It
+uses stored description/country/remote/date values before raw payload values;
+raw payloads and sighting timestamps are preserved. Complete descriptions with
+an older extractor version get fresh requirements. No semantic API is called.
+
+The recheck updates decisions, requirements, pending alerts and fingerprint in
+one transaction. Unmatched pending jobs expire; fresh gains enter normal
+delivery, including never-notified jobs expired by an earlier recheck. Gains
+older than `matching.pending_expiry_days` stay in the Inbox without alerts,
+including on later sightings. Triaged and applied jobs retain their state and
+get no alert. The same fingerprint skips rejudging; failures roll back, log
+`rejudge=failed`, and allow collection to continue. Success logs
+`rejudge=done judged=N gained=N removed=N`. Dry runs never rejudge stored jobs.
+
 ## Where to change what
 
 | To change | Edit | Tests |

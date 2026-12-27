@@ -337,3 +337,10 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(
             len(market.pending_urgent_jobs(50, company_limit=2, now=now)), 2
         )
+
+    def test_matched_experienced_jobs_have_no_fixed_five_year_ceiling(self) -> None:
+        jobs = self._jobs().assign(company="Cloudbracken", required_experience=8)
+        market.persist_evaluated(jobs, 1)
+        self.assertEqual(len(market.today()), 1)
+        # Demand figures describe realistic targets, so they keep the limit.
+        self.assertEqual(market.summary()["matched_jobs"], 0)

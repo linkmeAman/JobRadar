@@ -14,7 +14,15 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from job_radar import main, resume_profile, scraper
+from job_radar import (
+    dedupe,
+    main,
+    market,
+    matcher,
+    opportunity,
+    resume_profile,
+    scraper,
+)
 
 
 def _config() -> dict:
@@ -40,6 +48,25 @@ def _config() -> dict:
 
 
 class MainTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.enterContext(patch.object(
+            dedupe, "DATABASE_PATH", Path(temporary.name) / "jobs.db"
+        ))
+        self.enterContext(patch.object(main.environment, "load_env_file"))
+
+    def test_matching_experience_follows_cv_and_falls_back_to_config(self) -> None:
+        config = _config()
+        config["matching"]["years_of_experience"] = 3
+        for years, own, maximum in ((3, 3, 5), (8, 8, 10), (0, 0, 2),
+                                    (None, 3, 5), ("8", 3, 5), (True, 3, 5)):
+            with self.subTest(years=years):
+                options = main._matching_options(config, {"years_of_experience": years})
+                self.assertEqual(options["years_of_experience"], own)
+                self.assertEqual(options["maximum_required_years"], maximum)
+        self.assertEqual(main._matching_options(config)["years_of_experience"], 3)
+
     def test_console_entrypoint_reads_process_arguments(self) -> None:
         with patch.object(sys, "argv", ["job-radar", "--dry-run"]), patch(
             "job_radar.main.run"
@@ -306,6 +333,19 @@ class MainTests(unittest.TestCase):
         calls["dedupe.mark_notified"].assert_called_once_with("a")
         self.assertEqual(calls["scrape_state.record_search_success"].call_count, 1)
 
+    def test_rejudge_failure_is_logged_and_run_continues(self) -> None:
+        with self.assertLogs(level="ERROR") as logs:
+            calls = self._deliver(
+                pd.DataFrame(columns=["job_id"]), [],
+                **{"_rejudge_stored": lambda *_args: (_ for _ in ()).throw(
+                    RuntimeError("synthetic failure")
+                )},
+            )
+        self.assertNotIn("error", calls)
+        self.assertIn("rejudge=failed", "\n".join(logs.output))
+        calls["scraper.run_all"].assert_called_once()
+        calls["dedupe.filter_new"].assert_called_once()
+
     def test_combined_location_fills_a_missing_city(self) -> None:
         jobs = pd.DataFrame(
             [
@@ -551,7 +591,9 @@ class MainTests(unittest.TestCase):
             "job_radar.main.notifier.send_all"
         ) as send_all, patch(
             "job_radar.main.application_tracker.run_automation"
-        ) as application_automation:
+        ) as application_automation, patch.object(
+            main, "_rejudge_stored", autospec=True
+        ) as rejudge:
             main.main(["--dry-run"])
 
         validate.assert_not_called()
@@ -559,6 +601,7 @@ class MainTests(unittest.TestCase):
         filter_new.assert_not_called()
         send_all.assert_not_called()
         application_automation.assert_not_called()
+        rejudge.assert_not_called()
         self.assertFalse(run_all.call_args.kwargs["persist_state"])
         self.assertFalse(load_profile.call_args.kwargs["write_cache"])
 
@@ -628,3 +671,330 @@ class MainTests(unittest.TestCase):
             "job_radar.main._print_explanations"
         ):
             main.main(["--dry-run"])
+
+
+class RejudgeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.enterContext(
+            patch.object(dedupe, "DATABASE_PATH", Path(temporary.name) / "jobs.db")
+        )
+        self.config = _config()
+        self.config["matching"]["other_stack_title_terms"] = ["java"]
+        self.python = {"skills": ["python"], "primary_languages": ["python"]}
+        self.java = {"skills": ["java"], "primary_languages": ["java"]}
+        self.jobs = pd.DataFrame(
+            [
+                {
+                    "title": f"{language} Backend Engineer",
+                    "company": "Cloudfern",
+                    "site": "ats:fixture",
+                    "job_url": f"https://example.test/{language}",
+                    "description": f"Required {language} engineering experience. " * 4,
+                    "country": "India",
+                    "is_remote": False,
+                }
+                for language in ("Java", "Python")
+            ]
+        )
+
+    def _evaluate(self, jobs, profile):
+        return market.add_action_scores(
+            opportunity.score_jobs(
+                matcher.evaluate_jobs(
+                    jobs, profile, **main._matching_options(self.config, profile)
+                )
+            )
+        )
+
+    def _seed(self):
+        evaluated = self._evaluate(self.jobs, self.python)
+        market.persist_evaluated(evaluated, 1)
+        dedupe.filter_new(evaluated[evaluated["matched"]])
+        return evaluated
+
+    def _rejudge(self, profile):
+        main._rejudge_stored(
+            profile, main._matching_options(self.config, profile), {}, 7
+        )
+
+    def _rows(self, sql, parameters=()):
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            return connection.execute(sql, parameters).fetchall()
+
+    def test_cv_switch_rejudges_both_ways_and_revives_only_unsent_alerts(self):
+        self._seed()
+        original = self._rows(
+            "SELECT job_id, first_seen_at, last_seen_at, raw_payload "
+            "FROM market_jobs ORDER BY job_id"
+        )
+        self._rejudge(self.python)
+        with self.assertLogs(level="INFO") as logs:
+            self._rejudge(self.java)
+        self.assertIn("judged=2 gained=1 removed=0", "\n".join(logs.output))
+        self.assertEqual(len(dedupe.pending_notifications()), 2)
+        with self.assertLogs(level="INFO") as logs:
+            self._rejudge(self.python)
+        self.assertIn("gained=0 removed=1", "\n".join(logs.output))
+        self.assertEqual(
+            list(dedupe.pending_notifications()["title"]), ["Python Backend Engineer"]
+        )
+        self._rejudge(self.java)
+        self.assertEqual(len(dedupe.pending_notifications()), 2)
+        java_id = dedupe.job_id_for(self.jobs.iloc[0])
+        dedupe.mark_notified(java_id)
+        self._rejudge(self.python)
+        self._rejudge(self.java)
+        self.assertEqual(
+            list(dedupe.pending_notifications()["title"]), ["Python Backend Engineer"]
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT job_id, first_seen_at, last_seen_at, raw_payload "
+                "FROM market_jobs ORDER BY job_id"
+            ),
+            original,
+        )
+        fresh = self._evaluate(self.jobs, self.java)
+        columns = [
+            "match_score",
+            "match_reasons",
+            "required_experience",
+            "country_eligible",
+            "country_eligibility",
+            "opportunity_score",
+            "opportunity_reasons",
+            "action_priority",
+            "action_reasons",
+            "exclusion_reason",
+            "matched",
+        ]
+        for _, row in fresh.iterrows():
+            stored = self._rows(
+                f"SELECT {','.join(columns)} FROM market_jobs WHERE job_id = ?",
+                (dedupe.job_id_for(row),),
+            )[0]
+            expected = tuple(market._json_value(row[key]) for key in columns)
+            self.assertEqual(stored, expected)
+
+    def test_same_fingerprint_does_no_scoring_or_extraction(self):
+        self._seed()
+        self._rejudge(self.python)
+        with (
+            patch.object(matcher, "evaluate_jobs", autospec=True) as evaluate,
+            patch.object(market, "extract_requirements", autospec=True) as extract,
+            patch.object(market, "_connection", wraps=market._connection) as connect,
+        ):
+            self._rejudge(self.python)
+        evaluate.assert_not_called()
+        extract.assert_not_called()
+        connect.assert_called_once_with(read_only=True)
+
+    def test_changed_options_or_rule_bytes_trigger_rejudging_without_semantic_api(self):
+        self._seed()
+        with patch.object(
+            main.semantic, "apply_semantic_scoring", autospec=True
+        ) as api:
+            self._rejudge(self.python)
+            self.config["matching"]["minimum_score"] = 99
+            with self.assertLogs(level="INFO") as logs:
+                self._rejudge(self.python)
+            self.assertIn("judged=2 gained=0 removed=1", "\n".join(logs.output))
+            read_bytes = Path.read_bytes
+            with (
+                patch.object(
+                    Path,
+                    "read_bytes",
+                    autospec=True,
+                    side_effect=lambda path: read_bytes(path) + b"\n",
+                ),
+                patch.object(
+                    matcher, "evaluate_jobs", wraps=matcher.evaluate_jobs
+                ) as evaluate,
+            ):
+                self._rejudge(self.python)
+            evaluate.assert_called_once()
+        api.assert_not_called()
+
+    def test_legacy_hn_matches_are_removed_even_after_thirty_days(self):
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": title,
+                    "company": "Cloudfern",
+                    "site": "hn_whos_hiring",
+                    "job_url": f"https://example.test/hn/{index}",
+                    "description": "Python",
+                    "is_remote": True,
+                    "matched": True,
+                    "match_score": 10,
+                }
+                for index, title in enumerate(
+                    (
+                        "I'm Vexa, A Software Engineer focused on Python",
+                        "Backend Engineer | ONSITE | no remote",
+                        "Backend Engineer | REMOTE (EEA)",
+                    )
+                )
+            ]
+        )
+        market.persist_evaluated(jobs, 1)
+        dedupe.filter_new(jobs)
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE market_jobs SET last_seen_at = datetime('now', '-40 days')"
+            )
+        self._rejudge(self.python)
+        reasons = self._rows("SELECT exclusion_reason, matched FROM market_jobs")
+        self.assertTrue(all(not matched for _, matched in reasons))
+        self.assertTrue(any(reason == "job seeker post" for reason, _ in reasons))
+        self.assertTrue(dedupe.pending_notifications().empty)
+
+    def test_null_and_nan_inputs_keep_fresh_pipeline_decisions(self):
+        self.jobs["country"] = [None, float("nan")]
+        self.jobs["is_remote"] = [float("nan"), None]
+        self.jobs["description"] = [None, float("nan")]
+        self.jobs["date_posted"] = [None, float("nan")]
+        self.jobs["required_experience"] = [float("nan"), None]
+        expected = self._seed()
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute("UPDATE market_jobs SET match_score = -1, matched = 0")
+        self._rejudge(self.python)
+        fields = [
+            "match_score",
+            "match_reasons",
+            "required_experience",
+            "country_eligible",
+            "country_eligibility",
+            "opportunity_score",
+            "action_priority",
+            "exclusion_reason",
+            "matched",
+        ]
+        for _, row in expected.iterrows():
+            stored = self._rows(
+                f"SELECT {','.join(fields)} FROM market_jobs WHERE job_id = ?",
+                (dedupe.job_id_for(row),),
+            )[0]
+            self.assertEqual(
+                stored, tuple(market._json_value(row[key]) for key in fields)
+            )
+
+    def test_stored_values_override_raw_and_requirements_are_rebuilt(self):
+        self.jobs["description"] = None
+        self.jobs["country"] = None
+        self.jobs["is_remote"] = None
+        self._seed()
+        description = "Required Java and Kafka engineering experience. " * 4
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                """UPDATE market_jobs SET description = ?, country = 'India',
+                   is_remote = 1, date_posted = CURRENT_TIMESTAMP,
+                   description_complete = 1, extractor_version = 0""",
+                (description,),
+            )
+            connection.execute(
+                """INSERT INTO job_requirements
+                   (job_id, normalized_term, category, requirement_type,
+                    confidence, evidence_excerpt, extractor_version)
+                   SELECT job_id, 'obsolete', 'language', 'required', 1, 'old', 0
+                   FROM market_jobs"""
+            )
+        self._rejudge(self.java)
+        self.assertEqual(
+            self._rows("SELECT DISTINCT extractor_version FROM market_jobs"),
+            [(market.EXTRACTOR_VERSION,)],
+        )
+        self.assertEqual(
+            self._rows(
+                "SELECT DISTINCT normalized_term FROM job_requirements ORDER BY 1"
+            ),
+            [("java",), ("kafka",)],
+        )
+        self.assertEqual(
+            self._rows("SELECT DISTINCT country_eligibility FROM market_jobs"),
+            [("remote",)],
+        )
+        self.assertTrue(
+            all(
+                "remote +5" in row[0]
+                for row in self._rows("SELECT opportunity_reasons FROM market_jobs")
+            )
+        )
+
+    def test_old_gain_stays_in_inbox_and_reviewed_jobs_keep_their_state(self):
+        self.jobs = pd.concat(
+            [
+                self.jobs.iloc[[0]].assign(job_url=f"https://example.test/{label}")
+                for label in ("old", "triaged", "applied", "stale")
+            ],
+            ignore_index=True,
+        )
+        self._seed()
+        ids = [dedupe.job_id_for(row) for _, row in self.jobs.iterrows()]
+        market.set_triage(ids[1], "save", notes="Keep this decision")
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE market_jobs SET first_seen_at = datetime('now', '-10 days') "
+                "WHERE job_id = ?",
+                (ids[0],),
+            )
+            connection.execute(
+                "UPDATE market_jobs SET last_seen_at = datetime('now', '-31 days') "
+                "WHERE job_id = ?",
+                (ids[3],),
+            )
+        dedupe.filter_new(self.jobs.iloc[[2]])
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                """INSERT INTO applications(job_id, applied_at, status, last_contact,
+                   notes) VALUES (?, '2026-01-01', 'submitted', '2026-01-01', 'keep')""",
+                (ids[2],),
+            )
+        triage = self._rows("SELECT * FROM job_triage")
+        application = self._rows("SELECT * FROM applications")
+        self._rejudge(self.java)
+        self.assertEqual(self._rows("SELECT * FROM job_triage"), triage)
+        self.assertEqual(self._rows("SELECT * FROM applications"), application)
+        self.assertTrue(dedupe.pending_notifications().empty)
+        self.assertEqual(
+            self._rows("SELECT matched FROM market_jobs WHERE job_id = ?", (ids[3],)),
+            [(0,)],
+        )
+        self.assertEqual(len(market.today()), 1)
+        dedupe.filter_new(self._evaluate(self.jobs.iloc[:3], self.java))
+        self.assertTrue(dedupe.pending_notifications().empty)
+
+    def test_failure_in_later_batch_rolls_back_everything_and_fingerprint(self):
+        self.jobs = pd.concat(
+            [
+                self.jobs.iloc[[0]].assign(
+                    job_url=f"https://example.test/batch/{index}"
+                )
+                for index in range(201)
+            ],
+            ignore_index=True,
+        )
+        self._seed()
+        self._rejudge(self.python)
+        before = self._rows("SELECT * FROM runtime_state")
+        evaluate = matcher.evaluate_jobs
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("synthetic second batch failure")
+            return evaluate(*args, **kwargs)
+
+        with patch.object(matcher, "evaluate_jobs", side_effect=fail_second):
+            with self.assertRaisesRegex(RuntimeError, "second batch"):
+                self._rejudge(self.java)
+        self.assertEqual(calls, 2)
+        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(0,)])
+        self.assertEqual(self._rows("SELECT COUNT(*) FROM seen_jobs"), [(0,)])
+        self.assertEqual(self._rows("SELECT * FROM runtime_state"), before)
+        self._rejudge(self.java)
+        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(201,)])

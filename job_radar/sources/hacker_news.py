@@ -10,6 +10,7 @@ from typing import Any
 import requests
 from scrapling.parser import Adaptor
 
+from ..matcher import hn_remote_status, is_job_seeker_post
 from . import is_within_window
 from .common import bounded_json, collect, frame
 
@@ -17,10 +18,6 @@ ASK_STORIES_URL = "https://hacker-news.firebaseio.com/v0/askstories.json"
 ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
 SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"
 _THREAD_TITLE = re.compile(r"^ask hn:\s*who is hiring\?", re.IGNORECASE)
-# Candidates sometimes post their own profile in the hiring thread.
-_JOB_SEEKER = re.compile(
-    r"(?:hi[,!. ]+)?(?:i['’]m|i am|my name is|seeking work)\b(?!.*\bhiring\b)", re.I
-)
 
 
 def _get_item(
@@ -89,25 +86,6 @@ def _find_thread(
     return max(candidates, key=lambda story: int(story.get("time", 0)))
 
 
-def _remote_restriction(text: str) -> str | None:
-    normalized = " ".join(text.lower().split())
-    restricted_patterns = (
-        (
-            r"(?:\bremote\b[^|\n]{0,20}\b(?:us|usa|united states)\b|"
-            r"\b(?:us|usa|united states)\s*(?:only|remote only)\b)",
-            "United States",
-        ),
-        (r"\bmust be (?:based|located) in (?:the )?(?:us|usa|united states)\b", "United States"),
-        (r"\bcanada\s*(?:only|remote only)\b", "Canada"),
-        (r"\b(?:eu|europe)\s*(?:only|remote only)\b", "Europe"),
-        (r"\bamericas?\s*(?:only|remote only)\b", "Americas"),
-    )
-    for pattern, label in restricted_patterns:
-        if re.search(pattern, normalized):
-            return label
-    return None
-
-
 def _comment_row(comment: dict[str, Any]) -> dict[str, Any] | None:
     raw_html = str(comment.get("text") or "")
     if not raw_html or comment.get("deleted") or comment.get("dead"):
@@ -115,7 +93,7 @@ def _comment_row(comment: dict[str, Any]) -> dict[str, Any] | None:
     adaptor = Adaptor(raw_html, auto_match=False)
     text = adaptor.get_all_text(separator="\n", strip=True)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines or _JOB_SEEKER.match(lines[0]):
+    if not lines or is_job_seeker_post(text):
         return None
 
     headline_source = (
@@ -125,7 +103,7 @@ def _comment_row(comment: dict[str, Any]) -> dict[str, Any] | None:
     parts = [part.strip() for part in headline.split("|") if part.strip()]
     company = (parts[0] if parts else str(comment.get("by", "Unknown")))[:100]
     normalized = text.lower()
-    is_remote = bool(re.search(r"\bremote\b", normalized))
+    is_remote, restriction = hn_remote_status(headline, text)
     country = "India" if re.search(r"\bindia\b", normalized) else None
     posted = None
     if comment.get("time"):
@@ -144,9 +122,7 @@ def _comment_row(comment: dict[str, Any]) -> dict[str, Any] | None:
         ),
         "description": text[:12000],
         "is_remote": is_remote,
-        "remote_restriction": (
-            _remote_restriction(text) if is_remote else None
-        ),
+        "remote_restriction": restriction,
         "site": "hn_whos_hiring",
         "date_posted": posted,
         "min_amount": None,

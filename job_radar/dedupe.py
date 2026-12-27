@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -211,7 +212,12 @@ def seen_status(df: pd.DataFrame) -> pd.Series:
     return pd.Series(flags, index=df.index, dtype=bool)
 
 
-def filter_new(df: pd.DataFrame) -> pd.DataFrame:
+def filter_new(
+    df: pd.DataFrame,
+    *,
+    connection: sqlite3.Connection | None = None,
+    revive_expired: bool = False,
+) -> pd.DataFrame:
     """Persist unseen listings, migrating compatible legacy IDs without resend."""
     if df.empty:
         return df.copy()
@@ -225,10 +231,12 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
 
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
     new_positions: list[int] = []
-    connection = _connect()
+    owns_connection = connection is None
+    connection = connection if connection is not None else _connect()
     try:
-        _initialize_schema(connection)
-        with connection:
+        if owns_connection:
+            _initialize_schema(connection)
+        with connection if owns_connection else nullcontext():
             for position, (_, row) in enumerate(df.iterrows()):
                 title = _text(row["title"])
                 company = _text(row["company"])
@@ -238,6 +246,24 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                 normalized_url = normalize_job_url(row.get("job_url"))
                 payload = _notification_payload(row)
                 description = _description(row.get("description"))
+
+                if connection.execute(
+                    """SELECT 1 FROM job_triage WHERE job_id = ?
+                       UNION ALL SELECT 1 FROM applications WHERE job_id = ?""",
+                    (primary_id, primary_id),
+                ).fetchone():
+                    continue
+
+                if revive_expired:
+                    revived = connection.execute(
+                        """UPDATE seen_jobs SET expired_at = NULL,
+                               notification_payload = ?
+                           WHERE job_id = ? AND expired_at IS NOT NULL
+                               AND notified_at IS NULL AND is_active = 1""",
+                        (payload, primary_id),
+                    )
+                    if revived.rowcount:
+                        new_positions.append(position)
 
                 existing = connection.execute(
                     """
@@ -374,13 +400,14 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                     INSERT OR IGNORE INTO seen_jobs
                         (job_id, title, company, site, first_seen_at,
                          description, notification_payload, normalized_company)
-                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?, ?, ?)
                     """,
                     (
                         primary_id,
                         title,
                         company,
                         site,
+                        _description(row.get("_first_seen_at")),
                         description,
                         payload,
                         normalize_company(company),
@@ -389,7 +416,8 @@ def filter_new(df: pd.DataFrame) -> pd.DataFrame:
                 if cursor.rowcount == 1:
                     new_positions.append(position)
     finally:
-        connection.close()
+        if owns_connection:
+            connection.close()
 
     return df.iloc[new_positions].copy()
 

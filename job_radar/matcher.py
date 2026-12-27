@@ -96,6 +96,84 @@ _REFUSAL_AFTER = re.compile(
 )
 
 
+def is_job_seeker_post(text: str) -> bool:
+    """Recognize candidate introductions in HN hiring comments and stored titles."""
+    intro = text[:180].lower().strip()
+    return bool(
+        re.match(r"seeking\s+work\b", intro)
+        or (
+            re.match(r"(?:hi[,!. ]+)?(?:i['’]m|i am|my name is)\b", intro)
+            and not re.search(r"\bhiring\b", intro)
+        )
+        or (
+            re.match(r"location\s*:", intro)
+            and re.search(r"\b(?:willing to relocate|technologies)\s*:", intro)
+        )
+    )
+
+
+def hn_remote_status(title: str, description: str) -> tuple[bool, str | None]:
+    """Read HN work mode from the headline before falling back to body text."""
+    mode = re.compile(
+        r"\b(?:(?:no|not)\s+remote|remote\s*:\s*no|on[ -]?site|hybrid|remote)\b",
+        re.I,
+    )
+    headline_mode = mode.search(title)
+    text = title if headline_mode else description
+    match = headline_mode or mode.search(text)
+    if not match or match.group().lower() != "remote":
+        return False, None
+    regions = (
+        # Case matters: "contact us" and "you can" are not places.
+        (r"united states|u\.s\.|usa|(?-i:US)", "United States"),
+        (r"united kingdom|u\.k\.|uk", "United Kingdom"),
+        (r"canada|(?-i:CAN)", "Canada"),
+        (r"india", "India"),
+        (r"europe|eu|eea|switzerland", "Europe"),
+        (r"americas?", "Americas"),
+        (r"worldwide|global|anywhere", "Worldwide"),
+        (r"apac|asia", "APAC"),
+        (r"emea", "EMEA"),
+        (r"germany", "Germany"),
+        (r"australia", "Australia"),
+    )
+    for scope in (text, description if headline_mode else ""):
+        for segment in re.split(r"[|\n]", scope):
+            if not re.search(r"\bremote\b|\bmust be (?:based|located) in\b", segment, re.I):
+                continue
+            for pattern, label in regions:
+                if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", segment, re.I):
+                    return True, label
+            parenthetical = re.search(r"\bremote\s*\(([^)]+)\)", segment, re.I)
+            if parenthetical and not re.fullmatch(
+                r"(?:full[ -]?time|part[ -]?time|contract|permanent)",
+                parenthetical.group(1).strip(), re.I,
+            ):
+                return True, parenthetical.group(1).strip()
+    return True, None
+
+
+def _primary_languages(profile: dict[str, Any]) -> list[str]:
+    languages = profile.get("primary_languages")
+    if languages is None:
+        known = {str(skill).strip().lower() for skill in profile.get("skills", [])}
+        languages = [term for term in ("python", "go") if term in known]
+    return list(languages)
+
+
+def _named_role(title: str, profile: dict[str, Any]) -> str | None:
+    def normalize(value: str) -> str:
+        return re.sub(r"\bdeveloper\b", "engineer", value.lower()).replace(
+            "full-stack", "full stack"
+        )
+
+    return next(
+        (role for role in profile.get("named_roles", [])
+         if _title_has_term(normalize(title), normalize(role))),
+        None,
+    )
+
+
 def _original_text(row: pd.Series, fields: tuple[str, ...]) -> str:
     values = [row.get(field) for field in fields]
     return " ".join(str(value) for value in values if pd.notna(value))
@@ -192,16 +270,22 @@ def _country_eligibility(
     allow_global_remote: bool,
     allow_relocation: bool,
 ) -> tuple[bool, str]:
+    hn = _text(row, ("site",)) == "hn_whos_hiring"
     is_remote = row.get("is_remote")
     location_text = _text(row, ("location",))
     remote = pd.notna(is_remote) and bool(is_remote)
-    if not remote and allow_global_remote:
+    hn_restriction = None
+    if hn:
+        remote, hn_restriction = hn_remote_status(
+            _original_text(row, ("title",)), _original_text(row, ("description",))
+        )
+    if not hn and not remote and allow_global_remote:
         remote = bool(re.search(r"\b(remote|distributed|work from home)\b", location_text))
     country_text = _text(row, ("country", "location"))
     place = _place_label(row)
     allowed = {value.strip().lower() for value in allowed_countries}
     if remote:
-        restriction = row.get("remote_restriction")
+        restriction = hn_restriction if hn else row.get("remote_restriction")
         location_label = _original_text(row, ("location",)).strip()
         if (
             (pd.isna(restriction) or not str(restriction).strip())
@@ -229,6 +313,14 @@ def _country_eligibility(
             )
             return eligible, f"remote restriction: {restriction_text}"
         return True, "remote"
+    if hn:
+        if not allowed or _country_matches(
+            _text(row, ("title", "description")), allowed_countries
+        ):
+            return True, place or "allowed place in post"
+        if allow_relocation and _relocation_signal(row):
+            return True, f"relocation offered: {place}"
+        return False, place or "country not listed"
     if not country_text:
         return True, "country not listed"
 
@@ -254,6 +346,11 @@ def _exclusion_reason(
 ) -> str | None:
     title = _text(row, ("title",))
     title_original = _original_text(row, ("title",))
+    if (
+        _text(row, ("site",)) == "hn_whos_hiring"
+        and is_job_seeker_post(title_original)
+    ):
+        return "job seeker post"
     for term in excluded_seniority_title_terms:
         if _title_has_term(title, term):
             return f"seniority title: {term}"
@@ -261,18 +358,19 @@ def _exclusion_reason(
         if _title_has_term(title, term):
             return f"excluded title: {term}"
 
-    profile_skills = {str(skill).strip().lower() for skill in profile.get("skills", [])}
+    primary = _primary_languages(profile)
     for term in other_stack_title_terms:
         if not _title_has_term(title, term):
             continue
-        # A mixed title stays when the profile actually matches its Python/Go side.
-        if (_has_term(title_original, "python") and "python" in profile_skills) or (
-            _has_term(title_original, "go") and "go" in profile_skills
+        if (skills.canonical_term(term) or term.lower()) in primary or any(
+            _has_term(title_original, language) for language in primary
         ):
             continue
         return f"other stack: {term}"
 
-    target = any(_has_term(title_original, role) for role, _ in _ROLE_WEIGHTS) or any(
+    target = _named_role(title_original, profile) or any(
+        _has_term(title_original, role) for role, _ in _ROLE_WEIGHTS
+    ) or any(
         _has_term(title_original, skill) for skill in profile.get("skills", [])
     )
     if not target:
@@ -323,11 +421,25 @@ def _score(
     score = 0
     reasons: list[str] = []
 
-    for role, weight in _ROLE_WEIGHTS:
-        if _has_term(title, role):
+    named_role = _named_role(title, profile)
+    if named_role:
+        score += 8
+        reasons.append(named_role)
+    else:
+        role, weight = next(
+            ((role, weight) for role, weight in _ROLE_WEIGHTS if _has_term(title, role)),
+            ("", 0),
+        )
+        # "Python/Django Developer" is as good a title as "Python Developer".
+        if weight < 6 and re.search(r"\b(?:engineer|developer|programmer)s?\b", title, re.I):
+            language = next(
+                (term for term in _primary_languages(profile) if _has_term(title, term)), ""
+            )
+            if language:
+                role, weight = f"{language} developer", 6
+        if role:
             score += weight
             reasons.append(role)
-            break
 
     for term in seniority_penalty_terms:
         if _title_has_term(title, term):
@@ -335,7 +447,9 @@ def _score(
             reasons.append(f"{term} stretch")
             break
 
-    matched_skills = [skill for skill in profile["skills"] if _has_term(details, skill)]
+    matched_skills = [
+        skill for skill in profile.get("skills", []) if _has_term(details, skill)
+    ]
     title_skills = [skill for skill in matched_skills if _has_term(title, skill)]
     score += min(len(matched_skills), 5)
     score += min(len(title_skills) * 2, 4)
@@ -412,6 +526,14 @@ def evaluate_jobs(
         excluded_seniority_title_terms = list(_DEFAULT_SENIORITY_TITLE_TERMS)
 
     ranked = df.copy()
+    if "site" in ranked.columns and ranked["site"].eq("hn_whos_hiring").any():
+        ranked["is_remote"] = [
+            hn_remote_status(
+                _original_text(row, ("title",)),
+                _original_text(row, ("description",)),
+            )[0] if row.get("site") == "hn_whos_hiring" else row.get("is_remote")
+            for _, row in ranked.iterrows()
+        ]
     requirements = [
         _required_years(
             _text(
