@@ -209,7 +209,7 @@ def term_pattern(term: str) -> re.Pattern[str]:
     if term in CASED_ALIASES:
         cased, verb_followers = CASED_ALIASES[term]
         parts.append(
-            rf"(?<![A-Za-z0-9.\-]){re.escape(cased)}(?![A-Za-z0-9\-])"
+            rf"(?<![A-Za-z0-9.\-])(?:{cased}|{cased.upper()})(?![A-Za-z0-9\-])"
             rf"(?!\s+(?i:{verb_followers})\b)"
         )
     if term in LIST_ITEM_ALIASES:

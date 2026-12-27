@@ -425,7 +425,7 @@ def run(
             logging.info("stale_applications=%d", reminders)
 
         resume = config["resume"]
-        resume_paths = resume.get("paths") or resume["path"]
+        resume_paths = document_library.resume_paths(resume)
         profile = resume_profile.load_or_refresh(
             resume_paths,
             resume.get("cache_path", "data/resume_profile.json"),

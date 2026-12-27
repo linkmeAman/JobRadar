@@ -21,15 +21,20 @@ def profile(text: str) -> dict:
 
 
 class ResumeProfileTests(unittest.TestCase):
-    def test_primary_languages_are_the_two_most_mentioned(self) -> None:
+    def test_primary_languages_are_the_first_two_the_cv_names(self) -> None:
         self.assertEqual(
             profile("Go, Go, Go. Python and Python. Java.")["primary_languages"],
             ["go", "python"],
         )
         self.assertEqual(
-            profile("Java and Python and Go")["primary_languages"], ["python", "go"]
+            profile("Java and Python and Go")["primary_languages"], ["java", "python"]
         )
         self.assertEqual(profile("Docker")["primary_languages"], [])
+        # One detailed side project does not outrank the headline.
+        self.assertEqual(
+            profile("Python, Go engineer. Rust, Rust, Rust. Python, Go.")["primary_languages"],
+            ["python", "go"],
+        )
 
     def test_years_of_experience(self) -> None:
         for text, years in {

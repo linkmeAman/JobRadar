@@ -189,8 +189,8 @@ prepared again.
 
 ### Resume profile
 
-Besides skills and search roles, the profile holds `primary_languages` (the two
-most mentioned), `named_roles` (listed titles the CV gives to its owner, not
+Besides skills and search roles, the profile holds `primary_languages` (the first
+two it names, single mentions last), `named_roles` (listed titles the CV gives to its owner, not
 people it mentions), and `years_of_experience` (a stated number, else whole years
 since the oldest range that ends in "Present"). It is rebuilt when the CV
 changes and once a month, because years grow.

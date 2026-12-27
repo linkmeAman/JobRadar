@@ -126,12 +126,14 @@ def _named_roles(text: str) -> list[str]:
 
 
 def _primary_languages(text: str, skills: list[str]) -> list[str]:
-    counts = {
-        term: len(skill_taxonomy.term_pattern(term).findall(text))
+    """Return the two languages the CV names first, single mentions last."""
+    mentions = {
+        term: [match.start() for match in skill_taxonomy.term_pattern(term).finditer(text)]
         for term in skills
         if skill_taxonomy.category(term) == "language"
     }
-    return sorted(counts, key=lambda term: -counts[term])[:2]
+    # Counting alone lets one detailed side project outrank the CV's own headline.
+    return sorted(mentions, key=lambda term: (len(mentions[term]) < 2, mentions[term][0]))[:2]
 
 
 _MAX_YEARS = 40
