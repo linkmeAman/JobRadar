@@ -128,6 +128,10 @@ breakdowns.
 
 - `GET /api/today` returns company-bounded decisions not yet triaged or applied
   to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
+- `GET /api/unfinished` returns the three newest active jobs with a `save`,
+  `apply`, or `network_first` decision (or an undecided draft packet) and no
+  recorded application, plus the `total`. The inbox shows them as "Finish
+  these". Opening or preparing a job never records an application.
 - `GET /api/sources` returns the latest state of each job source.
 - `PATCH /api/jobs/{job_id}/triage` stores a structured decision; `apply`
   creates a draft packet.
