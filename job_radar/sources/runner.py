@@ -10,7 +10,7 @@ import requests
 
 from .. import scrape_state
 from ..scraper import ScrapeOutcome
-from . import ats_apis, cutshort, discovery, hacker_news, hirist
+from . import ats_apis, cutshort, discovery, feeds, hacker_news, hirist, mail_alerts
 from .common import frame
 
 Adapter = Callable[[dict[str, Any], requests.Session, int], pd.DataFrame]
@@ -20,6 +20,11 @@ ADAPTERS: dict[str, Adapter] = {
     "hirist": hirist.scrape,
     "ats_apis": ats_apis.scrape,
     "discovery": discovery.scrape,
+    "himalayas": feeds.himalayas,
+    "remoteok": feeds.remoteok,
+    "jobicy": feeds.jobicy,
+    "weworkremotely": feeds.weworkremotely,
+    "mail_alerts": mail_alerts.scrape,
 }
 
 
@@ -93,11 +98,12 @@ def run_all(
             )
             continue
 
-        if persist_state:
-            scrape_state.record_source_attempt(name)
         empty_breaker = int(config.get("empty_run_circuit_breaker", 6))
         try:
             jobs = ADAPTERS[name](settings, session, timeout)
+            # A failed source stays due, so the next run retries it.
+            if persist_state:
+                scrape_state.record_source_attempt(name)
             source_errors = [
                 str(error) for error in jobs.attrs.get("source_errors", [])
             ]
@@ -110,7 +116,7 @@ def run_all(
                 else:
                     cooldown_end = scrape_state.record_success(
                         name,
-                        len(jobs),
+                        int(jobs.attrs.get("checked", len(jobs))),
                         base_cooldown_minutes=base_cooldown,
                         max_cooldown_minutes=max_cooldown,
                         empty_run_circuit_breaker=empty_breaker,
@@ -135,7 +141,10 @@ def run_all(
                 cooldown_end = None
                 if persist_state:
                     cooldown_end = scrape_state.record_blocked(
-                        name, base_cooldown, max_cooldown
+                        name,
+                        base_cooldown,
+                        max_cooldown,
+                        retry_after=getattr(response, "headers", {}).get("Retry-After"),
                     )
                 status[name] = {
                     "status": "blocked_429",

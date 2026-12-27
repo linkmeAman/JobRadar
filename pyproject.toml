@@ -45,6 +45,7 @@ include = ["job_radar*"]
 
 [tool.setuptools.package-data]
 "job_radar.web" = ["static/*.html"]
+"job_radar.sources" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

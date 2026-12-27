@@ -87,8 +87,8 @@ Only explicit packet approval queues jobs in the default review mode. Every
 evaluated job is stored in `market_jobs` before match selection, while
 `seen_jobs` remains the notification delivery contract.
 
-JobSpy offsets are persisted per provider/search and advance after successful
-pages. In `digest_urgent` mode, urgent selection reads the complete pending
+JobSpy searches read the newest page and look back to their last success, stored
+per provider/search. `enrich.py` adds descriptions between two matching passes. In `digest_urgent` mode, urgent selection reads the complete pending
 market queue so failed urgent sends can retry, while the 09:00 digest selects
 only undelivered jobs and marks its daily slot only after Telegram accepts the
 message.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -93,6 +94,19 @@ def build_profile(text: str, source_path: Path, source_hash: str) -> dict[str, A
     }
 
 
+def _cached_profile(cache: Path) -> dict[str, Any] | None:
+    try:
+        cached = json.loads(cache.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    return cached if cached.get("version") == PROFILE_VERSION else None
+
+
+def saved_skills(cache_path: str | Path) -> list[str]:
+    """Return the last saved resume skills without rereading the PDF."""
+    return list((_cached_profile(Path(cache_path)) or {}).get("skills", []))
+
+
 def load_or_refresh(
     resume_paths: str | list[str],
     cache_path: str,
@@ -105,22 +119,20 @@ def load_or_refresh(
     cache = Path(cache_path)
     missing = [str(path) for path in sources if not path.is_file()]
     if missing:
+        cached = _cached_profile(cache)
+        if cached:
+            # A renamed PDF must not stop job alerts; keep the last good profile.
+            logging.error("resume_missing=%s using=cached_profile", missing)
+            return {**cached, "missing_resumes": missing}
         raise RuntimeError(f"Configured resume PDF was not found: {', '.join(missing)}")
 
     source_hashes = {str(path): _source_hash(path) for path in sources}
     source_hash = hashlib.sha256(
         json.dumps(source_hashes, sort_keys=True).encode("utf-8")
     ).hexdigest()
-    if cache.is_file():
-        try:
-            cached = json.loads(cache.read_text(encoding="utf-8"))
-            if (
-                cached.get("version") == PROFILE_VERSION
-                and cached.get("source_hash") == source_hash
-            ):
-                return cached
-        except (json.JSONDecodeError, OSError):
-            pass
+    cached = _cached_profile(cache)
+    if cached and cached.get("source_hash") == source_hash:
+        return cached
 
     text = "\n".join(_extract_text(source) for source in sources)
     profile = build_profile(text, sources[0], source_hash)

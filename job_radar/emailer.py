@@ -1,0 +1,144 @@
+"""HTML job-alert email over the user's own SMTP account."""
+
+from __future__ import annotations
+
+import os
+import smtplib
+import ssl
+from email.message import EmailMessage
+from html import escape
+from typing import Any
+
+from .environment import load_env_file
+from .notifier import _is_present, _posted_age, _source_name
+
+DEFAULT_HOST = "smtp.gmail.com"
+
+
+def configured() -> bool:
+    """Whether the user has supplied an email account."""
+    load_env_file()
+    return bool(
+        os.environ.get("JOB_RADAR_SMTP_USER", "").strip()
+        and os.environ.get("JOB_RADAR_SMTP_PASSWORD", "").strip()
+    )
+
+
+def _text(job: dict[str, Any], key: str, fallback: str = "") -> str:
+    value = job.get(key)
+    return " ".join(str(value).split()) if _is_present(value) else fallback
+
+
+def _facts(job: dict[str, Any]) -> list[str]:
+    remote = _is_present(job.get("is_remote")) and bool(job.get("is_remote"))
+    facts = ["Remote" if remote else _text(job, "city", "Location not listed")]
+    age = _posted_age(job.get("date_posted"))
+    if age:
+        facts.append(f"posted {age}")
+    if _text(job, "applicants"):
+        facts.append(f"{_text(job, 'applicants')} applicants")
+    if _text(job, "required_experience"):
+        facts.append(f"up to {float(job['required_experience']):g} years")
+    if _text(job, "max_amount"):
+        facts.append(
+            f"{_text(job, 'currency')} {_text(job, 'min_amount')}"
+            f"–{_text(job, 'max_amount')}".strip()
+        )
+    facts.append(_source_name(job.get("site")))
+    return facts
+
+
+def _card(job: dict[str, Any]) -> str:
+    url = _text(job, "job_url")
+    link = escape(url, quote=True) if url.startswith(("https://", "http://")) else ""
+    button = (
+        f'<a href="{link}" style="display:inline-block;background:#1f6f54;color:#fff;'
+        'text-decoration:none;font-weight:600;padding:10px 18px;border-radius:6px">'
+        "View and apply</a>"
+        if link
+        else ""
+    )
+    return (
+        '<div style="border:1px solid #dcdfd9;border-radius:8px;padding:18px;'
+        'margin:0 0 14px;background:#fff">'
+        f'<div style="font-size:17px;font-weight:650;color:#1c211e">'
+        f"{escape(_text(job, 'title', 'Untitled role'))}</div>"
+        f'<div style="margin:2px 0 8px;color:#1c211e">'
+        f"{escape(_text(job, 'company', 'Unknown company'))}</div>"
+        f'<div style="font-size:13px;color:#5b645f;margin-bottom:6px">'
+        f"{escape(' · '.join(_facts(job)))}</div>"
+        f'<div style="font-size:13px;color:#5b645f;margin-bottom:14px">'
+        f"Why it matched: {escape(_text(job, 'match_reasons', 'title'))}</div>"
+        f"{button}</div>"
+    )
+
+
+def build_message(
+    jobs: list[dict[str, Any]], heading: str, *, sender: str, recipient: str
+) -> EmailMessage:
+    """Build a plain-text and HTML message; all listing text is escaped."""
+    message = EmailMessage()
+    first = jobs[0]
+    lead = f"{_text(first, 'title', 'Job')} at {_text(first, 'company', 'Unknown')}"
+    more = f" +{len(jobs) - 1} more" if len(jobs) > 1 else ""
+    message["Subject"] = f"{heading}: {lead[:90]}{more}"
+    message["From"] = f"Job Radar <{sender}>"
+    message["To"] = recipient
+    message.set_content(
+        "\n\n".join(
+            f"{_text(job, 'title')} at {_text(job, 'company')}\n"
+            f"{' · '.join(_facts(job))}\n{_text(job, 'job_url')}"
+            for job in jobs
+        )
+    )
+    message.add_alternative(
+        '<div style="background:#f3f5f1;padding:24px 12px;font-family:-apple-system,'
+        'Segoe UI,Roboto,sans-serif"><div style="max-width:600px;margin:0 auto">'
+        f'<h1 style="font-size:20px;color:#1c211e;margin:0 0 16px">{escape(heading)}'
+        f"</h1>{''.join(map(_card, jobs))}</div></div>",
+        subtype="html",
+    )
+    return message
+
+
+def _send(message: EmailMessage) -> None:
+    host = os.environ.get("JOB_RADAR_SMTP_HOST", "").strip() or DEFAULT_HOST
+    # Google shows app passwords in groups separated by spaces.
+    password = os.environ["JOB_RADAR_SMTP_PASSWORD"].replace(" ", "")
+    with smtplib.SMTP_SSL(
+        host, 465, context=ssl.create_default_context(), timeout=30
+    ) as server:
+        server.login(os.environ["JOB_RADAR_SMTP_USER"].strip(), password)
+        server.send_message(message)
+
+
+def _addresses() -> tuple[str, str]:
+    sender = os.environ["JOB_RADAR_SMTP_USER"].strip()
+    return sender, os.environ.get("JOB_RADAR_EMAIL_TO", "").strip() or sender
+
+
+def send_jobs(jobs: list[dict[str, Any]], heading: str) -> bool:
+    """Send one email for these jobs; return False when email is not set up."""
+    if not jobs or not configured():
+        return False
+    sender, recipient = _addresses()
+    _send(build_message(jobs, heading, sender=sender, recipient=recipient))
+    return True
+
+
+def send_text(subject: str, body: str) -> bool:
+    """Send one plain operational email; return False when email is not set up."""
+    if not configured():
+        return False
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"], message["To"] = _addresses()
+    message.set_content(body)
+    _send(message)
+    return True
+
+
+if __name__ == "__main__":
+    if not send_text("Job Radar email works", "Job alerts will arrive here."):
+        raise SystemExit("Set JOB_RADAR_SMTP_USER and JOB_RADAR_SMTP_PASSWORD in .env")
+    print("email=sent")

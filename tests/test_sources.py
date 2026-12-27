@@ -7,12 +7,20 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pandas as pd
 
 from job_radar import scrape_state
-from job_radar.sources import cutshort, hacker_news, hirist, is_within_window, runner
+from job_radar.sources import (
+    cutshort,
+    feeds,
+    hacker_news,
+    hirist,
+    is_within_window,
+    runner,
+)
+from job_radar.sources.common import collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _TEST_NOW = datetime(2026, 8, 1, tzinfo=timezone.utc)
@@ -49,13 +57,6 @@ class RoutingSession:
         raise AssertionError(f"unexpected URL: {url}")
 
 
-def _make_adaptor(html: str):
-    """Create a Scrapling Adaptor from HTML text for test mocking."""
-    from scrapling.parser import Adaptor
-
-    return Adaptor(html, auto_match=False)
-
-
 class SourceAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
         patchers = [
@@ -66,7 +67,7 @@ class SourceAdapterTests(unittest.TestCase):
                     value, days, now=_TEST_NOW
                 ),
             )
-            for module in (hacker_news, hirist)
+            for module in (cutshort, feeds, hacker_news, hirist)
         ]
         for patcher in patchers:
             patcher.start()
@@ -132,63 +133,105 @@ class SourceAdapterTests(unittest.TestCase):
         thread = hacker_news._find_thread(session, 20, None)
         self.assertEqual(thread["id"], 200)
 
-    def test_cutshort_parses_public_job_card(self) -> None:
+    def test_cutshort_reads_embedded_page_data(self) -> None:
         html = (FIXTURES / "cutshort_jobs.html").read_text(encoding="utf-8")
-        adaptor = _make_adaptor(html)
-        with patch.object(
-            cutshort, "Fetcher"
-        ) as mock_fetcher, patch.object(
-            cutshort.scrape_state, "record_scraper_health_event"
-        ):
-            mock_fetcher.get.return_value = adaptor
-            jobs = cutshort.scrape(
-                {"pages": ["https://cutshort.io/jobs/api-jobs"]},
-                MagicMock(),
-                20,
-            )
+        session = RoutingSession({"cutshort.io": FakeResponse(text=html)})
+        jobs = cutshort.scrape(
+            {"pages": ["https://cutshort.io/jobs/api-jobs"]}, session, 20
+        )
         self.assertEqual(len(jobs), 1)
         row = jobs.iloc[0]
         self.assertEqual(row["title"], "Backend Engineer")
         self.assertEqual(row["company"], "Acme")
         self.assertTrue(row["is_remote"])
         self.assertEqual(row["min_amount"], 800000)
+        self.assertEqual(row["date_posted"], "2026-07-31T08:43:38.981Z")
         self.assertIn("Requires 2+ years", row["description"])
+        self.assertIn("Python", row["description"])
 
     def test_hirist_maps_structured_category_feed(self) -> None:
         html = (FIXTURES / "hirist_category.html").read_text(encoding="utf-8")
         payload = json.loads(
             (FIXTURES / "hirist_feed.json").read_text(encoding="utf-8")
         )
-        category_adaptor = _make_adaptor(html)
-        feed_adaptor = _make_adaptor(json.dumps(payload))
-        with patch.object(
-            hirist, "StealthyFetcher"
-        ) as mock_stealthy, patch.object(
-            hirist, "Fetcher"
-        ) as mock_fetcher, patch.object(
-            hirist.scrape_state, "record_scraper_health_event"
-        ):
-            mock_stealthy.fetch.return_value = category_adaptor
-            mock_fetcher.get.return_value = feed_adaptor
-            jobs = hirist.scrape(
-                {
-                    "categories": [
-                        {
-                            "page_url": (
-                                "https://www.hirist.tech/c/backend-development-jobs"
-                            )
-                        }
-                    ]
-                },
-                MagicMock(),
-                20,
-            )
+        session = RoutingSession(
+            {
+                "www.hirist.tech": FakeResponse(text=html),
+                "gladiator.hirist.tech": FakeResponse(payload=payload),
+            }
+        )
+        page = "https://www.hirist.tech/c/backend-development-jobs"
+        jobs = hirist.scrape({"categories": [{"page_url": page}]}, session, 20)
         self.assertEqual(len(jobs), 1)
         row = jobs.iloc[0]
         self.assertEqual(row["company"], "Example Labs")
         self.assertEqual(row["min_amount"], 800000)
         self.assertIn("FastAPI", row["description"])
         self.assertTrue(row["job_url"].endswith("-1657001"))
+
+    def test_remote_feeds_keep_region_limits(self) -> None:
+        session = RoutingSession(
+            {
+                "himalayas.app": FakeResponse(
+                    payload={
+                        "jobs": [
+                            {
+                                "title": "Backend Engineer",
+                                "companyName": "Acme",
+                                "applicationLink": "https://himalayas.app/a",
+                                "description": "<p>Python &amp; Go</p>",
+                                "locationRestrictions": ["India"],
+                                "pubDate": _TEST_NOW.timestamp(),
+                            }
+                        ]
+                    }
+                ),
+                "remoteok.com": FakeResponse(
+                    payload=[
+                        {"legal": "terms"},
+                        {
+                            "position": "Go Developer",
+                            "company": "Beta",
+                            "url": "https://remoteok.com/b",
+                            "location": "Germany",
+                            "date": _TEST_NOW.isoformat(),
+                        },
+                    ]
+                ),
+                "jobicy.com": FakeResponse(
+                    payload={
+                        "jobs": [
+                            {
+                                "jobTitle": "API Engineer",
+                                "companyName": "Gamma",
+                                "url": "https://jobicy.com/c",
+                                "jobGeo": "Anywhere",
+                                "pubDate": _TEST_NOW.isoformat(),
+                            }
+                        ]
+                    }
+                ),
+                "weworkremotely.com": FakeResponse(
+                    text=(
+                        "<rss><channel><item><title>Delta: Python Developer</title>"
+                        "<link>https://weworkremotely.com/d</link>"
+                        "<region>Anywhere in the World</region>"
+                        "<pubDate>Sat, 01 Aug 2026 00:00:00 +0000</pubDate>"
+                        "</item></channel></rss>"
+                    )
+                ),
+            }
+        )
+        found = {
+            name: getattr(feeds, name)({}, session, 20).iloc[0]
+            for name in ("himalayas", "remoteok", "jobicy", "weworkremotely")
+        }
+        self.assertEqual(found["himalayas"]["description"], "Python & Go")
+        self.assertEqual(found["himalayas"]["remote_restriction"], "India")
+        self.assertEqual(found["remoteok"]["remote_restriction"], "Germany")
+        self.assertIn("nywhere", found["jobicy"]["remote_restriction"])
+        self.assertEqual(found["weworkremotely"]["company"], "Delta")
+        self.assertEqual(found["weworkremotely"]["title"], "Python Developer")
 
 
 class SourceRunnerTests(unittest.TestCase):
@@ -248,6 +291,29 @@ class SourceRunnerTests(unittest.TestCase):
             result.provider_status["cutshort"]["status"], "success"
         )
         self.assertFalse(scrape_state.DATABASE_PATH.exists())
+
+    def test_one_failed_page_keeps_the_others(self) -> None:
+        def fetch(item: str) -> list[str]:
+            if item == "bad":
+                raise RuntimeError("timeout")
+            return [item]
+
+        rows, errors = collect(["a", "bad", "b"], fetch)
+        self.assertEqual((rows, len(errors)), (["a", "b"], 1))
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            collect(["bad"], fetch)
+
+    def test_failed_source_is_retried_on_the_next_run(self) -> None:
+        calls: list[int] = []
+
+        def failing(*_args: object) -> pd.DataFrame:
+            calls.append(1)
+            raise RuntimeError("offline")
+
+        with patch.dict(runner.ADAPTERS, {"cutshort": failing}, clear=False):
+            runner.run_all(self.config, persist_state=True)
+            runner.run_all(self.config, persist_state=True)
+        self.assertEqual(len(calls), 2)
 
     def test_partial_source_failure_is_reported_without_discarding_jobs(self) -> None:
         jobs = pd.DataFrame(

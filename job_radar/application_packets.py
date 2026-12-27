@@ -137,7 +137,7 @@ def _clean_title(value: Any, company: Any = "") -> str:
     return clean_title(value, company)
 
 
-def _join(names: list[str]) -> str:
+def join_names(names: list[str]) -> str:
     if len(names) <= 2:
         return " and ".join(names)
     return ", ".join(names[:-1]) + f", and {names[-1]}"
@@ -153,7 +153,7 @@ def _introduction(title: Any, company: Any, supported: list[str]) -> str:
     )
     names = [market.display_name(term) for term in supported[:_INTRO_SKILL_LIMIT]]
     if names:
-        sentence += f" My resume includes experience with {_join(names)}."
+        sentence += f" My resume includes experience with {join_names(names)}."
     return sentence
 
 

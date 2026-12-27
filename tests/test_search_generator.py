@@ -59,8 +59,7 @@ class SearchGeneratorTests(unittest.TestCase):
             self.assertLessEqual(len(extra_terms), 4)
         self.assertEqual(
             searches[-1]["search_term"],
-            "backend engineer (python OR golang OR fastapi OR django OR aws)"
-            " fulltime remote",
+            "backend (python OR golang OR fastapi OR django OR aws)",
         )
 
     def test_disabled_generation_returns_configured_searches(self) -> None:

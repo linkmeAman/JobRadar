@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from job_radar import dedupe, market
 
@@ -142,17 +143,38 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(market.prune_sightings(180, force=True), 1)
         self.assertEqual(market.prune_sightings(180), 0)
 
-    def test_digest_and_urgent_claims_are_restart_safe(self) -> None:
+    def test_new_title_only_linkedin_match_is_alerted_at_the_shipped_threshold(self) -> None:
+        config = yaml.safe_load(
+            (Path(__file__).parents[1] / "config.yaml").read_text(encoding="utf-8")
+        )
+        now = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
+        jobs = market.add_action_scores(
+            pd.DataFrame(
+                [
+                    {
+                        "title": "Backend Engineer",
+                        "site": "linkedin",
+                        "match_score": 8,
+                        "country_eligible": True,
+                        "date_posted": "2026-08-22T02:30:00+00:00",
+                    }
+                ]
+            ),
+            now=now,
+        )
+        urgent = market.urgent_jobs(
+            jobs, config["notifications"]["urgent_priority"], now=now
+        )
+        self.assertEqual(len(urgent), 1)
+
+    def test_digest_is_sent_once_a_day_and_counts_the_rest(self) -> None:
         before = datetime(2026, 8, 22, 3, 29, tzinfo=timezone.utc)
         due = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
         self.assertFalse(market.digest_due(now=before))
         self.assertTrue(market.digest_due(now=due))
         market.mark_digest_sent(now=due)
         self.assertFalse(market.digest_due(now=due))
-        self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
-        self.assertEqual(market.claim_urgent(["one", "two"]), set())
-        market.release_urgent(["one", "two"])
-        self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
+        self.assertIn("7 more", market.format_digest([], 0, "", more=7))
 
     def test_pending_today_excludes_already_delivered_jobs(self) -> None:
         jobs = self._jobs(1)
@@ -187,8 +209,38 @@ class MarketTests(unittest.TestCase):
     def test_urgent_requires_every_quality_condition(self) -> None:
         jobs = self._jobs()
         self.assertEqual(len(market.urgent_jobs(jobs, 75)), 1)
-        jobs.loc[0, "description"] = None
+        jobs.loc[0, "country_eligible"] = False
         self.assertTrue(market.urgent_jobs(jobs, 75).empty)
+
+    def test_fresh_linkedin_match_alerts_immediately(self) -> None:
+        jobs = self._jobs(1)
+        jobs["site"] = "linkedin"
+        jobs = market.add_action_scores(jobs)
+        self.assertEqual(len(market.urgent_jobs(jobs, 60)), 1)
+        stale = datetime.now(timezone.utc) - timedelta(days=2)
+        jobs["date_posted"] = stale.isoformat()
+        self.assertTrue(market.urgent_jobs(jobs, 60).empty)
+
+    def test_inbox_is_newest_first_and_hides_old_jobs(self) -> None:
+        jobs = self._jobs(2)
+        now = datetime.now(timezone.utc)
+        market.persist_evaluated(jobs.iloc[[0]], 1, now=now - timedelta(days=9))
+        market.persist_evaluated(jobs.iloc[[1]], 2, now=now)
+        self.assertEqual(len(market.today()), 2)
+        recent = market.today(50, newest_first=True, max_age_days=7)
+        self.assertEqual([job["job_url"][-1] for job in recent], ["1"])
+
+    def test_newest_first_follows_posting_time_not_discovery(self) -> None:
+        jobs = self._jobs(2)
+        now = datetime.now(timezone.utc)
+        jobs["date_posted"] = [
+            (now - timedelta(days=3)).isoformat(),
+            (now - timedelta(hours=1)).isoformat(),
+        ]
+        market.persist_evaluated(jobs.iloc[[1]], 1, now=now - timedelta(hours=1))
+        market.persist_evaluated(jobs.iloc[[0]], 2, now=now)
+        found = market.today(50, newest_first=True)
+        self.assertEqual([job["job_url"][-1] for job in found], ["1", "0"])
 
     def test_legacy_backfill_is_idempotent(self) -> None:
         jobs = self._jobs()

@@ -92,12 +92,34 @@ number of listings successfully delivered (including jobs listed in a digest),
 and `deferred` is the remaining pending notification backlog. A run can scrape
 many listings and still show `new alerts 0` when providers return jobs already
 known to SQLite. The default digest sends normal matches at 09:00 IST; only
-fresh, complete, direct-source jobs above the urgent threshold are immediate.
+fresh, eligible jobs above the urgent threshold are immediate.
 
-If a provider repeatedly returns the same page, inspect `provider_status` and
-the persisted `search_offset:<provider>:<search>` keys in `runtime_state`.
-Naukri may return zero listings when its anti-bot challenge is active; LinkedIn
-and the external adapters continue independently in that case.
+The `search_last_success:<provider>:<search>` keys in `runtime_state` decide how
+far back each search looks.
+
+## Email alerts
+
+Alerts are copied to email when `.env` contains an SMTP account. For Gmail, turn
+on 2-Step Verification, create an app password at
+<https://myaccount.google.com/apppasswords>, and set:
+
+```dotenv
+JOB_RADAR_SMTP_USER=you@gmail.com
+JOB_RADAR_SMTP_PASSWORD=the 16-letter app password
+```
+
+Then send a test: `.venv/bin/python -m job_radar.emailer`. Telegram remains the
+delivery record: a failed email is reported on Telegram and not retried.
+
+Naukri blocks automated search. Create job alerts on Naukri, LinkedIn, and
+Instahyre themselves; they arrive in the same inbox.
+
+## Failure alarms
+
+A crashed run, a missing resume PDF, a failing email account, or two awake hours
+without a completed search each send one warning a day on Telegram, and by email
+where possible. The application worker performs the two-hour check. A missing
+resume PDF does not stop searches; the last saved profile is used.
 
 ## Local helper scripts
 
@@ -164,7 +186,7 @@ live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 | Label | Definition | Behavior |
 |---|---|---|
 | `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
-| `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 1,800-second interval. |
+| `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 900-second interval. |
 | `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue worker. |
 
 The agents call repository wrapper scripts and write stdout/stderr under
@@ -198,8 +220,7 @@ curl -fsS http://127.0.0.1:8765/health
 The scraper is a run-to-completion agent, so `state = not running` with a last
 exit code of zero is healthy between intervals. The UI should remain running.
 
-When Hirist reports a missing Playwright/Patchright executable, install the
-browser version required by the active virtual environment:
+Only the application worker uses a browser. If it reports a missing executable:
 
 ```bash
 .venv/bin/patchright install chromium

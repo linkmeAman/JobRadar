@@ -53,6 +53,11 @@ def bounded_text(response: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> str:
 
 def bounded_json(response: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> Any:
     """Parse response.json() while refusing oversized payloads."""
+    content = getattr(response, "content", None)
+    if isinstance(content, bytes):
+        if len(content) > max_bytes:
+            raise ValueError("response exceeds the download size limit")
+        return response.json()
     data = response.json()
     serialized = json.dumps(data, default=str).encode("utf-8")
     if len(serialized) > max_bytes:
@@ -66,6 +71,7 @@ JOB_COLUMNS = (
     "city",
     "state",
     "country",
+    "location",
     "job_url",
     "description",
     "is_remote",
@@ -87,6 +93,27 @@ def frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return result
 
 
+def collect(items: Any, fetch: Any) -> tuple[list[Any], list[str]]:
+    """Fetch each item, keeping earlier results when a later one fails.
+
+    Raises when nothing was fetched, and stops early when rate limited.
+    """
+    rows: list[Any] = []
+    errors: list[Exception] = []
+    succeeded = False
+    for item in items:
+        try:
+            rows.extend(fetch(item))
+            succeeded = True
+        except Exception as exc:
+            errors.append(exc)
+            if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+                break
+    if errors and not succeeded:
+        raise errors[-1]
+    return rows, [f"{type(error).__name__}: {error}" for error in errors]
+
+
 def slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
 
@@ -98,6 +125,21 @@ def utc_from_milliseconds(value: Any) -> str | None:
         ).isoformat()
     except (TypeError, ValueError, OSError):
         return None
+
+
+_LOCATION_FILLER = re.compile(
+    r"\b(remote|hybrid|distributed|home|based|office|work|from|fully|first|only|"
+    r"friendly|position|role|or|and|in|flexible)\b|[^a-z]"
+)
+
+
+def remote_restriction(location: Any) -> str | None:
+    """Return the region a remote job is limited to, or None when unrestricted."""
+    text = str(location or "").strip()
+    if not _LOCATION_FILLER.sub(" ", text.lower()).strip():
+        return None
+    # An unrecognized place is still a restriction ("Remote - Germany").
+    return infer_remote_restriction(text) or text
 
 
 def infer_remote_restriction(location: Any) -> str | None:

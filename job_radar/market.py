@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -351,6 +351,8 @@ def today(
     company_limit: int = 2,
     *,
     pending_only: bool = False,
+    newest_first: bool = False,
+    max_age_days: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return a stable, bounded daily decision queue.
 
@@ -363,6 +365,15 @@ def today(
     if pending_only:
         delivery_join = "JOIN seen_jobs s ON s.job_id = m.job_id"
         delivery_filter = " AND s.notified_at IS NULL AND s.expired_at IS NULL AND s.is_active = 1"
+    cutoff = (
+        (_now() - timedelta(days=max_age_days)).isoformat() if max_age_days else ""
+    )
+    order = (
+        "COALESCE(datetime(m.date_posted),datetime(m.first_seen_at)) DESC,"
+        "m.action_priority DESC,m.job_id"
+        if newest_first
+        else "m.action_priority DESC,m.first_seen_at DESC,m.job_id"
+    )
     connection = _connection()
     try:
         rows = connection.execute(
@@ -370,20 +381,25 @@ def today(
             SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
                    m.date_posted,m.is_remote,m.match_score,m.match_reasons,
                    m.action_priority,m.action_reasons,m.role_family,
-                   m.required_experience,m.country_eligibility,m.first_seen_at
+                   m.required_experience,m.country_eligibility,m.first_seen_at,
+                   m.city,m.min_amount,m.max_amount,m.currency,
+                   json_extract(m.raw_payload,'$.applicants')
             FROM market_jobs m
             {delivery_join}
             LEFT JOIN job_triage t ON t.job_id=m.job_id
-            WHERE t.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
+            LEFT JOIN applications a ON a.job_id=m.job_id
+            WHERE t.job_id IS NULL AND a.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
               AND (m.required_experience IS NULL OR m.required_experience <= 5)
               {delivery_filter}
-            ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id
+              AND m.first_seen_at >= ?
+            ORDER BY {order}
             LIMIT 250
-            """
+            """,
+            (cutoff,),
         ).fetchall()
     finally:
         connection.close()
-    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at"]
+    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at","city","min_amount","max_amount","currency","applicants"]
     selected: list[dict[str, Any]] = []
     companies: dict[str, int] = {}
     for row in rows:
@@ -467,7 +483,8 @@ def pending_urgent_jobs(
                    m.city,m.state,m.country,m.is_remote,m.date_posted,
                    m.min_amount,m.max_amount,m.currency,m.match_score,
                    m.match_reasons,m.opportunity_score,m.opportunity_reasons,
-                   m.action_priority,m.action_reasons,m.country_eligible
+                   m.action_priority,m.action_reasons,m.country_eligible,
+                   m.required_experience,json_extract(m.raw_payload,'$.applicants')
             FROM market_jobs m
             JOIN seen_jobs s ON s.job_id = m.job_id
             WHERE s.notified_at IS NULL AND s.expired_at IS NULL
@@ -483,6 +500,7 @@ def pending_urgent_jobs(
         "min_amount", "max_amount", "currency", "match_score",
         "match_reasons", "opportunity_score", "opportunity_reasons",
         "action_priority", "action_reasons", "country_eligible",
+        "required_experience", "applicants",
     ]
     jobs = pd.DataFrame(
         [dict(zip(columns, row)) for row in rows],
@@ -492,15 +510,12 @@ def pending_urgent_jobs(
 
 
 def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
-    """Select fresh, complete, direct-source jobs eligible for immediate alerting."""
+    """Select fresh, eligible jobs from any source for immediate alerting."""
     if jobs.empty:
         return jobs.copy()
     current = _now(now)
     keep: list[bool] = []
     for _, row in jobs.iterrows():
-        site = str(row.get("site") or "").lower()
-        direct = site.startswith("ats:") or site in {"cutshort", "hirist", "hn_whos_hiring"}
-        description = len(str(row.get("description") or "").strip()) >= 80
         eligible = bool(row.get("country_eligible")) if _present(row.get("country_eligible")) else False
         fresh = False
         if _present(row.get("date_posted")):
@@ -509,7 +524,7 @@ def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None
                 fresh = timedelta(0) <= current - posted <= timedelta(hours=24)
             except (TypeError, ValueError, OverflowError):
                 pass
-        keep.append(direct and description and eligible and fresh and int(row.get("action_priority") or 0) >= threshold)
+        keep.append(eligible and fresh and int(row.get("action_priority") or 0) >= threshold)
     return jobs.loc[keep].copy().reset_index(drop=True)
 
 
@@ -535,46 +550,9 @@ def mark_digest_sent(*, timezone_name: str = "Asia/Kolkata", now: datetime | Non
         connection.close()
 
 
-def claim_urgent(job_ids: Iterable[str]) -> set[str]:
-    """Persist urgent-alert claims before delivery so restarts cannot duplicate them."""
-    claimed: set[str] = set()
-    connection = _connection()
-    try:
-        connection.execute("BEGIN IMMEDIATE")
-        for job_id in job_ids:
-            key = f"urgent_alert:{job_id}"
-            cursor = connection.execute(
-                "INSERT OR IGNORE INTO runtime_state(key,value) VALUES(?,?)",
-                (key, _now().isoformat()),
-            )
-            if cursor.rowcount == 1:
-                claimed.add(str(job_id))
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
-    return claimed
-
-
-def release_urgent(job_ids: Iterable[str]) -> None:
-    """Release claims for urgent messages that Telegram did not accept."""
-    values = [str(job_id) for job_id in job_ids]
-    if not values:
-        return
-    connection = _connection()
-    try:
-        with connection:
-            connection.executemany(
-                "DELETE FROM runtime_state WHERE key = ?",
-                [(f"urgent_alert:{job_id}",) for job_id in values],
-            )
-    finally:
-        connection.close()
-
-
-def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> str:
+def format_digest(
+    items: list[dict[str, Any]], followups: int, ui_url: str, more: int = 0
+) -> str:
     lines = [
         f"📡 Job Radar today: {len(items)} decisions · "
         f"{followups} follow-ups due"
@@ -583,6 +561,8 @@ def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> s
         lines.extend(_format_job_list_item(number, item))
     if not items:
         lines.append("No eligible unreviewed jobs are waiting.")
+    if more:
+        lines.append(f"➕ {more} more in the email and dashboard inbox")
     if ui_url:
         lines.append(f"📊 Dashboard: {ui_url}")
     return "\n".join(lines)

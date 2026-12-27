@@ -1,0 +1,88 @@
+"""Draft a short, truthful note to a job's hiring team. Nothing is sent."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from typing import Any
+from urllib.parse import quote_plus
+
+from . import application_packets, dedupe, market, skills, storage
+
+# LinkedIn's shortest limit for a connection note.
+SHORT_LIMIT = 200
+_QUESTION = "Are you the right person to ask about it?"
+_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.IGNORECASE)
+_NOT_HIRING = re.compile(
+    r"accommodat|privacy|no-?reply|legal|security|fraud|support", re.IGNORECASE
+)
+
+
+def _contacts(description: str) -> list[str]:
+    """Return addresses the posting itself publishes, including "a [at] b [dot] c"."""
+    text = re.sub(r"\s*[\[({<]\s*at\s*[\])}>]\s*", "@", description, flags=re.I)
+    text = re.sub(r"\s*[\[({<]\s*dot\s*[\])}>]\s*", ".", text, flags=re.I)
+    text = re.sub(
+        r"\b([\w.+-]+) at ([\w-]+) dot ([a-z]{2,})\b", r"\1@\2.\3", text, flags=re.I
+    )
+    found = dict.fromkeys(match.lower() for match in _EMAIL.findall(text))
+    return [
+        address for address in found if not _NOT_HIRING.search(address.split("@")[0])
+    ][:3]
+
+
+def draft(job_id_or_prefix: str, resume_skills: Iterable[str]) -> dict[str, Any]:
+    """Name only skills that both the posting and the owner's resume contain."""
+    job_id = market.resolve_market_job_id(job_id_or_prefix)
+    connection = storage.connect(dedupe.DATABASE_PATH, read_only=True)
+    try:
+        title, company, description = connection.execute(
+            "SELECT title, company, description FROM market_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    role = application_packets.clean_title(title, company)
+    employer = " ".join(str(company or "").split())
+    if employer.lower() == "unknown company":
+        employer = ""
+    opening = f"the {role} role" if role else "your open role"
+    if employer:
+        opening += f" at {employer}"
+
+    owned = {skills.canonical_term(str(value)) or str(value) for value in resume_skills}
+    shared = [
+        skills.display_name(item["normalized_term"])
+        for item in sorted(
+            market.extract_requirements(description),
+            key=lambda item: item["requirement_type"] != "required",
+        )
+        if item["requirement_type"] in {"required", "preferred"}
+        and item["normalized_term"] in owned
+    ][:3]
+    evidence = (
+        f" My resume includes experience with {application_packets.join_names(shared)}."
+        if shared
+        else ""
+    )
+    short = f"Hello, I saw {opening}.{evidence} {_QUESTION}"
+    if len(short) > SHORT_LIMIT:
+        short = f"Hello, I saw {opening}. {_QUESTION}"
+    if len(short) > SHORT_LIMIT:
+        short = f"Hello, I saw your open role. {_QUESTION}"
+    return {
+        "job_id": job_id,
+        "subject": f"{role or 'Open role'}" + (f" at {employer}" if employer else ""),
+        "message": (
+            f"Hello,\n\nI saw {opening} and I am interested in it.{evidence}"
+            f"\n\n{_QUESTION}\n\n[Your name]"
+        ),
+        "short_message": short,
+        "contacts": _contacts(str(description or "")),
+        "people_search_url": (
+            "https://www.linkedin.com/search/results/people/?keywords="
+            + quote_plus(f'"{employer}" engineering manager OR recruiter')
+            if employer
+            else None
+        ),
+    }

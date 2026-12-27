@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from job_radar import matcher, resume_profile
-from job_radar.sources.common import infer_remote_restriction
+from job_radar.sources.common import infer_remote_restriction, remote_restriction
 
 
 class MatcherTests(unittest.TestCase):
@@ -23,6 +23,35 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("python", profile["skills"])
         self.assertIn("go", profile["skills"])
         self.assertIn("golang backend engineer", profile["roles"])
+
+    def test_career_page_locations_decide_eligibility(self) -> None:
+        cases = {
+            ("San Francisco, CA", False): False,
+            ("Bengaluru", False): True,
+            ("Remote - Germany", True): False,
+            ("Remote - India", True): True,
+            ("Remote, APAC", True): True,
+            ("Remote", True): True,
+        }
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "location": location,
+                    "is_remote": remote,
+                    "remote_restriction": remote_restriction(location),
+                }
+                for location, remote in cases
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": []},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_global_remote=True,
+        )
+        self.assertEqual(list(evaluated["country_eligible"]), list(cases.values()))
 
     def test_profile_does_not_read_the_verb_go_as_golang(self) -> None:
         profile = resume_profile.build_profile(
@@ -415,6 +444,29 @@ class MatcherTests(unittest.TestCase):
         row = evaluated.iloc[0]
         self.assertFalse(bool(row["country_eligible"]))
         self.assertIn("country not allowed", row["exclusion_reason"])
+
+    def test_experience_describes_the_candidate_not_the_employer(self) -> None:
+        for text, years in (
+            ("Our company has 10 years of experience. You need 3 years of experience", 3),
+            ("Requires 8 years of Python experience", 8),
+            ("5+ years of professional software development experience", 5),
+            ("2 yrs exp", 2),
+            ("We have offices in 9 countries", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(matcher._required_years(text), years)
+
+    def test_refused_relocation_is_not_an_offer(self) -> None:
+        for text, offered in (
+            ("No visa sponsorship or relocation assistance is available", False),
+            ("We are unable to provide visa sponsorship", False),
+            ("Relocation is not provided", False),
+            ("Visa sponsorship and relocation provided", True),
+            ("No degree needed. Relocation support available", True),
+        ):
+            with self.subTest(text=text):
+                row = pd.Series({"description": text})
+                self.assertEqual(matcher._relocation_signal(row), offered)
 
     def test_relocation_signal_allows_foreign_hybrid_or_onsite_job(self) -> None:
         jobs = pd.DataFrame(

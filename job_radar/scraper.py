@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -20,6 +23,8 @@ class ScrapeOutcome:
 
     jobs: pd.DataFrame
     provider_status: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # (site, search) pairs to checkpoint once their jobs are stored.
+    completed_searches: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def all_providers_failed(self) -> bool:
@@ -32,6 +37,39 @@ class ScrapeOutcome:
             state.get("status") not in {"success", "partial_success"}
             for state in attempted
         )
+
+
+_JOBSPY_LOGGERS = {"linkedin": "LinkedIn", "indeed": "Indeed", "naukri": "Naukri"}
+
+
+@contextmanager
+def _provider_errors(site: str) -> Iterator[list[str]]:
+    """Collect errors JobSpy only logs, so a block is not read as "no jobs"."""
+    errors: list[str] = []
+    handler = logging.Handler(logging.ERROR)
+    handler.emit = lambda record: errors.append(record.getMessage())  # type: ignore[method-assign]
+    logger = logging.getLogger(f"JobSpy:{_JOBSPY_LOGGERS.get(site, site)}")
+    logger.addHandler(handler)
+    try:
+        yield errors
+    finally:
+        logger.removeHandler(handler)
+
+
+def _bound_posting_age(jobs: pd.DataFrame, window_hours: int) -> pd.DataFrame:
+    """Use the search window as the oldest possible posting time.
+
+    JobSpy drops the date of LinkedIn's newest cards and otherwise returns a
+    bare day, which made the freshest jobs look undated or a day old.
+    """
+    oldest = datetime.now(timezone.utc) - timedelta(hours=window_hours)
+    dates = jobs["date_posted"] if "date_posted" in jobs else [None] * len(jobs)
+    parsed = pd.to_datetime(pd.Series(list(dates)), utc=True, errors="coerce")
+    jobs["date_posted"] = [
+        oldest.isoformat() if pd.isna(value) or value < oldest else value.isoformat()
+        for value in parsed
+    ]
+    return jobs
 
 
 def _validate_search(search: Mapping[str, Any]) -> None:
@@ -75,6 +113,7 @@ def run_all(
     results: list[pd.DataFrame] = []
     blocked_sites: set[str] = set()
     provider_status: dict[str, dict[str, Any]] = {}
+    completed_searches: list[tuple[str, str]] = []
 
     def state_for(site: str) -> dict[str, Any]:
         return provider_status.setdefault(
@@ -123,13 +162,6 @@ def run_all(
 
             site_search = dict(search)
             site_search["site_name"] = [site]
-            configured_offset = int(site_search.get("offset", 0) or 0)
-            site_search["offset"] = scrape_state.search_offset(
-                site,
-                name,
-                default=configured_offset,
-                read_only=not persist_state,
-            )
             if "hours_old" not in site_search:
                 if not (
                     site == "indeed"
@@ -137,6 +169,20 @@ def run_all(
                     and site_search.get("is_remote")
                 ):
                     site_search["hours_old"] = max_posting_age_days * 24
+            # Always read the newest page, looking back only as far as needed.
+            window_hours = None
+            if "hours_old" in site_search:
+                window_hours = scrape_state.search_window_hours(
+                    site,
+                    name,
+                    int(site_search["hours_old"]),
+                )
+                site_search["hours_old"] = window_hours
+                if window_hours > 6:
+                    # Catch up after the Mac slept.
+                    site_search["results_wanted"] = max(
+                        int(site_search.get("results_wanted", 15) or 15), 50
+                    )
 
             try:
                 _validate_search(site_search)
@@ -145,7 +191,12 @@ def run_all(
                     for key, value in site_search.items()
                     if key not in _CONFIG_ONLY_KEYS
                 }
-                jobs = scrape_jobs(**params)
+                with _provider_errors(site) as provider_errors:
+                    jobs = scrape_jobs(**params)
+                if provider_errors and (jobs is None or jobs.empty):
+                    raise RuntimeError(provider_errors[-1])
+                if not provider_errors:
+                    completed_searches.append((site, name))
 
                 if jobs is None or jobs.empty:
                     cooldown_end = None
@@ -166,8 +217,6 @@ def run_all(
                         "status": current_st,
                         "results": 0,
                     }
-                    if persist_state:
-                        scrape_state.set_search_offset(site, name, 0)
                     print(f"search={name} site={site} scraped=0")
                     continue
 
@@ -177,6 +226,8 @@ def run_all(
                 else:
                     jobs["site"] = jobs["site"].fillna(site)
                 jobs["_search_name"] = name
+                if window_hours is not None and window_hours <= 24:
+                    jobs = _bound_posting_age(jobs, window_hours)
 
                 results.append(jobs)
                 if persist_state:
@@ -187,12 +238,6 @@ def run_all(
                         max_cooldown_minutes=max_cooldown_minutes,
                         empty_run_circuit_breaker=empty_run_circuit_breaker,
                     )
-                    current_offset = int(site_search.get("offset", 0) or 0)
-                    next_offset = current_offset + len(jobs)
-                    requested = int(site_search.get("results_wanted", 15) or 15)
-                    if len(jobs) < requested:
-                        next_offset = 0
-                    scrape_state.set_search_offset(site, name, next_offset)
                 state = state_for(site)
                 state["status"] = "success"
                 state["results"] = int(state["results"]) + len(jobs)
@@ -264,5 +309,5 @@ def run_all(
                     )
 
     jobs = pd.concat(results, ignore_index=True) if results else pd.DataFrame()
-    outcome = ScrapeOutcome(jobs=jobs, provider_status=provider_status)
+    outcome = ScrapeOutcome(jobs, provider_status, completed_searches)
     return outcome if return_report else jobs

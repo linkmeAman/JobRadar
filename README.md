@@ -190,11 +190,11 @@ interview date, resume version, channel, and rejection reason. The dashboard
 retains delivery metrics and adds recruiter-screen and stage conversion data.
 
 Every evaluated listing is stored before resume filtering. Requirement
-extraction is local, token-aware, evidence-backed, and versioned. Normal
-Telegram delivery is one 09:00 Asia/Kolkata digest; only fresh, complete,
-country-eligible direct-source jobs at priority 75+ alert immediately.
-Provider pages advance independently across runs, so LinkedIn searches do not
-remain pinned to the first 20 results. In History, `new alerts` means new
+extraction is local, token-aware, evidence-backed, and versioned. Alerts
+go to Telegram and, when configured, [email](docs/operations.md#email-alerts).
+Fresh, eligible jobs at priority 60+ from any source alert immediately;
+the rest go into one 09:00 Asia/Kolkata digest. Every search reads the newest page
+and looks back only to its last success. In History, `new alerts` means new
 notification identities, while `sent jobs` means listings accepted by
 Telegram; existing matched listings can therefore produce `new alerts 0` while
 still being stored in Market and Today.
@@ -266,25 +266,21 @@ Job Radar also ingests five adapter groups that are not supported by JobSpy:
   [official Hacker News API](https://github.com/HackerNews/API). Remote posts
   explicitly restricted to the US, Canada, Europe, or the Americas are
   rejected by the existing country filter.
-- **Cutshort:** reads bounded backend, API, Python, Go, and machine-learning
-  search pages. Public job cards provide the title, company, experience,
-  location, salary, description, and stable application URL.
-- **Hirist:** reads the public backend and AI/ML category feeds used by
-  Hirist's own job pages. Skills and minimum experience are converted into
-  the same fields consumed by the resume matcher.
-- **ATS APIs:** reads configured and previously discovered Greenhouse, Lever,
-  Ashby, and SmartRecruiters public job boards.
-- **ATS discovery:** uses bounded DuckDuckGo HTML site searches to discover
-  Greenhouse, Lever, and Ashby company slugs, persists unseen companies, and
-  fetches their public jobs.
+- **Cutshort:** reads the JSON embedded in its public search pages, including
+  exact posting time, salary, skills, and experience.
+- **Hirist:** reads the public backend and AI/ML category feeds over plain HTTP.
+- **Company career pages (ATS APIs):** checks the public Greenhouse, Lever, and
+  Ashby boards in `job_radar/sources/ats_boards.json` (418 companies that hire
+  for relevant roles in India or worldwide) plus `ats_companies` in the config.
+  Unchanged boards answer `304` with no body.
+- **Remote feeds:** Himalayas, RemoteOK, Jobicy, and We Work Remotely.
+- **ATS discovery:** disabled; DuckDuckGo answers automated queries with a bot
+  check.
 
-These adapters currently require no account credentials. They run
-independently, so a failure cannot discard JobSpy or another source's results.
-Cutshort, Hirist, ATS APIs, and discovery run at most every six hours; HN runs
-every twelve hours. Attempt times, results, errors, and rate-limit cooldowns
-are stored in the same SQLite state and `scrape_runs` history as JobSpy
-providers. The discovery adapter does not currently use the reserved
-`GOOGLE_CSE_KEY` or `GOOGLE_CSE_ID` placeholders in `.env.example`.
+Naukri is not searched because it answers with `recaptcha required`; use its own
+email alerts. No adapter needs credentials or a browser. Sources run
+independently, so one failure cannot discard another source's results. Intervals
+are listed in [Sources](docs/sources.md).
 
 ## Dry run
 

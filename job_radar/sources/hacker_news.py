@@ -11,7 +11,7 @@ import requests
 from scrapling.parser import Adaptor
 
 from . import is_within_window
-from .common import bounded_json, frame
+from .common import bounded_json, collect, frame
 
 ASK_STORIES_URL = "https://hacker-news.firebaseio.com/v0/askstories.json"
 ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
@@ -164,18 +164,23 @@ def scrape(
         int(configured_thread) if configured_thread else None,
     )
     max_comments = max(1, int(settings.get("max_comments", 150)))
-    comment_ids = list(thread.get("kids") or [])[:max_comments]
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        comments = list(
-            executor.map(
-                lambda item_id: _get_item(session, item_id, timeout),
-                comment_ids,
-            )
-        )
+    # Comment IDs only grow, so the largest are the newest posts.
+    comment_ids = sorted(thread.get("kids") or [], reverse=True)[:max_comments]
     max_age_days = int(settings.get("max_posting_age_days", 14))
-    rows = [
-        row
-        for row in (_comment_row(comment) for comment in comments)
-        if row and is_within_window(row.get("date_posted"), max_age_days)
-    ]
-    return frame(rows)
+
+    def fetch(ids: list[int]) -> list[dict[str, Any]]:
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            comments = executor.map(
+                lambda item_id: _get_item(session, item_id, timeout), ids
+            )
+            return [row for row in map(_comment_row, comments) if row]
+
+    rows, errors = collect(
+        [comment_ids[start:start + 25] for start in range(0, len(comment_ids), 25)],
+        fetch,
+    )
+    result = frame(
+        [row for row in rows if is_within_window(row.get("date_posted"), max_age_days)]
+    )
+    result.attrs["source_errors"] = errors
+    return result

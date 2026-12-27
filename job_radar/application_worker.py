@@ -6,8 +6,26 @@ import logging
 import os
 import time
 
-from . import auto_apply, environment
-from .main import load_config
+from . import auto_apply, environment, scrape_state
+from .main import _alert_once, load_config
+
+STALE_SECONDS = 2 * 60 * 60
+
+
+class RunWatchdog:
+    """Notice when scheduled searches stop completing, for whatever reason."""
+
+    def __init__(self) -> None:
+        self.latest: int | None = None
+        self.changed_at = time.monotonic()
+
+    def check(self) -> None:
+        latest = scrape_state.latest_completed_run()
+        if latest != self.latest:
+            self.latest, self.changed_at = latest, time.monotonic()
+        # macOS pauses the monotonic clock during sleep, so only awake time counts.
+        elif time.monotonic() - self.changed_at > STALE_SECONDS:
+            _alert_once("stale", "No job search has completed for 2 hours.")
 
 
 def run_forever() -> None:
@@ -16,8 +34,10 @@ def run_forever() -> None:
         5, int(os.environ.get("JOB_RADAR_APPLICATION_POLL_SECONDS", "30"))
     )
     logging.info("application_worker=started poll_seconds=%d", poll_seconds)
+    watchdog = RunWatchdog()
     while True:
         try:
+            watchdog.check()
             config = load_config()
             settings = dict(config.get("applications", {}))
             settings["resume"] = config.get("resume", {})

@@ -3,19 +3,24 @@ telegram:
   chat_id: ${TELEGRAM_CHAT_ID}
 
 scraping:
-  # Four rotating role searches plus the always-run Indeed search are processed
-  # every run.
-  searches_per_run: 4
+  # With a 15-minute schedule, two rotating searches per run repeat each of the
+  # eight role searches hourly. Raise with care: LinkedIn limits busy clients.
+  searches_per_run: 2
+  # Read the full description of promising LinkedIn/Greenhouse jobs before the
+  # final match, so experience limits and skills are judged on real text.
+  fetch_descriptions: true
   cooldown_minutes: 120
   max_cooldown_minutes: 720
   max_posting_age_days: 14
-  empty_run_circuit_breaker: 6
+  # Real blocks are detected from provider errors; this only catches silence.
+  empty_run_circuit_breaker: 24
 
 market_intelligence:
   enabled: true
-  interval_hours: 6
+  # These India-wide searches also feed alerts.
+  interval_hours: 0.4
   searches_per_run: 2
-  site_name: [linkedin, naukri]
+  site_name: [linkedin]
   location: "India"
   hours_old: 168
   results_wanted: 30
@@ -30,7 +35,8 @@ notifications:
   mode: digest_urgent
   digest_hour: 9
   timezone: Asia/Kolkata
-  urgent_priority: 75
+  # Fresh matches at or above this score alert immediately, from any source.
+  urgent_priority: 50
   ui_url: http://127.0.0.1:8765
 
 
@@ -39,8 +45,7 @@ dynamic_searches:
   # The static non-always searches below remain as a disabled-mode fallback.
   enabled: true
   role_limit: 4
-  # LinkedIn is used for global opportunities. Naukri stays in the separate
-  # India-focused always-run search below; Google remains fallback-only.
+  # LinkedIn is used for global opportunities; Google remains fallback-only.
   search_variants:
     - name: global_remote
       site_name: [linkedin]
@@ -217,13 +222,12 @@ external_sources:
   sources:
     hn_whos_hiring:
       enabled: true
-      interval_hours: 12
-      max_comments: 150
+      interval_hours: 6
+      max_comments: 500
 
     cutshort:
       enabled: true
-      interval_hours: 6
-      max_results_per_page: 15
+      interval_hours: 1
       pages:
         - "https://cutshort.io/jobs/api-jobs"
         - "https://cutshort.io/jobs/remote-golang-jobs"
@@ -232,29 +236,49 @@ external_sources:
 
     hirist:
       enabled: true
-      interval_hours: 6
-      max_results_per_category: 20
+      interval_hours: 1
+      max_results_per_category: 50
       categories:
         - name: backend
           page_url: "https://www.hirist.tech/c/backend-development-jobs"
         - name: ai_ml
           page_url: "https://www.hirist.tech/c/ai-ml-jobs"
 
+    # Company career pages: the boards in sources/ats_boards.json plus
+    # ats_companies below. Unchanged boards answer 304 with an empty body.
     ats_apis:
       enabled: true
+      interval_hours: 0.4
+
+    # Read allowlisted job-alert messages without marking them read.
+    mail_alerts:
+      enabled: false
+      interval_hours: 0.4
+
+    # DuckDuckGo answers every automated query with a bot check.
+    discovery:
+      enabled: false
       interval_hours: 6
 
-    discovery:
+    himalayas:
       enabled: true
-      interval_hours: 6
+      interval_hours: 2
+      country: IN
+      queries: [backend, python, golang, platform engineer]
+
+    remoteok:
+      enabled: true
+      interval_hours: 1
+
+    jobicy:
+      enabled: true
+      interval_hours: 1
+
+    weworkremotely:
+      enabled: true
+      interval_hours: 1
 
 ats_companies:
-  - name: "Postman"
-    provider: "lever"
-    slug: "postman"
-  - name: "Stripe"
-    provider: "greenhouse"
-    slug: "stripe"
   - name: "Linear"
     provider: "ashby"
     slug: "linear"
@@ -301,26 +325,16 @@ searches:
     hours_old: 72
     results_wanted: 20
 
-  # Indeed: no hours_old (conflicts with job_type/is_remote), country_indeed
-  # is required. The boolean query reflects the resume's backend profile.
+  # Indeed drops every result when job_type and is_remote are combined, so
+  # filter by age only and let matching decide. country_indeed is required.
   - name: backend_indeed
     always_run: true
     site_name: [indeed]
-    search_term: 'backend engineer (golang OR python OR FastAPI OR Django OR AWS) fulltime remote'
+    search_term: 'backend (python OR golang OR fastapi OR django)'
     location: "India"
     country_indeed: "India"
-    is_remote: true
-    job_type: fulltime
-    results_wanted: 30
-
-  # Broad India search complements the remote-only dynamic searches. It is
-  # always run and matching still rejects irrelevant/senior roles.
-  - name: backend_naukri_broad
-    always_run: true
-    site_name: [naukri]
-    search_term: "backend engineer python golang"
-    location: "India"
-    is_remote: false
-    job_type: fulltime
     hours_old: 72
     results_wanted: 30
+
+  # Naukri answers automated searches with "recaptcha required". Use its own
+  # job-alert emails instead (docs/operations.md).

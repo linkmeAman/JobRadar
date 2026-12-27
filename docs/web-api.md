@@ -126,7 +126,9 @@ breakdowns.
 
 ### Conversion workflow
 
-- `GET /api/today` returns at most eight company-bounded decisions.
+- `GET /api/today` returns company-bounded decisions not yet triaged or applied
+  to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
+- `GET /api/sources` returns the latest state of each job source.
 - `PATCH /api/jobs/{job_id}/triage` stores a structured decision; `apply`
   creates a draft packet.
 - `GET /api/market/summary` and `GET /api/market/skills` accept `window` and
@@ -147,6 +149,11 @@ breakdowns.
   reads, serves only a file inside `resume_tailoring.output_path` or the
   configured application resume, and returns `400` if the file is missing or
   its SHA-256 no longer matches the packet.
+- `GET /api/jobs/{job_id}/outreach` drafts a note to the hiring team: `subject`,
+  `message`, `short_message` (200 characters at most), `contacts` published in
+  the posting, and `people_search_url`. It names only skills found in both the
+  posting and the saved resume profile. Nothing is stored or sent. An unknown
+  job returns `400`.
 - `POST /api/jobs/{job_id}/submitted` records a manual submission and channel.
 
 ### Application queue

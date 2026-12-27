@@ -108,8 +108,8 @@ high. See [Architecture](architecture.md) for lifecycle order.
 
 The production configuration uses two LinkedIn variants: an unbounded global
 remote search and a global hybrid/relocation search. A null `location` leaves
-the provider location unbounded. Naukri remains the India-focused always-run
-feed because its upstream API is India-specific. Job Radar still rejects a
+the provider location unbounded. The `market_intelligence` searches cover India.
+Job Radar still rejects a
 remote job that explicitly restricts work to a country outside
 `matching.allowed_countries`; global discovery is not a claim of work
 authorization.
@@ -141,7 +141,10 @@ Indeed requires `country_indeed`. It must not combine `hours_old` with both
 | `sources.<name>.interval_hours` | number | `6` | Minimum interval between persisted attempts. |
 
 Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `ats_apis`,
-and `discovery`. Source-specific keys are documented in [Sources](sources.md).
+`himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `mail_alerts`, and
+`discovery`. Source-specific keys are documented in [Sources](sources.md).
+
+`mail_alerts` is disabled by default with a 0.4-hour interval and reuses `JOB_RADAR_SMTP_USER` and `JOB_RADAR_SMTP_PASSWORD` for IMAP login. `JOB_RADAR_IMAP_HOST` defaults to `imap.gmail.com`; the connection always uses TLS port 993.
 
 ### `ats_companies[]`
 
@@ -162,7 +165,7 @@ Discovered companies are merged with this list at run time.
 | `enabled` | `false` | Persist all evaluated jobs and run the independent market sample. |
 | `interval_hours` | `6` | Minimum interval between market sampling attempts. |
 | `searches_per_run` | `2` | Rotating backend/platform role searches per due attempt. |
-| `site_name` | `[linkedin, naukri]` | Providers used for independent India sampling. |
+| `site_name` | `[linkedin, naukri]` | Production uses `[linkedin]`. Providers used for independent India sampling. |
 | `retention_days` | `180` | Detailed sighting retention; canonical jobs remain. |
 
 `workflow.daily_capacity` defaults to eight decisions and
@@ -170,8 +173,8 @@ Discovered companies are merged with this list at run time.
 
 `notifications.mode` is `digest_urgent` by default. The daily digest uses
 `digest_hour: 9` and `timezone: Asia/Kolkata`; immediate delivery additionally
-requires a direct source, complete description, country eligibility, a posting
-age of at most 24 hours, and `urgent_priority` (default 75).
+requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 50). At most
+`matching.max_alerts_per_run` are sent per run.
 
 Telegram job cards include fit score, action priority, match reasons, source,
 posting age, and experience when available. Their inline actions are backed by
@@ -180,10 +183,10 @@ the same triage/application state as the local UI. `/help`, `/today`, and
 while `/saved` reads jobs whose triage decision is `save`. Telegram link
 previews are disabled for Job Radar messages to keep cards readable on mobile.
 
-JobSpy provider pages advance independently for each search and provider. The
-next page offset is persisted in `runtime_state`, so repeated LinkedIn runs do
-not keep requesting only the same first result page. Empty pages reset that
-search to the first page for the next successful attempt.
+JobSpy searches always read the newest page. `hours_old` is a ceiling: each search
+looks back only to its last success. `scraping.fetch_descriptions` (default
+`false`, production `true`) reads full text for promising LinkedIn and Greenhouse
+jobs before the final match.
 
 ## Applications, monitoring, backups, and semantic scoring
 
@@ -288,6 +291,9 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Legacy private backend; used only when `backend: webhook`. |
 | `JOB_RADAR_APPLICATION_WEBHOOK_SECRET` | empty | Optional HMAC-SHA256 signing secret. |
 | `JOB_RADAR_APPLICATION_FULL_NAME` | empty | Required candidate name for Playwright; keep in `.env`. |
+| `JOB_RADAR_SMTP_USER` / `JOB_RADAR_SMTP_PASSWORD` | empty | SMTP account for alert email; email is off without both. |
+| `JOB_RADAR_EMAIL_TO` / `JOB_RADAR_SMTP_HOST` | SMTP user / `smtp.gmail.com` | Alert recipient and TLS (port 465) server. |
+| `JOB_RADAR_IMAP_HOST` | `imap.gmail.com` | Readonly job-alert mailbox import over TLS port 993. |
 | `JOB_RADAR_APPLICATION_EMAIL` | empty | Required candidate email for Playwright; keep in `.env`. |
 | `JOB_RADAR_APPLICATION_PHONE` | empty | Optional phone value when the form exposes it. |
 | `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the first existing `resume.paths` entry. |

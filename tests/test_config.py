@@ -46,7 +46,9 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(indeed_searches)
         for search in indeed_searches:
             self.assertIn("country_indeed", search)
-            self.assertNotIn("hours_old", search)
+            # Combining these makes Indeed return nothing.
+            self.assertNotIn("job_type", search)
+            self.assertNotIn("is_remote", search)
 
     def test_rotating_searches_use_small_fresh_batches(self) -> None:
         rotating = [
@@ -79,13 +81,13 @@ class ConfigTests(unittest.TestCase):
         external = self.config["external_sources"]
         self.assertTrue(external["enabled"])
         for name, source in external["sources"].items():
-            self.assertTrue(source["enabled"], name)
-            self.assertGreaterEqual(source["interval_hours"], 6)
+            self.assertGreaterEqual(source["interval_hours"], 0.4, name)
         self.assertLessEqual(
-            external["sources"]["hn_whos_hiring"]["max_comments"], 200
+            external["sources"]["hn_whos_hiring"]["max_comments"], 500
         )
-        self.assertLessEqual(
-            external["sources"]["cutshort"]["max_results_per_page"], 20
+        self.assertEqual(
+            external["sources"]["mail_alerts"],
+            {"enabled": False, "interval_hours": 0.4},
         )
 
     def test_application_followup_defaults_are_daily(self) -> None:

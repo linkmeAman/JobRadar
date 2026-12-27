@@ -26,10 +26,12 @@ from .. import (
     auto_apply,
     dedupe,
     document_library,
+    emailer,
     environment,
     funnel,
     main,
     market,
+    outreach,
     resume_builder,
     resume_profile,
     storage,
@@ -93,6 +95,10 @@ def _health() -> dict[str, Any]:
                 FROM scrape_runs ORDER BY run_id DESC LIMIT 1
                 """
             ).fetchone()
+            completed = connection.execute(
+                """SELECT completed_at FROM scrape_runs WHERE status = 'completed'
+                   ORDER BY run_id DESC LIMIT 1"""
+            ).fetchone()
             degraded = _rows_as_dicts(
                 connection.execute(
                     """
@@ -118,6 +124,8 @@ def _health() -> dict[str, Any]:
                 if last_run
                 else None
             ),
+            "last_completed_at": completed[0] if completed else None,
+            "email_configured": emailer.configured(),
             "degraded_providers": degraded,
         }
     except sqlite3.Error as exc:
@@ -452,7 +460,24 @@ def jobs_page(
     }
 
 
-def runs(limit: int = 10000) -> list[dict[str, Any]]:
+def sources() -> list[dict[str, Any]]:
+    """Return the latest recorded state of every job source."""
+    connection = _connection()
+    try:
+        return _rows_as_dicts(
+            connection.execute(
+                """
+                SELECT provider, last_status, last_result_count, updated_at,
+                       blocked_until, consecutive_failures, consecutive_empty_runs
+                FROM provider_state ORDER BY updated_at DESC
+                """
+            )
+        )
+    finally:
+        connection.close()
+
+
+def runs(limit: int = 50) -> list[dict[str, Any]]:
     connection = _connection()
     try:
         cursor = connection.execute(
@@ -470,7 +495,7 @@ def runs(limit: int = 10000) -> list[dict[str, Any]]:
         connection.close()
 
 
-def trigger_history(limit: int = 10000) -> list[dict[str, Any]]:
+def trigger_history(limit: int = 50) -> list[dict[str, Any]]:
     connection = _connection()
     try:
         cursor = connection.execute(
@@ -625,17 +650,19 @@ class RequestHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        host = self.headers.get("Host", "")
-        if urlsplit(origin).netloc != host:
-            return False
+        return urlsplit(origin).netloc == self.headers.get("Host", "")
+
+    def _known_host(self) -> bool:
         # DNS-rebinding guard: on loopback binds the presented Host must
         # itself be a loopback name; rebinding pages cannot produce one.
         allowed_hosts = getattr(self.server, "allowed_hosts", None)
-        if allowed_hosts is not None and host.lower() not in allowed_hosts:
-            return False
-        return True
+        host = self.headers.get("Host", "").lower()
+        return allowed_hosts is None or host in allowed_hosts
 
     def _guard(self, *, mutating: bool = False) -> bool:
+        if not self._known_host():
+            self._error("unknown host rejected", HTTPStatus.FORBIDDEN)
+            return False
         if not self._authorized():
             self._error("authentication required", HTTPStatus.UNAUTHORIZED)
             return False
@@ -716,7 +743,22 @@ class RequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/today":
                 if not self._guard():
                     return
-                self._json({"items": market.today(), "limit": 8})
+                query = parse_qs(parsed.query)
+                limit = int(query.get("limit", [8])[0])
+                newest = query.get("sort", ["priority"])[0] == "newest"
+                self._json({
+                    "items": market.today(
+                        limit,
+                        company_limit=5 if newest else 2,
+                        newest_first=newest,
+                        max_age_days=int(query.get("days", [0])[0]) or None,
+                    ),
+                    "limit": limit,
+                })
+            elif parsed.path == "/api/sources":
+                if not self._guard():
+                    return
+                self._json(sources())
             elif parsed.path == "/api/market/summary":
                 if not self._guard():
                     return
@@ -777,6 +819,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return
                 packet_id = unquote(parsed.path.rsplit("/", 1)[-1])
                 self._json(application_packets.get_packet(packet_id))
+            elif parsed.path.startswith("/api/jobs/") and parsed.path.endswith(
+                "/outreach"
+            ):
+                if not self._guard():
+                    return
+                self._json(
+                    outreach.draft(
+                        unquote(parsed.path.split("/")[3]),
+                        resume_profile.saved_skills(
+                            main.load_config()["resume"]["cache_path"]
+                        ),
+                    )
+                )
             elif parsed.path == "/health":
                 health = _health()
                 self._json(

@@ -6,6 +6,8 @@ overview; these documents explain the contracts behind it.
 
 ## Documentation map
 
+- [Developer notes](developer-notes.md): start here before changing code:
+  decisions with evidence, known blocked sources, traps, and the backlog.
 - [Architecture](architecture.md): components, run sequence, state transitions,
   and failure boundaries.
 - [Configuration](configuration.md): every YAML section, environment override,

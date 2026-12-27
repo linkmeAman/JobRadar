@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from job_radar import auto_apply, dedupe, document_library
+from job_radar import auto_apply, dedupe, document_library, market, resume_profile
 from job_radar.web import server
 
 
@@ -84,6 +84,49 @@ class WebStateTests(unittest.TestCase):
         self.assertEqual(trigger_id, history[0]["trigger_id"])
         self.assertEqual(history[0]["status"], "completed")
         self.assertEqual(history[0]["run_id"], 77)
+
+    def test_outreach_draft_endpoint(self) -> None:
+        job = {
+            "title": "Backend Engineer",
+            "company": "Acme",
+            "site": "google",
+            "job_url": "https://example.test/1",
+            "description": "Python experience is required for this backend role. " * 3,
+            "match_score": 9,
+            "matched": True,
+        }
+        market.persist_evaluated(pd.DataFrame([job]), 1)
+        cache = Path(self.temporary_directory.name) / "profile.json"
+        cache.write_text(
+            json.dumps(
+                {"version": resume_profile.PROFILE_VERSION, "skills": ["python"]}
+            ),
+            encoding="utf-8",
+        )
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{web_server.server_address[1]}/api/jobs"
+        job_id = dedupe.job_id_for(pd.Series(job))
+        try:
+            with patch.object(
+                server.main,
+                "load_config",
+                return_value={"resume": {"cache_path": str(cache)}},
+            ):
+                with urlopen(f"{base_url}/{job_id}/outreach") as response:
+                    self.assertIn("Python", json.load(response)["message"])
+                with self.assertRaises(HTTPError) as unknown:
+                    urlopen(f"{base_url}/ffffffff/outreach")
+            self.assertEqual(unknown.exception.code, 400)
+            unknown.exception.close()
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
 
     def test_http_report_and_active_toggle_endpoints(self) -> None:
         try:
@@ -405,6 +448,14 @@ class WebStateTests(unittest.TestCase):
                         "Origin": f"http://rebound.example:{port}",
                         "Content-Type": "application/json",
                     },
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+
+                # Reads carry private data too, and send no Origin.
+                connection.request(
+                    "GET", "/api/summary", headers={"Host": f"rebound.example:{port}"}
                 )
                 response = connection.getresponse()
                 self.assertEqual(response.status, 403)

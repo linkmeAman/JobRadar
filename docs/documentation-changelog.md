@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — Early alerts, email, and more sources
+
+- Documented newest-page searching, description enrichment, 418 company boards,
+  four remote feeds, email alerts, failure alarms, and the inbox dashboard.
+- Removed Naukri searching, DuckDuckGo discovery, and Hirist's browser from the
+  described defaults.
+
 ## 2026-10-13 — Packet review UI and evidence-backed skills
 
 - Documented evidence-backed skills (`{name, verified}` entries), the blocking

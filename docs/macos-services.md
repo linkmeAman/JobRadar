@@ -22,7 +22,7 @@ done
 ```
 
 The scraper runs to completion and then exits normally. It starts again at its
-configured 30-minute interval. The UI and application worker remain running.
+configured 15-minute interval. The UI and application worker remain running.
 Run this after any code change that affects Telegram buttons, callbacks, or
 message formatting so the LaunchAgents load the new Python modules.
 

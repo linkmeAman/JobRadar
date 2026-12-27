@@ -25,8 +25,14 @@ _EXPERIENCE_RANGE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _EXPERIENCE_SINGLE_PATTERN = re.compile(
-    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s*(?:of\s+)?"
-    r"(?:professional\s+|relevant\s+)?(?:experience|exp)\b",
+    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)['’]?\s+(?:of\s+)?"
+    r"(?:[\w+#./&-]+\s+){0,3}?(?:experience|exp)\b",
+    re.IGNORECASE,
+)
+# "Our company has 10 years of experience" describes the employer.
+_EMPLOYER_HISTORY_PATTERN = re.compile(
+    r"\b(?:we|company|team|firm|founders?|organi[sz]ation)(?:\s+(?:has|have|brings?)"
+    r"|['’]ve)\b[^.;\n]{0,40}$",
     re.IGNORECASE,
 )
 _DEFAULT_SENIORITY_TITLE_TERMS = (
@@ -46,11 +52,16 @@ _DEFAULT_SENIORITY_TITLE_TERMS = (
 _COUNTRY_ALIASES = {
     "united states": ("united states", "usa", "u.s.", "us"),
     "united kingdom": ("united kingdom", "uk", "u.k."),
-    "india": ("india",),
+    "india": (
+        "india", "ind", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai",
+        "gurgaon", "gurugram", "noida", "chennai", "delhi", "kolkata", "ahmedabad",
+        "kochi", "jaipur", "indore", "coimbatore", "trivandrum",
+        "thiruvananthapuram", "chandigarh",
+    ),
     "canada": ("canada",),
     "australia": ("australia",),
 }
-_GLOBAL_REMOTE_TERMS = ("worldwide", "global", "anywhere")
+_GLOBAL_REMOTE_TERMS = ("worldwide", "global", "anywhere", "apac", "asia")
 _REMOTE_REGION_PATTERN = re.compile(
     r"\b(?:united states|u\.s\.|usa|us|united kingdom|u\.k\.|uk|canada|"
     r"india|europe|eu|americas?|apac|emea|worldwide|global|anywhere)\b",
@@ -61,6 +72,13 @@ _RELOCATION_PATTERN = re.compile(
     r"|relocate|visa sponsorship|sponsorship available|work visa"
     r"|immigration support)\b",
     re.IGNORECASE,
+)
+
+_REFUSAL_BEFORE = re.compile(
+    r"\b(?:no|not|cannot|unable|without|never)\b[^.;\n]*$|n['’]t\b[^.;\n]*$"
+)
+_REFUSAL_AFTER = re.compile(
+    r"[^.;\n]{0,40}?\b(?:not (?:be )?(?:available|provided|offered|supported)|unavailable)\b"
 )
 
 
@@ -112,7 +130,9 @@ def _required_years(text: str) -> int | None:
         for value in match
     ]
     requirements.extend(
-        int(value) for value in _EXPERIENCE_SINGLE_PATTERN.findall(text)
+        int(match.group(1))
+        for match in _EXPERIENCE_SINGLE_PATTERN.finditer(text)
+        if not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
     )
     return max(requirements) if requirements else None
 
@@ -128,10 +148,11 @@ def _country_matches(text: str, countries: list[str]) -> bool:
 
 
 def _relocation_signal(row: pd.Series) -> bool:
-    return bool(
-        _RELOCATION_PATTERN.search(
-            _text(row, ("title", "description", "location"))
-        )
+    text = _text(row, ("title", "description", "location"))
+    return any(
+        not _REFUSAL_BEFORE.search(text[: match.start()][-80:])
+        and not _REFUSAL_AFTER.match(text[match.end() :])
+        for match in _RELOCATION_PATTERN.finditer(text)
     )
 
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ _REDACTED_ENV_KEYS = (
     "TELEGRAM_BOT_TOKEN",
     "OPENAI_API_KEY",
     "GOOGLE_CSE_KEY",
+    "JOB_RADAR_SMTP_PASSWORD",
     "JOB_RADAR_UI_TOKEN",
     "JOB_RADAR_APPLICATION_WEBHOOK_SECRET",
 )
@@ -80,13 +83,28 @@ def blocked_until(
     return cooldown_end if cooldown_end > current else None
 
 
+def _retry_after_time(value: str | None, current: datetime) -> datetime:
+    """Parse a Retry-After header in either form, ignoring unusable values."""
+    text = str(value or "").strip()
+    try:
+        parsed = (
+            current + timedelta(seconds=int(text))
+            if text.isdigit()
+            else parsedate_to_datetime(text)
+        )
+        return max(current, min(parsed, current + timedelta(days=7)))
+    except (TypeError, ValueError, OverflowError):
+        return current
+
+
 def record_blocked(
     provider: str,
     base_cooldown_minutes: int,
     max_cooldown_minutes: int,
     now: datetime | None = None,
+    retry_after: str | None = None,
 ) -> datetime:
-    """Persist an exponential provider cooldown after HTTP 429."""
+    """Persist an exponential cooldown, or the server's longer Retry-After."""
     current = now or _now()
     connection = _connect()
     try:
@@ -101,7 +119,10 @@ def record_blocked(
             base_cooldown_minutes * (2 ** (consecutive - 1)),
             max_cooldown_minutes,
         )
-        cooldown_end = current + timedelta(minutes=cooldown_minutes)
+        cooldown_end = max(
+            current + timedelta(minutes=cooldown_minutes),
+            _retry_after_time(retry_after, current),
+        )
         with connection:
             connection.execute(
                 """
@@ -133,7 +154,7 @@ def record_blocked(
 
 
 def provider_historical_median(provider: str) -> float:
-    """Return historical median listings per run for a provider from completed runs."""
+    """Return the median of a provider's 20 latest non-empty runs, or zero."""
     if not DATABASE_PATH.exists():
         return 0.0
     try:
@@ -146,7 +167,7 @@ def provider_historical_median(provider: str) -> float:
                 """SELECT provider_status FROM scrape_runs
                    WHERE mode = 'normal' AND status IN ('completed', 'failed')
                    ORDER BY run_id DESC"""
-            ).fetchall()
+            )
         except sqlite3.OperationalError:
             return 0.0
 
@@ -163,8 +184,11 @@ def provider_historical_median(provider: str) -> float:
             if status in ("scheduled_skip", "cooldown", "skipped_blocked"):
                 continue
             res_count = provider_data.get("results")
-            if res_count is not None and isinstance(res_count, (int, float)):
+            # Empty runs must not erase the baseline that exposes them.
+            if isinstance(res_count, (int, float)) and res_count > 0:
                 results.append(int(res_count))
+                if len(results) >= 20:
+                    break
 
         if not results:
             return 0.0
@@ -387,7 +411,7 @@ def evaluate_provider_alert_transitions(
             run_rows = connection.execute(
                 """SELECT provider_status FROM scrape_runs
                    WHERE mode = 'normal' AND status IN ('completed', 'failed')
-                   ORDER BY run_id DESC"""
+                   ORDER BY run_id DESC LIMIT 500"""
             ).fetchall()
         except sqlite3.OperationalError:
             run_rows = []
@@ -399,6 +423,8 @@ def evaluate_provider_alert_transitions(
             if current_status not in {
                 "failure",
                 "blocked_429",
+                "blocked_challenge",
+                "blocked_empty",
                 "cooldown",
                 "skipped_blocked",
                 "success",
@@ -412,11 +438,13 @@ def evaluate_provider_alert_transitions(
                 except (TypeError, json.JSONDecodeError):
                     break
                 history_status = history.get(provider, {}).get("status")
-                if history_status == "scheduled_skip":
-                    break
+                if history_status in {None, "scheduled_skip"}:
+                    continue
                 if history_status not in {
                     "failure",
                     "blocked_429",
+                    "blocked_challenge",
+                    "blocked_empty",
                     "cooldown",
                     "skipped_blocked",
                 }:
@@ -589,37 +617,22 @@ def select_searches(
     return selected + list(always_run)
 
 
-def search_offset(
-    site: str,
-    search_name: str,
-    *,
-    default: int = 0,
-    read_only: bool = False,
-) -> int:
-    """Return the persisted pagination offset for one provider/search pair."""
-    fallback = max(0, int(default))
+def get_runtime_value(key: str) -> str | None:
+    """Return one persisted runtime value."""
     if not DATABASE_PATH.exists():
-        return fallback
-    connection = _connect_read_only() if read_only else _connect()
-    key = f"search_offset:{site.lower()}:{search_name}"
+        return None
+    connection = _connect_read_only()
     try:
         row = connection.execute(
             "SELECT value FROM runtime_state WHERE key = ?", (key,)
         ).fetchone()
-        if not row:
-            return fallback
-        try:
-            return max(0, int(row[0]))
-        except (TypeError, ValueError):
-            return fallback
     finally:
         connection.close()
+    return str(row[0]) if row else None
 
 
-def set_search_offset(site: str, search_name: str, offset: int) -> None:
-    """Persist the next provider page while keeping offsets bounded."""
-    bounded = max(0, min(int(offset), 1000))
-    key = f"search_offset:{site.lower()}:{search_name}"
+def set_runtime_value(key: str, value: str) -> None:
+    """Persist one runtime value."""
     connection = _connect()
     try:
         with connection:
@@ -628,10 +641,51 @@ def set_search_offset(site: str, search_name: str, offset: int) -> None:
                 INSERT INTO runtime_state(key, value) VALUES (?, ?)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
-                (key, str(bounded)),
+                (key, value),
             )
     finally:
         connection.close()
+
+
+def latest_completed_run() -> int | None:
+    """Return the newest successfully completed run ID."""
+    if not DATABASE_PATH.exists():
+        return None
+    connection = _connect_read_only()
+    try:
+        row = connection.execute(
+            """SELECT run_id FROM scrape_runs WHERE status = 'completed'
+               ORDER BY run_id DESC LIMIT 1"""
+        ).fetchone()
+    finally:
+        connection.close()
+    return int(row[0]) if row else None
+
+
+def search_window_hours(
+    site: str,
+    search_name: str,
+    maximum: int,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Return how far back a search must look to miss nothing since it last worked."""
+    value = get_runtime_value(f"search_last_success:{site.lower()}:{search_name}")
+    if not value:
+        return maximum
+    elapsed = (now or _now()) - datetime.fromisoformat(value)
+    # One extra hour covers provider indexing lag.
+    return max(2, min(maximum, math.ceil(elapsed.total_seconds() / 3600) + 1))
+
+
+def record_search_success(
+    site: str, search_name: str, *, now: datetime | None = None
+) -> None:
+    """Remember when a search last completed without an error."""
+    set_runtime_value(
+        f"search_last_success:{site.lower()}:{search_name}",
+        (now or _now()).isoformat(),
+    )
 
 
 def source_due(

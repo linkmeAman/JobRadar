@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
+import requests
+
+from job_radar import scrape_state
 from job_radar.sources import ats_apis, is_within_window
 
 _TEST_NOW = datetime(2026, 8, 1, tzinfo=timezone.utc)
 
 
 class FakeResponse:
-    def __init__(self, payload=None, status_code: int = 200):
+    def __init__(self, payload=None, status_code: int = 200, headers=None):
         self._payload = payload
+        self.headers = headers or {}
         self.status_code = status_code
 
     def raise_for_status(self) -> None:
@@ -57,7 +64,7 @@ class AtsApisTests(unittest.TestCase):
                                 "id": 101,
                                 "title": "Senior Python Backend Engineer",
                                 "absolute_url": "https://boards.greenhouse.io/stripe/jobs/101",
-                                "updated_at": "2026-07-30T10:00:00Z",
+                                "first_published": "2026-07-30T10:00:00Z",
                                 "location": {"name": "Remote, US"},
                                 "content": "<p>FastAPI experience required.</p>",
                             },
@@ -65,7 +72,9 @@ class AtsApisTests(unittest.TestCase):
                                 "id": 102,
                                 "title": "Old Engineer",
                                 "absolute_url": "https://boards.greenhouse.io/stripe/jobs/102",
-                                "updated_at": "2026-06-01T10:00:00Z",  # Older than 14 days
+                                "first_published": "2026-06-01T10:00:00Z",
+                                # An edit must not make an old job look new.
+                                "updated_at": "2026-07-31T10:00:00Z",
                                 "location": {"name": "San Francisco, CA"},
                                 "content": "<p>Old job.</p>",
                             },
@@ -212,3 +221,72 @@ class AtsApisTests(unittest.TestCase):
             "Stripe", CaptureSession({"boards-api.greenhouse.io": FakeResponse(payload={"jobs": []})}), timeout=10
         )
         self.assertIn("/boards/stripe/", captured["url"])
+
+    def test_only_unread_board_versions_are_fetched_again(self) -> None:
+        board = {
+            "jobs": [
+                {
+                    "id": 7,
+                    "title": title,
+                    "absolute_url": f"https://example.test/{title}",
+                    "first_published": "2026-07-30T10:00:00Z",
+                    "location": {"name": "Bengaluru"},
+                }
+                for title in ("Backend Engineer", "Account Executive")
+            ]
+        }
+
+        class BoardSession:
+            def get(self, url: str, headers=None, **_kwargs):
+                if (headers or {}).get("If-None-Match") == "v1":
+                    return FakeResponse(status_code=304)
+                return FakeResponse(payload=board, headers={"ETag": "v1"})
+
+        with tempfile.TemporaryDirectory() as directory:
+            boards = Path(directory) / "boards.json"
+            boards.write_text('[["greenhouse", "acme", "Acme"]]', encoding="utf-8")
+            with patch.object(ats_apis, "BOARDS_PATH", boards), patch.object(
+                scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+            ):
+                scrape_state.set_runtime_value("other", "1")
+                first = ats_apis.scrape({}, BoardSession(), 10)
+                # Not committed: a crash before storage must reread the board.
+                retried = ats_apis.scrape({}, BoardSession(), 10)
+                ats_apis.commit_etags()
+                unchanged = ats_apis.scrape({}, BoardSession(), 10)
+                # A job still without a description keeps its board due.
+                board_url = next(iter(ats_apis._etags))
+                ats_apis.commit_etags([f"{board_url}/1"])
+                self.assertEqual(ats_apis._etags, {})
+
+        self.assertEqual(list(first["title"]), ["Backend Engineer"])
+        self.assertEqual(len(retried), 1)
+        self.assertTrue(unchanged.empty)
+        self.assertEqual(unchanged.attrs["checked"], 1)
+
+    def test_rate_limit_stops_the_rest_of_that_provider(self) -> None:
+        response = requests.Response()
+        response.status_code = 429
+        session = Mock()
+        session.get.return_value = response
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+        ), patch.object(ats_apis, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.map = map
+            boards = Path(directory) / "boards.json"
+            boards.write_text(
+                '[["greenhouse", "a", "A"], ["greenhouse", "b", "B"]]',
+                encoding="utf-8",
+            )
+            with patch.object(ats_apis, "BOARDS_PATH", boards), self.assertRaises(
+                RuntimeError
+            ):
+                ats_apis.scrape({}, session, 10)
+        self.assertEqual(session.get.call_count, 1)
+
+    def test_shipped_board_list_is_valid(self) -> None:
+        boards = json.loads(ats_apis.BOARDS_PATH.read_text(encoding="utf-8"))
+        self.assertGreater(len(boards), 400)
+        for provider, slug, _name in boards:
+            self.assertIn(provider, ats_apis.FETCHERS)
+            self.assertEqual(ats_apis.validate_slug(slug), slug)
