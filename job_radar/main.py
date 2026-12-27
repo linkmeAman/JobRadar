@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -504,7 +504,9 @@ def run(
     """Execute one locked scrape; diagnostic runs make no SQLite changes."""
     environment.load_env_file()
     config = load_config()
-    with run_lock.single_instance():
+    # Dry runs are watched by whoever started them.
+    limit = nullcontext() if dry_run else _time_limit()
+    with run_lock.single_instance(), limit:
         semantic.validate_settings(config.get("semantic", {}))
         if not dry_run:
             try:
@@ -1018,7 +1020,8 @@ def _report_stuck_run() -> None:
 def _stop_stuck_run() -> None:
     report = threading.Thread(target=_report_stuck_run, daemon=True)
     report.start()
-    report.join(90)
+    # Telegram may ask for two 60-second waits before the email copy is tried.
+    report.join(300)
     # A hung network call cannot be interrupted, only ended. launchd starts the next run.
     os._exit(1)
 
@@ -1218,10 +1221,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if dry_run:
             run(dry_run=True, explain=args.explain)
             return
-        with _time_limit():
-            run()
-            _check_worker()
-            _daily_backup(load_config())
+        run()
+        _check_worker()
+        _daily_backup(load_config())
     except run_lock.AlreadyRunningError:
         raise
     except Exception as exc:

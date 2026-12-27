@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -38,6 +39,15 @@ class ReliabilityTests(unittest.TestCase):
         writer.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
         storage.connect(self.database).close()
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_reading_feedback_needs_no_write_lock(self) -> None:
+        storage.connect(self.database).close()
+        writer = sqlite3.connect(self.database)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        dedupe.feedback_adjustments()
         self.assertLess(time.monotonic() - started, 2)
 
     def test_an_older_database_is_still_migrated(self) -> None:
@@ -165,6 +175,20 @@ class ReliabilityTests(unittest.TestCase):
             with main._time_limit():
                 time.sleep(0.3)
             stop.assert_called_once()
+
+    def test_every_real_search_has_a_time_limit(self) -> None:
+        # The dashboard and Docker call run() directly.
+        with patch.object(main, "load_config", return_value={}), patch.object(
+            main.environment, "load_env_file"
+        ), patch.object(main.run_lock, "single_instance", nullcontext), patch.object(
+            main.semantic, "validate_settings", side_effect=InterruptedError
+        ), patch.object(main, "_time_limit", side_effect=nullcontext) as limit:
+            with self.assertRaises(InterruptedError):
+                main.run(mode="manual_ui")
+            limit.assert_called_once_with()
+            with self.assertRaises(InterruptedError):
+                main.run(dry_run=True)
+            limit.assert_called_once_with()
 
     def test_telegram_cannot_ask_for_an_endless_wait(self) -> None:
         response = type("R", (), {"headers": {"Retry-After": "86400"}})()
