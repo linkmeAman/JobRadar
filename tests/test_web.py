@@ -452,6 +452,23 @@ class WebStateTests(unittest.TestCase):
         self.assertEqual(empty["total"], 0)
         self.assertEqual(empty["items"], [])
 
+    def test_lists_and_details_show_the_score_judged_last(self) -> None:
+        job_id = server.jobs()[0]["job_id"]
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE seen_jobs SET notification_payload=json_set("
+                "notification_payload,'$.match_score',3,'$.is_remote',json('false'))"
+            )
+            connection.execute(
+                "INSERT INTO market_jobs(job_id,title,company,normalized_company,site,"
+                "first_seen_at,last_seen_at,match_score,is_remote,extractor_version) "
+                "SELECT job_id,title,company,'example',site,first_seen_at,first_seen_at,"
+                "14,1,'test' FROM seen_jobs WHERE job_id=?", (job_id,),
+            )
+        for job in (server.jobs_page()["items"][0], server.job_detail(job_id)):
+            self.assertEqual(job["match_score"], 14)
+            self.assertIs(job["is_remote"], True)
+
     def test_list_and_detail_contract(self) -> None:
         job_id = server.jobs()[0]["job_id"]
         item = server.jobs_page()["items"][0]

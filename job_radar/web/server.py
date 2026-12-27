@@ -324,6 +324,13 @@ def _job_filters(
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), parameters
 
 
+_CURRENT_FIELDS = (
+    "job_url", "city", "state", "country", "is_remote", "date_posted",
+    "min_amount", "max_amount", "currency", "match_score", "match_reasons",
+    "opportunity_score", "opportunity_reasons",
+)
+
+
 def jobs(
     status: str | None = None,
     limit: int = 10000,
@@ -346,9 +353,9 @@ def jobs(
     order_sql = {
         "newest": "s.first_seen_at DESC, s.rowid DESC",
         "score": (
-            "CAST(COALESCE(json_extract(s.notification_payload, "
-            "'$.opportunity_score'), json_extract(s.notification_payload, "
-            "'$.match_score')) AS REAL) "
+            "CAST(COALESCE(m.opportunity_score, json_extract(s.notification_payload, "
+            "'$.opportunity_score'), m.match_score, "
+            "json_extract(s.notification_payload, '$.match_score')) AS REAL) "
             "DESC, s.first_seen_at DESC"
         ),
         "company": (
@@ -384,6 +391,7 @@ def jobs(
     )
     if not include_description:
         payload_sql = f"json_remove({valid_payload},'$.description')"
+    current_sql = ",".join(f"'{field}',m.{field}" for field in _CURRENT_FIELDS)
     connection = _connection()
     try:
         rows = connection.execute(
@@ -398,7 +406,8 @@ def jobs(
                    t.decision AS triage_status,t.reason AS triage_reason,
                    a.channel,a.rejection_reason,a.packet_id,
                    {description_sql if include_description else 'NULL'},
-                   {presence_sql}
+                   {presence_sql},
+                   json_object({current_sql})
             FROM {from_sql}
             LEFT JOIN market_jobs m ON m.job_id = {market_key}
             LEFT JOIN applications a ON a.job_id = COALESCE(s.job_id,m.job_id)
@@ -419,6 +428,11 @@ def jobs(
             payload = json.loads(row[5] or "{}")
         except (TypeError, json.JSONDecodeError):
             payload = {}
+        # The payload is what the first alert said; the columns are judged again later.
+        current = json.loads(row[29])
+        payload |= {key: value for key, value in current.items() if value is not None}
+        if current["is_remote"] is not None:
+            payload["is_remote"] = bool(current["is_remote"])
         if row[8] == 0:
             current_status = "inactive"
         elif row[10]:
