@@ -85,7 +85,8 @@ stored jobs.
 |---|---|---|
 | US-only jobs sent as instant alerts | JobSpy drops LinkedIn locations without a comma, such as "United States" | `scraper._linkedin_location` keeps them; a remote LinkedIn job counts only where it is posted |
 | Searches spent on jobs you cannot take | LinkedIn searches without a location: 712 jobs seen, 1 in India. "India" and remote: 20 of 20 in India | One India-remote search per role |
-| Good jobs missed | "Golang Engineer", "Python Developer", and "Back End Developer" had no role score | Added; 30 stored jobs now match, 27 no longer do |
+| Good jobs missed | "Golang Engineer", "Python Developer", and "Back End Developer" had no role score | Added; with the range rule below, 35 stored jobs now match and 27 no longer do |
+| Suitable experience rejected | "3–6 years" was judged as 6 | The lower number counts when it is at most `years_of_experience` |
 | Off-target roles | Technical Trainer, Game Developer, test and security roles matched on skills alone | A title needs a target role; `other_stack_title_terms` |
 | One employer, four alerts in an hour | A reposting account on LinkedIn | At most 2 instant alerts a day per company |
 | Unreadable cards | A location listing more than 200 countries | "India + N more places" |
