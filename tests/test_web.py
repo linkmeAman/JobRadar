@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import sqlite3
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from threading import Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -24,6 +25,7 @@ from job_radar import (
     document_library,
     market,
     resume_profile,
+    storage,
 )
 from job_radar.web import server
 
@@ -31,6 +33,20 @@ from job_radar.web import server
 class ImmediateExecutor:
     def submit(self, function, *args, **kwargs):
         function(*args, **kwargs)
+
+
+def offline_get(path, headers=None):
+    request = f"GET {path} HTTP/1.1\r\nHost: localhost\r\n"
+    request += "".join(f"{key}: {value}\r\n" for key, value in (headers or {}).items())
+    connection = Mock()
+    connection.makefile.return_value = io.BytesIO((request + "\r\n").encode())
+    output = io.BytesIO()
+    connection.sendall.side_effect = output.write
+    server.RequestHandler(connection, ("127.0.0.1", 0), object())
+    connection.makefile.return_value = io.BytesIO(output.getvalue())
+    response = http.client.HTTPResponse(connection)
+    response.begin()
+    return response
 
 
 class WebStateTests(unittest.TestCase):
@@ -383,6 +399,42 @@ class WebStateTests(unittest.TestCase):
         self.assertNotRegex(html, r'<(?:link|img|iframe|script)\b[^>]*(?:src|href)=')
         self.assertNotRegex(html, r'@import|url\((?!"data:)')
 
+    def test_static_etag_and_new_read_routes(self) -> None:
+        response = offline_get("/")
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.read())
+        self.assertEqual(response.headers["Cache-Control"], "no-cache")
+        etag = response.headers["ETag"]
+        security = {name: response.headers[name] for name in (
+            "Content-Security-Policy", "X-Content-Type-Options",
+        )}
+        for validator in (etag, f'"other", W/{etag}', "*"):
+            response = offline_get("/", {"If-None-Match": validator})
+            self.assertEqual(response.status, 304)
+            self.assertEqual(response.read(), b"")
+            self.assertEqual(response.headers["ETag"], etag)
+            self.assertEqual(response.headers["Cache-Control"], "no-cache")
+            for name, value in security.items():
+                self.assertEqual(response.headers[name], value)
+        with patch.object(Path, "read_bytes", return_value=b"changed page"):
+            response = offline_get("/", {"If-None-Match": etag})
+            self.assertEqual(response.status, 200)
+            self.assertNotEqual(response.headers["ETag"], etag)
+            self.assertEqual(response.read(), b"changed page")
+        job_id = server.jobs()[0]["job_id"]
+        for path, expected in ((f"/api/jobs/{job_id}", 200),
+                               ("/api/jobs/unknown", 404),
+                               ("/api/inbox-count", 200)):
+            response = offline_get(path)
+            self.assertEqual(response.status, expected)
+            content = json.loads(response.read())
+            if expected == 404:
+                self.assertEqual(set(content), {"error"})
+            with patch.dict(os.environ, {"JOB_RADAR_UI_TOKEN": "example-token"}):
+                response = offline_get(path)
+                self.assertEqual(response.status, 401)
+                response.read()
+
     def test_jobs_include_stored_description_for_the_dashboard(self) -> None:
         job = server.jobs()[0]
 
@@ -399,6 +451,171 @@ class WebStateTests(unittest.TestCase):
         empty = server.jobs_page(query="frontend", limit=1, offset=0)
         self.assertEqual(empty["total"], 0)
         self.assertEqual(empty["items"], [])
+
+    def test_list_and_detail_contract(self) -> None:
+        job_id = server.jobs()[0]["job_id"]
+        item = server.jobs_page()["items"][0]
+        self.assertNotIn("description", item)
+        self.assertIs(item["has_description"], True)
+        detail = server.job_detail(job_id)
+        self.assertEqual(detail["description"], "Build Python services and reliable APIs.")
+        self.assertTrue(set(item) <= set(detail))
+        self.assertEqual(detail["skills"], [])
+        self.assertIsNone(detail["packet_id"])
+        self.assertIsNone(server.job_detail("unknown"))
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE seen_jobs SET description=NULL, notification_payload=?",
+                (json.dumps({"description": "Legacy description"}),),
+            )
+        self.assertIs(server.jobs_page()["items"][0]["has_description"], True)
+        self.assertEqual(server.job_detail(job_id)["description"], "Legacy description")
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE seen_jobs SET description=?, notification_payload='{}'",
+                (" \t\r\n",),
+            )
+        self.assertIs(server.jobs_page()["items"][0]["has_description"], False)
+
+    def test_filter_options_cache_expires_within_sixty_seconds(self) -> None:
+        market.persist_evaluated(pd.DataFrame([{
+            "title": "Python Backend Engineer", "company": "Cedar Example",
+            "site": "cache-source", "job_url": "https://example.test/cache",
+            "description": "Required: Python. " * 10, "matched": True,
+            "country_eligible": True,
+        }]), 1)
+        with patch("job_radar.market.time.monotonic", return_value=100):
+            initial = market.filter_options()
+        self.assertEqual(initial["sources"][0]["value"], "cache-source")
+        other = Path(self.temporary_directory.name) / "other.db"
+        connection = storage.connect(other)
+        connection.close()
+        with patch.object(dedupe, "DATABASE_PATH", other), patch(
+            "job_radar.market.time.monotonic", return_value=100
+        ):
+            self.assertEqual(market.filter_options(), {"sources": [], "skills": []})
+        with patch("job_radar.market.time.monotonic", return_value=100):
+            initial = market.filter_options()
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute("DELETE FROM job_requirements")
+            connection.execute("DELETE FROM market_jobs")
+        with patch("job_radar.market.time.monotonic", return_value=159):
+            self.assertEqual(market.filter_options(), initial)
+        with patch("job_radar.market.time.monotonic", return_value=160):
+            self.assertEqual(market.filter_options(), {"sources": [], "skills": []})
+
+    def test_market_skills_combine_requirement_types(self) -> None:
+        jobs = []
+        for index, description in enumerate((
+            "Required: Python. Preferred: Kubernetes. Built with Kafka. ",
+            "Preferred: Python. Kubernetes powers services. Built with Kafka. ",
+            "Python powers services. Kubernetes powers services. Built with Kafka. ",
+            "Required: Python. Built with Kafka. ",
+        )):
+            jobs.append({
+                "title": "Python Backend Engineer",
+                "company": "Cedar Example" if index < 3 else "Finch Example",
+                "site": "ats:greenhouse",
+                "job_url": f"https://example.test/skills/{index}",
+                "description": description + "We build dependable services. " * 4,
+                "country_eligible": True, "required_experience": 3,
+            })
+        market.persist_evaluated(pd.DataFrame(jobs), 1)
+        result = market.skills(30, "python_backend")
+        items = {item["term"]: item for item in result["items"]}
+        self.assertEqual(len(result["items"]), len(items))
+        for term, postings, companies, kind in (
+            ("python", 4, 2, "required"),
+            ("kubernetes", 3, 1, "preferred"),
+            ("kafka", 4, 2, "mentioned"),
+        ):
+            with self.subTest(term=term):
+                self.assertEqual(items[term]["postings"], postings)
+                self.assertEqual(items[term]["companies"], companies)
+                self.assertEqual(items[term]["requirement_type"], kind)
+                self.assertEqual(items[term]["posting_frequency"], postings / 4)
+
+    def test_today_summary_preserves_digest_descriptions(self) -> None:
+        market.persist_evaluated(pd.DataFrame([{
+            "title": "Python Backend Engineer", "company": "Cedar Example",
+            "site": "google", "job_url": "https://example.test/today",
+            "description": "Required: Python. " * 10, "matched": True,
+            "country_eligible": True,
+        }]), 1)
+        full = market.today_page()["items"][0]
+        page = market.today_page(include_description=False, filters={"days": 7})
+        self.assertEqual(set(page), {"items", "total", "limit"})
+        item = page["items"][0]
+        self.assertNotIn("description", item)
+        self.assertIs(item["has_description"], True)
+        self.assertEqual(item["skills"], ["Python"])
+        self.assertEqual(market.inbox_count(), page["total"])
+        self.assertEqual(market.today()[0]["description"], full["description"])
+        detail = server.job_detail(item["job_id"])
+        self.assertEqual(detail["description"], full["description"])
+        self.assertEqual(detail["skills"], item["skills"])
+        self.assertTrue(set(server.jobs_page()["items"][0]) <= set(detail))
+        response = offline_get("/api/today?limit=1&days=7")
+        self.assertEqual(response.status, 200)
+        http_page = json.load(response)
+        self.assertEqual(http_page["total"], page["total"])
+        self.assertEqual(set(http_page), {"items", "limit", "total"})
+        self.assertIs(http_page["items"][0]["has_description"], True)
+        self.assertNotIn("description", http_page["items"][0])
+        self.assertEqual(json.load(offline_get("/api/inbox-count")),
+                         {"total": page["total"]})
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                """INSERT INTO application_packets
+                   (packet_id,job_id,status,extractor_version,created_at,updated_at)
+                   VALUES ('example-packet',?,'draft',1,CURRENT_TIMESTAMP,
+                           CURRENT_TIMESTAMP)""", (item["job_id"],),
+            )
+        self.assertEqual(server.job_detail(item["job_id"])["packet_id"], "example-packet")
+
+    def test_legacy_database_gets_inbox_index_without_changing_jobs(self) -> None:
+        connection = server._connection()
+        try:
+            before = connection.execute("SELECT * FROM seen_jobs").fetchall()
+            with connection:
+                connection.execute("DROP INDEX IF EXISTS idx_market_jobs_inbox")
+                connection.execute("DELETE FROM schema_version")
+                connection.execute(
+                    "INSERT INTO schema_version(version,applied_at) "
+                    "VALUES (14,CURRENT_TIMESTAMP)"
+                )
+            storage.migrate(connection)
+            self.assertIn("idx_market_jobs_inbox", {
+                row[1] for row in connection.execute("PRAGMA index_list(market_jobs)")
+            })
+            self.assertGreater(storage.SCHEMA_VERSION, 14)
+            self.assertEqual(connection.execute("SELECT * FROM seen_jobs").fetchall(), before)
+            storage.migrate(connection)
+        finally:
+            connection.close()
+
+    def test_today_keeps_company_caps_and_pending_delivery_rules(self) -> None:
+        jobs = pd.DataFrame([{
+            "title": "Python Backend Engineer", "company": "Cedar Example",
+            "site": "google", "job_url": f"https://example.test/digest/{index}",
+            "description": "Required: Python. " * 10, "matched": True,
+            "country_eligible": True, "action_priority": 90 - index,
+        } for index in range(4)])
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        self.assertEqual(market.today_page()["total"], 4)
+        self.assertEqual(len(market.today()), 2)
+        self.assertEqual(len(market.today(filters={"q": "Cedar"})), 4)
+        job_id = dedupe.job_id_for(jobs.iloc[0])
+        self.assertEqual(market.today(pending_only=True)[0]["job_id"], job_id)
+        dedupe.mark_notified(job_id)
+        pending = market.today(pending_only=True)
+        self.assertNotIn(job_id, {item["job_id"] for item in pending})
+        self.assertTrue(all(item["description"] for item in pending))
+        self.assertEqual(market.today()[0]["job_id"], job_id)
+        market.set_triage(job_id, "save")
+        self.assertEqual(market.inbox_count(), 3)
+        self.assertEqual(market.today_page(filters={"days": 7})["total"], 3)
 
     def test_document_upload_and_review_endpoints(self) -> None:
         boundary = "----job-radar-test"

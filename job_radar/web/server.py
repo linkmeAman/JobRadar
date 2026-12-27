@@ -336,6 +336,8 @@ def jobs(
     minimum_action_priority: int | None = None,
     sort: str = "newest",
     filters: dict[str, Any] | None = None,
+    include_description: bool = True,
+    job_id: str | None = None,
 ) -> list[dict[str, Any]]:
     where_sql, parameters = _job_filters(
         status, query, application_status, triage_status,
@@ -356,26 +358,52 @@ def jobs(
     }.get(sort)
     if order_sql is None:
         raise ValueError("sort must be newest, score, or company")
+    from_sql = "seen_jobs s"
+    market_key = "s.job_id"
+    identity_sql = "s.title,s.company,s.site,s.first_seen_at"
+    payload_sql = "s.notification_payload"
+    if job_id is not None:
+        from_sql = """(SELECT job_id FROM seen_jobs WHERE job_id=?
+                       UNION SELECT job_id FROM market_jobs WHERE job_id=?) j
+                      LEFT JOIN seen_jobs s ON s.job_id=j.job_id"""
+        market_key = "j.job_id"
+        identity_sql = ",".join(
+            f"COALESCE(s.{field},m.{field})"
+            for field in ("title", "company", "site", "first_seen_at")
+        )
+        parameters = [job_id, job_id, *parameters]
+        payload_sql = "COALESCE(s.notification_payload,m.raw_payload)"
+    valid_payload = f"CASE WHEN json_valid({payload_sql}) THEN {payload_sql} END"
+    description_sql = (
+        "COALESCE(NULLIF(m.description,''),NULLIF(s.description,''),"
+        f"json_extract({valid_payload},'$.description'))"
+    )
+    presence_sql = (
+        f"COALESCE(trim({description_sql},char(9)||char(10)||char(11)||"
+        "char(12)||char(13)||' ') != '',0)"
+    )
+    if not include_description:
+        payload_sql = f"json_remove({valid_payload},'$.description')"
     connection = _connection()
     try:
         rows = connection.execute(
             f"""
-            SELECT s.job_id, s.title, s.company, s.site, s.first_seen_at,
-                   s.notification_payload, s.notified_at, s.expired_at,
-                   s.is_active, a.applied_at, a.status AS application_status,
+            SELECT COALESCE(s.job_id,m.job_id), {identity_sql},
+                   {payload_sql}, s.notified_at, s.expired_at,
+                   COALESCE(s.is_active,1), a.applied_at, a.status AS application_status,
                    a.last_contact, f.label AS feedback_label, a.notes,
                    a.next_follow_up_at, a.interview_at, a.resume_version,
                    a.cover_letter_version, a.description_snapshot,
                    m.action_priority,m.action_reasons,m.role_family,
                    t.decision AS triage_status,t.reason AS triage_reason,
                    a.channel,a.rejection_reason,a.packet_id,
-                   COALESCE(NULLIF(m.description, ''), NULLIF(s.description, ''))
-                       AS stored_description
-            FROM seen_jobs s
-            LEFT JOIN applications a ON a.job_id = s.job_id
-            LEFT JOIN job_feedback f ON f.job_id = s.job_id
-            LEFT JOIN market_jobs m ON m.job_id = s.job_id
-            LEFT JOIN job_triage t ON t.job_id = s.job_id
+                   {description_sql if include_description else 'NULL'},
+                   {presence_sql}
+            FROM {from_sql}
+            LEFT JOIN market_jobs m ON m.job_id = {market_key}
+            LEFT JOIN applications a ON a.job_id = COALESCE(s.job_id,m.job_id)
+            LEFT JOIN job_feedback f ON f.job_id = COALESCE(s.job_id,m.job_id)
+            LEFT JOIN job_triage t ON t.job_id = COALESCE(s.job_id,m.job_id)
             {where_sql}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
@@ -438,12 +466,14 @@ def jobs(
             "opportunity_score": payload.get("opportunity_score"),
             "opportunity_reasons": payload.get("opportunity_reasons"),
             "date_posted": payload.get("date_posted"),
-            "description": row[27] or payload.get("description"),
+            "has_description": bool(row[28]),
             "country": payload.get("country"),
             "min_amount": payload.get("min_amount"),
             "max_amount": payload.get("max_amount"),
             "currency": payload.get("currency"),
         }
+        if include_description:
+            item["description"] = row[27] or payload.get("description")
         result.append(item)
     return result
 
@@ -496,11 +526,30 @@ def jobs_page(
             minimum_action_priority=minimum_action_priority,
             sort=sort,
             filters=filters,
+            include_description=False,
         ),
         "total": total,
         "limit": page_limit,
         "offset": page_offset,
     }
+
+
+def job_detail(job_id: str) -> dict[str, Any] | None:
+    items = jobs(limit=1, job_id=job_id)
+    if not items:
+        return None
+    item = items[0]
+    market._add_skills(items)
+    connection = _connection()
+    try:
+        packet = connection.execute(
+            "SELECT packet_id FROM application_packets WHERE job_id=?", (job_id,)
+        ).fetchone()
+    finally:
+        connection.close()
+    if packet:
+        item["packet_id"] = packet[0]
+    return item
 
 
 def unfinished(limit: int = 3) -> dict[str, Any]:
@@ -853,7 +902,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                     company_limit=5 if newest else 2,
                     newest_first=newest,
                     filters=job_filters.from_query(query),
+                    include_description=False,
                 ))
+            elif parsed.path == "/api/inbox-count":
+                if not self._guard():
+                    return
+                self._json({"total": market.inbox_count()})
             elif parsed.path == "/api/filter-options":
                 if not self._guard():
                     return
@@ -957,6 +1011,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                     health,
                     HTTPStatus.OK if health["ok"] else HTTPStatus.SERVICE_UNAVAILABLE,
                 )
+            elif parsed.path.startswith("/api/jobs/") and len(
+                parsed.path.strip("/").split("/")
+            ) == 3:
+                if not self._guard():
+                    return
+                item = job_detail(unquote(parsed.path.rsplit("/", 1)[-1]))
+                if item is None:
+                    self._error("job not found", HTTPStatus.NOT_FOUND)
+                else:
+                    self._json(item)
             else:
                 self._error("not found", HTTPStatus.NOT_FOUND)
         except (ValueError, sqlite3.Error) as exc:
@@ -1408,14 +1472,20 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._error("not found", HTTPStatus.NOT_FOUND)
             return
         body = (STATIC_DIR / name).read_bytes()
-        self.send_response(HTTPStatus.OK)
+        etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+        validators = self.headers.get("If-None-Match", "").split(",")
+        unchanged = any(value.strip().removeprefix("W/") in {etag, "*"}
+                        for value in validators)
+        self.send_response(HTTPStatus.NOT_MODIFIED if unchanged else HTTPStatus.OK)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline' 'self'; connect-src 'self'; img-src 'self' data:")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if not unchanged:
+            self.wfile.write(body)
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8765) -> None:

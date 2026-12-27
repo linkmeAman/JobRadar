@@ -40,6 +40,11 @@ JSON request bodies must be objects and cannot exceed 10,000 bytes, except
 `POST /api/job-imports`, which allows 50,000 characters of text. Document
 uploads use `multipart/form-data` and allow one supported file up to 25 MiB.
 
+The static `/` page sends `Cache-Control: no-cache` and a content-based `ETag`.
+`If-None-Match` revalidates it: a matching tag (including a weak tag or `*`)
+returns HTTP 304 without a body. Both 200 and 304 retain the content security
+policy and `X-Content-Type-Options`. JSON responses remain `no-store`.
+
 ## Endpoints
 
 ### `GET /health`
@@ -106,9 +111,28 @@ Filtering, sorting, counting, and pagination happen in SQLite. The response is:
 
 Each item contains identity, source, derived state, application data, feedback,
 location, fit, opportunity, and action-priority scores/reasons, triage state,
-role family, description, URL, posting date,
+role family, `has_description` (boolean), URL, posting date,
 and salary fields. `sort=score` prefers opportunity score and falls back to fit
 score for older rows.
+
+Lists never include `description`; SQLite computes `has_description`, and
+notification payload descriptions are removed before returning rows to Python.
+
+### `GET /api/jobs/{job_id}`
+
+Returns one full job by its exact ID, including jobs stored only in the market
+table and legacy jobs stored only in the notification table. It contains all
+job-list fields plus `description`, `skills` (posting skills, required first,
+as in Today), and `packet_id` (the existing packet ID or null). Stored market
+descriptions take precedence over notification-table and legacy payload text.
+An unknown ID returns HTTP 404 with `{"error": "job not found"}`. This route
+requires the same bearer authentication as other API reads.
+
+### `GET /api/inbox-count`
+
+Returns `{"total": 12}`: the same total as `GET /api/today?limit=1&days=7`,
+before the company cap and limit. It executes only a count; it does not load
+jobs, descriptions, skills, or packets. It requires API authentication.
 
 ### Shared job filters
 
@@ -135,6 +159,8 @@ filter disables the company cap; an unfiltered view keeps it.
 `{"value": "python", "label": "Python", "count": 3}` objects. Counts use
 Inbox-eligible jobs first seen in the last 30 days, ordered most frequent
 first; skills are limited to 40.
+Results may be cached per database for at most 60 seconds, including after
+triage, applications, or newly discovered jobs change the eligible set.
 
 ### Automations
 
@@ -190,7 +216,10 @@ breakdowns.
 - `GET /api/today` (each item includes `opportunity_reasons`, which may hold
   `reposted` or `warning:` labels) returns company-bounded decisions not yet triaged or applied
   to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
-  Each item lists the `skills` its post names, required ones first.
+  Each item lists the `skills` its post names, required ones first, and a boolean
+  `has_description`; it does not include `description`. The response has only
+  `items`, `limit`, and `total`. Internal alert/digest callers retain full
+  descriptions and their existing delivery filters, ordering, and company caps.
 - `GET /api/unfinished` returns the three newest active jobs with a `save`,
   `apply`, or `network_first` decision (or an undecided draft packet) and no
   recorded application, plus the `total`. The inbox shows them as "Finish
@@ -200,6 +229,9 @@ breakdowns.
   creates a draft packet.
 - `GET /api/market/summary` and `GET /api/market/skills` accept `window` and
   `role_family` filters and report description coverage plus employer breadth.
+  Skills have one row per normalized skill, counting each posting and company
+  once across requirement types. The strongest type wins: `required`, then
+  `preferred`, then `mentioned`.
 - `GET /api/applications/funnel` returns stage and cohort metrics.
 - `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
 - `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
@@ -391,6 +423,12 @@ Rules:
 - unknown body keys are ignored, but at least one recognized action is needed;
 - successful mutations append a `web` actor row to `audit_log`.
 
+## Speed of the lists
+
+`idx_market_jobs_inbox` is a partial, covering index for the Inbox conditions. Today and
+the count find their job IDs in it and read full rows only for the jobs shown. On a copy
+of a 43,000-job database the Inbox request fell from 113 to 10 ms of CPU time.
+
 ## Error responses
 
 Errors use:
@@ -401,7 +439,7 @@ Errors use:
 
 Relevant status codes are 400 for invalid input or query values, 401 for a
 missing/invalid token, 403 for cross-origin mutation rejection, 404 for unknown
-routes, 429 for trigger rate limiting, and 500 for selected SQLite failures.
+routes or job IDs, 429 for trigger rate limiting, and 500 for selected SQLite failures.
 
 ## API limitations
 
