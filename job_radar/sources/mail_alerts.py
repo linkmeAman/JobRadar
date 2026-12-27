@@ -272,10 +272,25 @@ def _posted_at(message: Any) -> str | None:
         return None
 
 
+def _authentic(message: Any, host: str) -> bool:
+    """Whether Gmail itself confirmed the sender's domain; From alone can be forged."""
+    if host != DEFAULT_HOST:
+        return True
+    # Gmail adds its own result on top; anything lower came with the message.
+    result = _text((message.get_all("Authentication-Results") or [""])[0]).lower()
+    domain = parseaddr(message.get("From", ""))[1].rpartition("@")[2].lower()
+    signed = re.search(r"\bdmarc=pass\b.*?\bheader\.from=([\w.-]+)", result)
+    return bool(
+        result.startswith("mx.google.com;")
+        and signed
+        and (domain == signed[1] or domain.endswith(f".{signed[1]}"))
+    )
+
+
 def _mail_link(message: Any, host: str, identity: str = "") -> str:
     """Link to the message in Gmail; links inside it can sign the owner in."""
     message_id = _text(message.get("Message-ID", "")).strip("<>")
-    if host != DEFAULT_HOST or not message_id:
+    if host != DEFAULT_HOST or not message_id or len(message_id) > 300:
         return ""
     # Job identity ignores the fragment, so the job number goes in the query.
     query = f"?{urlencode({'job': identity})}" if identity else ""
@@ -289,7 +304,11 @@ def _invite_rows(message: Any, html: str, host: str) -> list[dict[str, Any]]:
     """Read a Naukri invite, where a recruiter sends one full job to the owner."""
     match = _INVITE.search(_text(message.get("Subject", "")))
     soup = BeautifulSoup(html, "lxml")
-    strings = [_text(value) for value in soup.stripped_strings]
+    strings = [
+        text
+        for value in soup.stripped_strings
+        if "://" not in (text := _text(value))  # Such links can sign the owner in.
+    ]
     start = next(
         (index for index, value in enumerate(strings) if _INVITE_LEAD in value.lower()),
         None,
@@ -305,6 +324,7 @@ def _invite_rows(message: Any, html: str, host: str) -> list[dict[str, Any]]:
         (
             value
             for anchor in soup.find_all("a", href=True)
+            if urlsplit(str(anchor["href"])).hostname == "my.naukri.com"
             for key, value in parse_qsl(urlsplit(str(anchor["href"])).query)
             if key == "f" and value.isdigit()
         ),
@@ -447,6 +467,9 @@ def scrape(
                 continue
             try:
                 message = BytesParser(policy=policy.default).parsebytes(raw_message)
+                if not _authentic(message, host):
+                    processed_uid = uid
+                    continue
                 rows.extend(_rows(message, host))
                 reply = _reply(message, host)
                 if reply:
@@ -479,18 +502,18 @@ def scrape(
     return result
 
 
-def format_replies() -> str:
-    """Describe new recruiter replies, newest first; empty when there are none."""
-    if not _pending_replies:
-        return ""
-    lines = [f"💬 Replies to your applications: {len(_pending_replies)}"]
-    for reply in list(reversed(_pending_replies))[:12]:
-        lines.append(f"\n• {reply['subject']}")
-        if reply["link"]:
-            lines.append(reply["link"])
-    if len(_pending_replies) > 12:
-        lines.append(f"\n…and {len(_pending_replies) - 12} more in your inbox")
-    return "\n".join(lines)
+def format_replies() -> list[str]:
+    """Describe new recruiter replies, newest first, within Telegram's size limit."""
+    newest = list(reversed(_pending_replies))
+    messages = []
+    for start in range(0, len(newest), 6):
+        lines = [f"💬 Replies to your applications: {len(newest)}"]
+        for reply in newest[start : start + 6]:
+            lines.append(f"\n• {reply['subject']}")
+            if reply["link"]:
+                lines.append(reply["link"])
+        messages.append("\n".join(lines))
+    return messages
 
 
 def commit_uids() -> None:

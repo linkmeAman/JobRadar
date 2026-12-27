@@ -401,9 +401,8 @@ def run(
                 "success", "partial_success"
             }:
                 try:
-                    replies = mail_alerts.format_replies()
-                    if replies:
-                        notifier.send_text(replies)
+                    for text in mail_alerts.format_replies():
+                        notifier.send_text(text)
                     mail_alerts.commit_uids()
                 except RuntimeError as exc:
                     # Not committed, so the next run reads and sends them again.

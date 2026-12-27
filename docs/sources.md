@@ -166,7 +166,7 @@ supplies a parseable date.
 
 ## Mail alerts
 
-The `mail_alerts` adapter, on since 27 December 2026, reads at most 100 oldest fresh messages from allowlisted LinkedIn, Naukri, Indeed, Instahyre, Cutshort, Hirist, Foundit, and Wellfound senders, using readonly `INBOX`, `BODY.PEEK`, and a 2 MiB per-message limit. It rechecks each parsed sender domain, accepts only HTTPS job links on the same fixed domain allowlist, and unwraps tracking query values locally without following them. Mailbox UID and UIDVALIDITY state is committed only after returned jobs reach the normal storage boundary, so an interrupted run rereads them.
+The `mail_alerts` adapter, on since 27 December 2026, reads at most 100 oldest fresh messages from allowlisted LinkedIn, Naukri, Indeed, Instahyre, Cutshort, Hirist, Foundit, and Wellfound senders, using readonly `INBOX`, `BODY.PEEK`, and a 2 MiB per-message limit. It rechecks each parsed sender domain, requires Gmail's own DMARC pass for that domain, accepts only HTTPS job links on the same fixed domain allowlist, and unwraps tracking query values locally without following them. Mailbox UID and UIDVALIDITY state is committed only after returned jobs reach the normal storage boundary, so an interrupted run rereads them.
 
 Three kinds of message are used:
 
@@ -175,8 +175,13 @@ Three kinds of message are used:
   mail, so normal matching decides. The stored link opens the mail in Gmail,
   because Naukri's own links can sign the owner in.
 - **Replies** (subjects such as "RE:", "shortlisted", "questionnaire", "new
-  message"): one Telegram message lists the subjects with Gmail links. Message
-  text is never stored or sent. If Telegram fails, the next run tries again.
+  message"): Telegram messages list the subjects with Gmail links, six to a
+  message. Message text is never stored or sent. If Telegram fails, the next
+  run sends them all again.
+
+Two replies can be missed: one in a mail over 2 MiB (the run records the
+skipped mail as a source error), and one that arrives while the reader is off
+for longer than `max_posting_age_days`.
 
 ## ATS discovery
 

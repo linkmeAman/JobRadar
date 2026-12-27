@@ -20,6 +20,10 @@ def _message(
     subject: str = "Synthetic alert",
 ) -> bytes:
     message = EmailMessage()
+    domain = sender.strip("<>").rpartition("@")[2]
+    message["Authentication-Results"] = (
+        f"mx.google.com; dkim=pass; dmarc=pass (p=REJECT) header.from={domain}"
+    )
     message["From"] = sender
     message["To"] = "owner@example.test"
     message["Date"] = date
@@ -189,6 +193,7 @@ class MailAlertsTests(unittest.TestCase):
         html = (
             "<p>Ada, you're invited to apply to this job</p><p>Acme Services</p>"
             "<p>Backend Engineer</p><p>3 - 5 years</p>"
+            "<a href='https://example.test/?f=7'>https://my.naukri.com/Apply/SECRET</a>"
             "<a href='https://my.naukri.com/Apply/SECRET?f=091226000001'>Apply now</a>"
             "<p>Job description</p><p>Python and FastAPI</p>"
             "<a href='https://www.naukri.com/x'>block this recruiter</a>"
@@ -221,13 +226,37 @@ class MailAlertsTests(unittest.TestCase):
                 3: _message("a@example.test", "<p>Hi</p>", subject="RE: private"),
             })
         )
-        text = mail_alerts.format_replies()
+        (text,) = mail_alerts.format_replies()
         self.assertIn("Replies to your applications: 1", text)
         self.assertIn("RE: Backend Engineer at Acme", text)
         self.assertNotIn("private", text)
         with patch.object(scrape_state, "set_runtime_value"):
             mail_alerts.commit_uids()
-        self.assertEqual(mail_alerts.format_replies(), "")
+        self.assertEqual(mail_alerts.format_replies(), [])
+
+    def test_every_reply_is_sent_in_messages_telegram_accepts(self) -> None:
+        mail_alerts._pending_replies.extend(
+            {"subject": f"RE: job {number} " + "x" * 140, "link": "https://x/" + "y" * 400}
+            for number in range(20)
+        )
+        messages = mail_alerts.format_replies()
+        self.assertTrue(all(len(text) < 4096 for text in messages))
+        for number in range(20):
+            self.assertEqual(sum(f"RE: job {number} " in text for text in messages), 1)
+
+    def test_forged_sender_is_ignored(self) -> None:
+        real = _message("a@cutshort.io", "<p>Hi</p>", subject="RE: Backend Engineer")
+        forged = (
+            real.replace(b"dmarc=pass", b"dmarc=fail"),
+            real.replace(b"header.from=cutshort.io", b"header.from=evil.test"),
+            real.replace(b"mx.google.com;", b"evil.test;"),
+            b"Authentication-Results: mx.google.com; dmarc=none\n" + real,
+        )
+        for message in forged:
+            self._scrape(FakeIMAP({1: message}))
+            self.assertEqual(mail_alerts.format_replies(), [])
+        self._scrape(FakeIMAP({1: real}))
+        self.assertEqual(len(mail_alerts.format_replies()), 1)
 
     def test_rechecks_sender_domain_and_ignores_nonallowlisted_links(self) -> None:
         messages = {
