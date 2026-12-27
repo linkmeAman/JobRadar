@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import unittest
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Error, Route, sync_playwright
+from playwright.sync_api import Browser, Error, Route, expect, sync_playwright
 
 from job_radar.web import server
 
@@ -15,10 +17,24 @@ JOB = {
     "job_id": "a1", "title": "Backend <img src=x onerror=boom()>",
     "company": "Example Labs", "site": "manual", "city": "Pune",
     "is_remote": False, "match_score": 12, "match_reasons": "python",
-    "description": "Python and Kafka", "job_url": "javascript:boom()",
+    "has_description": True, "job_url": "javascript:boom()",
     "first_seen_at": "2026-01-01T00:00:00+00:00", "skills": ["Python", "Kafka"],
     "min_amount": 1800000, "max_amount": 2500000, "currency": "INR",
 }
+PACKET = {
+    "packet_id": "p1", "job_id": "b2", "title": "Role b2", "status": "draft",
+    "company": "Example Labs", "introduction": "Hello", "items": [],
+}
+
+
+def job(job_id: str, **fields: Any) -> dict[str, Any]:
+    return {
+        **JOB, "job_id": job_id, "title": f"Role {job_id}", "site": "linkedin",
+        "status": "pending", "is_active": True, **fields,
+    }
+
+
+MANY = [job(f"{letter}{n}") for n in range(1, 6) for letter in "abcdefghijkl"]
 IMPORT = {
     "import_id": "i1", "original_name": "post.png", "origin": "web",
     "status": "added", "fields": {"title": JOB["title"]}, "job_id": "a1",
@@ -26,7 +42,13 @@ IMPORT = {
 }
 ANSWERS = {
     "/health": {"last_completed_at": None},
+    "/api/inbox-count": {"total": 7},
     "/api/unfinished": {"items": [], "total": 0},
+    "/api/application-queue": [],
+    "/api/applications/funnel": {},
+    "/api/market/skills": {"items": [], "jobs": 4},
+    "/api/documents": [], "/api/runs": [], "/api/triggers": [], "/api/sources": [],
+    "/api/application-packets/p1": PACKET,
     "/api/profile": {"skills": ["Python"]},
     "/api/filter-options": {
         "sources": [{"value": "ats", "label": "Company boards", "count": 1}],
@@ -43,36 +65,459 @@ ANSWERS = {
 
 
 class DashboardPageTests(unittest.TestCase):
-    def setUp(self) -> None:
+    browser: Browser
+
+    @classmethod
+    def setUpClass(cls) -> None:
         playwright = sync_playwright().start()
-        self.addCleanup(playwright.stop)
+        cls.addClassCleanup(playwright.stop)
         try:
-            browser = playwright.chromium.launch()
+            cls.browser = playwright.chromium.launch()
         except Error:
-            self.skipTest("Chromium is not installed")
-        self.addCleanup(browser.close)
+            raise unittest.SkipTest("Chromium is not installed") from None
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self) -> None:
         self.requests: list[tuple[str, str, dict, str | None]] = []
-        self.page = browser.new_page(viewport={"width": 1280, "height": 900})
-        self.page.set_default_timeout(5000)
+        self.answers: dict[str, Any] = dict(ANSWERS)
+        self.jobs = [JOB]
+        # Requests to a path in `hold` wait in `held` until `release`.
+        self.hold: set[str] = set()
+        self.held: list[Route] = []
+        self.page = self.browser.new_page(viewport={"width": 1280, "height": 900})
+        self.page.set_default_timeout(15000)
+        errors: list[str] = []
+        self.page.on("pageerror", lambda error: errors.append(str(error)))
         self.page.route("**/*", self.answer)
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        self.addCleanup(self.page.close)
 
     def answer(self, route: Route) -> None:
-        request, url = route.request, urlsplit(route.request.url)
+        url = urlsplit(route.request.url)
         if url.path == "/":
             page = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
             route.fulfill(content_type="text/html", body=page)
             return
         query = parse_qs(url.query)
-        self.requests.append((request.method, url.path, query, request.post_data))
-        body = ANSWERS.get(url.path)
-        if url.path == "/api/today":
-            items = [] if query.get("q") == ["cobol"] else [JOB]
-            body = {"items": items, "limit": 50, "total": len(items)}
+        self.requests.append(
+            (route.request.method, url.path, query, route.request.post_data)
+        )
+        if url.path in self.hold:
+            self.held.append(route)
+        else:
+            self.fulfill(route)
+
+    def fulfill(self, route: Route) -> None:
+        url = urlsplit(route.request.url)
+        query = parse_qs(url.query)
+        body = self.answers.get(url.path)
+        if body is None and url.path in ("/api/today", "/api/jobs"):
+            items = [] if query.get("q") == ["cobol"] else self.jobs
+            start = int(query.get("offset", ["0"])[0])
+            limit = int(query["limit"][0])
+            body = {"items": items[start:start + limit], "total": len(items)}
+        elif body is None and url.path.startswith("/api/jobs/"):
+            found = [j for j in self.jobs if url.path == f"/api/jobs/{j['job_id']}"]
+            text = "Python and Kafka\n" * 200
+            body = {**found[0], "description": text} if found else None
         route.fulfill(
             status=200 if body is not None else 404,
             content_type="application/json",
             body=json.dumps(body if body is not None else {"error": "not found"}),
         )
+
+    def release(self) -> None:
+        self.hold.clear()
+        while self.held:
+            # The page may have given up on the request already.
+            with contextlib.suppress(Error):
+                self.fulfill(self.held.pop(0))
+
+    def asked(self, path: str) -> int:
+        return sum(asked == path for _, asked, _, _ in self.requests)
+
+    def wait_held(self, path: str) -> None:
+        for _ in range(100):
+            if any(urlsplit(r.request.url).path == path for r in self.held):
+                return
+            self.page.wait_for_timeout(50)
+        self.fail(f"{path} was not asked")
+
+    def test_reload_keeps_filters_sort_page_tab_and_scroll(self) -> None:
+        page, self.jobs = self.page, MANY
+        page.goto(f"{ORIGIN}/#jobs?q=role")
+        page.select_option("#jobSort", "company")
+        page.select_option("#jobState", "pending")
+        page.evaluate("setTab('later')")
+        page.click("#jobsPager [data-page=next]")
+        page.get_by_text("Page 2 of 3").wait_for()
+        page.get_by_text("Role b3", exact=True).wait_for()
+        page.wait_for_function("() => !loading")
+        page.evaluate("$('main').scrollTop = 400")
+        address = page.evaluate("location.hash")
+        self.assertEqual(
+            address, "#jobs?q=role&sort=company&state=pending&page=2&tab=later"
+        )
+        page.reload()
+        page.get_by_text("Role b3", exact=True).wait_for()
+        page.wait_for_function("() => !loading")
+        self.assertEqual(page.evaluate("location.hash"), address)
+        self.assertEqual(page.evaluate("[state.view, state.tab]"), ["jobs", "later"])
+        self.assertEqual(page.input_value("#search"), "role")
+        self.assertEqual(page.input_value("#jobSort"), "company")
+        self.assertEqual(page.input_value("#jobState"), "pending")
+        self.assertEqual(page.evaluate("$('main').scrollTop"), 400)
+        sent = [q for _, path, q, _ in self.requests if path == "/api/jobs"][-1]
+        self.assertEqual((sent["offset"], sent["sort"]), (["25"], ["company"]))
+        page.go_back()
+        page.get_by_text("Page 1 of 3").wait_for()
+
+        page.goto(f"{ORIGIN}/#applications?followup=active&queue=failed")
+        page.get_by_text("No applications match this queue state").wait_for()
+        page.reload()
+        self.assertEqual(page.input_value("#followupFilter"), "active")
+        self.assertEqual(page.input_value("#queueFilter"), "failed")
+        page.goto(f"{ORIGIN}/#market?window=90&role=api")
+        page.wait_for_selector("#marketCards .card")
+        sent = next(q for _, path, q, _ in self.requests if path == "/api/market/skills")
+        self.assertEqual(sent, {"window": ["90"], "role_family": ["api"]})
+
+    def test_open_job_and_application_come_back_after_a_reload(self) -> None:
+        page, self.jobs = self.page, MANY
+        dialog = page.locator("#detailsDialog")
+        page.goto(f"{ORIGIN}/#jobs")
+        page.locator("[data-action=details][data-id=b1]").click()
+        dialog.get_by_text("Python and Kafka").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#jobs?job=b1")
+        page.reload()
+        dialog.get_by_text("Python and Kafka").wait_for()
+        page.go_back()
+        expect(dialog).not_to_be_visible()
+        self.assertEqual(page.evaluate("location.hash"), "#jobs")
+        page.go_forward()
+        dialog.get_by_text("Python and Kafka").wait_for()
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => location.hash === '#jobs'")
+
+        page.evaluate("openPanel({ packet:'p1' })")
+        page.wait_for_selector("#packetIntroduction")
+        page.reload()
+        page.wait_for_selector("#packetIntroduction")
+        self.assertEqual(page.evaluate("location.hash"), "#jobs?packet=p1")
+        page.evaluate("closePanel()")
+        self.assertEqual(page.evaluate("location.hash"), "#jobs")
+        page.goto(f"{ORIGIN}/#jobs?job=unknown")
+        page.locator("#messageText").get_by_text("not found").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#jobs")
+
+    def test_inbox_keeps_the_selected_job_and_its_scroll(self) -> None:
+        page, self.jobs = self.page, MANY
+        self.answers["/api/unfinished"] = {"items": [job("z1")], "total": 1}
+        chosen = page.locator(".job-row[aria-current=true]")
+        places = "['inboxList', 'jobPane'].map(id => $(id).scrollTop)"
+        page.goto(f"{ORIGIN}/#inbox")
+        page.click("#unfinishedCount")
+        page.locator("#row-d3").click()
+        page.locator("#jobText").get_by_text("Python and Kafka").first.wait_for()
+        page.wait_for_function("() => !loading")
+        page.evaluate("$('inboxList').scrollTop = 1500; $('jobPane').scrollTop = 220")
+        self.assertEqual(page.evaluate("location.hash"), "#inbox?job=d3")
+
+        page.reload()
+        page.locator("#jobText").get_by_text("Python and Kafka").first.wait_for()
+        page.wait_for_function("() => !loading && !place")
+        self.assertEqual(chosen.get_attribute("data-id"), "d3")
+        self.assertEqual(page.evaluate(places), [1500, 220])
+        self.assertTrue(page.evaluate("$('unfinished').open"))
+        self.assertFalse(page.evaluate("$('detailsDialog').open"))
+
+        page.click("#side [data-view=market]")
+        page.wait_for_selector("#marketCards .card")
+        page.click("#side [data-view=inbox]")
+        page.wait_for_function("() => !loading && !place")
+        self.assertEqual(chosen.get_attribute("data-id"), "d3")
+        self.assertEqual(page.evaluate(places), [1500, 220])
+
+    def test_a_job_that_is_gone_gives_way_to_the_next_one(self) -> None:
+        page, self.jobs = self.page, MANY[:5]
+        chosen = page.locator(".job-row[aria-current=true]")
+        page.goto(f"{ORIGIN}/#inbox?job=c1")
+        page.wait_for_function("() => !loading")
+        self.assertEqual(chosen.get_attribute("data-id"), "c1")
+        self.jobs = [j for j in MANY[:5] if j["job_id"] != "c1"]
+        page.reload()
+        page.wait_for_function("() => location.hash === '#inbox?job=d1'")
+        self.assertEqual(chosen.get_attribute("data-id"), "d1")
+
+        # Still undecided, but newer jobs pushed it off the list: it stays.
+        self.answers["/api/today"] = {"items": MANY[:2], "total": 9}
+        page.evaluate("refresh(true)")
+        self.assertEqual(chosen.get_attribute("data-id"), "d1")
+        self.assertEqual(page.locator(".job-row").count(), 3)
+
+    def test_plain_address_opens_the_last_one(self) -> None:
+        page = self.page
+        page.goto(f"{ORIGIN}/#jobs?q=kafka&sort=score")
+        page.wait_for_selector(".jobs-table")
+        page.goto("about:blank")
+        page.goto(ORIGIN)
+        page.wait_for_selector(".jobs-table")
+        self.assertEqual(page.evaluate("location.hash"), "#jobs?q=kafka&sort=score")
+
+    def test_unknown_address_values_are_ignored(self) -> None:
+        page, self.jobs = self.page, MANY
+        page.goto(f"{ORIGIN}/#jobs?sort=evil&state=no&page=-2&tab=%3Cb%3E&job=")
+        page.get_by_text("Page 1 of 3").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#jobs")
+        page.goto(f"{ORIGIN}/#jobs?page=99")
+        page.get_by_text("Page 3 of 3").wait_for()
+        page.get_by_text("Role l5", exact=True).wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#jobs?page=3")
+        page.goto(f"{ORIGIN}/#nonsense?page=2")
+        page.wait_for_selector(".job-row")
+        self.assertEqual(page.evaluate("location.hash"), "#inbox")
+
+    def test_kept_data_is_drawn_at_once_and_then_updated(self) -> None:
+        page, self.jobs = self.page, MANY[:3]
+        page.goto(f"{ORIGIN}/#inbox")
+        page.wait_for_function("() => !loading")
+        page.click("#side [data-view=jobs]")
+        page.wait_for_selector(".jobs-table")
+        self.assertNotIn(
+            "Python and Kafka",
+            page.evaluate("saveSession(), JSON.stringify(sessionStorage)"),
+        )
+        self.hold = {"/api/today"}
+        self.jobs = [job("n1"), *MANY[:3]]
+        for change in (lambda: page.click("#side [data-view=inbox]"), page.reload):
+            change()
+            self.wait_held("/api/today")
+            self.assertEqual(page.locator(".job-row").count(), 3)
+            self.assertEqual(page.inner_text("#resultCount"), "3 jobs")
+            self.held.clear()
+        page.evaluate("void refresh(true)")
+        self.wait_held("/api/today")
+        self.release()
+        page.wait_for_selector("#row-n1")
+
+    def test_a_damaged_memory_does_not_stop_the_page(self) -> None:
+        page = self.page
+        page.goto(ORIGIN)
+        page.wait_for_selector(".job-row")
+        page.add_init_script(
+            "sessionStorage.setItem('jobRadarKept', '{broken');"
+            "sessionStorage.setItem('jobRadarPlaces', 'null');"
+        )
+        page.reload()
+        page.wait_for_selector(".job-row")
+
+    def test_a_slow_request_does_not_block_the_rest(self) -> None:
+        page = self.page
+        self.hold = {
+            "/health", "/api/unfinished", "/api/filter-options", "/api/profile",
+            "/api/jobs/a1", "/api/application-queue",
+        }
+        page.goto(ORIGIN)
+        page.wait_for_selector(".job-row")
+        page.locator("#jobPane h2").wait_for()
+        self.assertEqual(page.get_attribute("#jobText", "aria-busy"), "true")
+        self.assertEqual(page.inner_text("#pulse"), "")
+        page.click("#side [data-view=applications]")
+        page.wait_for_selector("#applicationsTable table")
+        self.assertEqual(page.locator("#applicationQueueTable .wait").count(), 1)
+        self.release()
+        page.get_by_text("No applications match this queue state").wait_for()
+
+    def test_an_answer_for_a_view_or_search_that_was_left_never_draws(self) -> None:
+        page = self.page
+        stopped: list[str] = []
+        page.on("requestfailed", lambda r: stopped.append(urlsplit(r.url).path))
+        self.hold = {"/api/today"}
+        page.goto(ORIGIN)
+        self.wait_held("/api/today")
+        page.click("#side [data-view=market]")
+        page.wait_for_selector("#marketCards .card")
+        self.assertIn("/api/today", stopped)
+        self.release()
+        page.wait_for_timeout(100)
+        self.assertEqual(page.evaluate("[state.view, state.today]"), ["market", []])
+
+        self.hold = {"/api/today"}
+        page.goto(f"{ORIGIN}/#inbox?q=first")
+        self.wait_held("/api/today")
+        slow, self.held, self.hold = self.held, [], set()
+        page.evaluate("applyFilters({ q:'cobol' })")
+        page.get_by_text("No jobs match this search").wait_for()
+        self.held = slow
+        self.release()
+        page.wait_for_timeout(100)
+        self.assertEqual(page.locator(".job-row").count(), 0)
+
+    def test_automatic_refresh_does_not_disturb(self) -> None:
+        page = self.page
+        unclear = {
+            **IMPORT, "import_id": "i2", "status": "needs_details",
+            "job_id": None, "fields": {}, "text": "Raw text",
+        }
+        self.answers["/api/job-imports"] = {"items": [unclear]}
+        page.goto(f"{ORIGIN}/#add")
+        page.click("#import-text-i2 summary")
+        page.fill("#import-title-i2", "Go developer")
+        page.evaluate("$('import-title-i2').setSelectionRange(2, 2)")
+        self.answers["/api/job-imports"] = {"items": [IMPORT, unclear]}
+        page.evaluate("refresh(true)")
+        self.assertEqual(
+            page.evaluate(
+                "[document.activeElement.id, document.activeElement.value,"
+                " document.activeElement.selectionStart, $('import-text-i2').open]"
+            ),
+            ["import-title-i2", "Go developer", 2, True],
+        )
+        # Once the field is left, the next refresh shows the news and keeps the text.
+        page.focus("#importText")
+        page.evaluate("refresh(true)")
+        page.wait_for_selector("#import-correct-i1")
+        self.assertEqual(page.input_value("#import-title-i2"), "Go developer")
+        self.assertTrue(page.evaluate("$('import-text-i2').open"))
+
+        self.jobs = [job("a1", application_status="submitted"), job("b1")]
+        page.goto(f"{ORIGIN}/#jobs")
+        page.wait_for_function("() => !loading")
+        page.click("#jobs-sources")
+        page.evaluate("$('jobsTable').querySelector('table').same = true")
+        page.evaluate("refresh(true)")
+        self.assertTrue(page.evaluate("$('jobsTable').querySelector('table').same"))
+        self.answers["/api/filter-options"] = {"sources": [], "skills": []}
+        page.evaluate("delete askedAt['/api/filter-options'], refresh(true)")
+        self.assertEqual(page.locator("#filterFields details[open] input").count(), 1)
+        page.keyboard.press("Escape")
+
+        page.focus("#jobsTable select")
+        self.jobs = [job("c1"), *self.jobs]
+        page.evaluate("refresh(true)")
+        self.assertEqual(page.evaluate("document.activeElement.dataset.id"), "a1")
+        self.assertEqual(page.locator("#jobsTable tbody tr").count(), 2)
+        page.focus("[data-action=details][data-id=b1]")
+        page.evaluate("refresh(true)")
+        self.assertEqual(page.locator("#jobsTable tbody tr").count(), 3)
+        self.assertEqual(
+            page.evaluate("Object.values(document.activeElement.dataset)"),
+            ["details", "b1"],
+        )
+
+    def test_an_edited_message_stays_and_a_decided_job_leaves_at_once(self) -> None:
+        page, self.jobs = self.page, MANY[:3]
+        self.answers["/api/jobs/a1/outreach"] = {
+            "message": "Hi", "short_message": "Hi", "subject": "Hi", "contacts": [],
+        }
+        self.answers["/api/jobs/a1/submitted"] = {}
+        page.goto(f"{ORIGIN}/#inbox?job=a1")
+        page.wait_for_function("() => !loading")
+        page.keyboard.press("m")
+        page.fill(".outreach textarea", "Edited by me")
+        page.focus("#row-b1")
+        self.jobs = [{**MANY[0], "match_score": 20}, *MANY[1:3]]
+        page.evaluate("refresh(true)")
+        self.assertEqual(page.input_value(".outreach textarea"), "Edited by me")
+
+        self.hold = {"/api/today"}
+        page.keyboard.press("a")
+        self.wait_held("/api/today")
+        self.assertEqual(page.locator(".job-row").count(), 2)
+        self.assertEqual(page.evaluate("location.hash"), "#inbox?job=b1")
+        page.locator("#jobPane h2").get_by_text("Role b1").wait_for()
+        page.reload()
+        page.wait_for_selector(".job-row")
+        self.assertEqual(page.locator(".job-row").count(), 2)
+
+    def test_a_failed_refresh_keeps_the_old_data(self) -> None:
+        page = self.page
+        page.goto(ORIGIN)
+        page.wait_for_function("() => !loading")
+        page.route(
+            "**/api/today*",
+            lambda route: route.fulfill(status=500, json={"error": "Database is busy"}),
+        )
+        page.evaluate("refresh(true)")
+        self.assertEqual(page.inner_text("#messageText"), "Database is busy")
+        self.assertEqual(page.locator(".job-row").count(), 1)
+        self.assertEqual(page.inner_text("#resultCount"), "1 job")
+
+        page.evaluate("applyFilters({ min_fit:12 })")
+        page.get_by_text("Could not load jobs").wait_for()
+        page.goto("about:blank")
+        page.goto(f"{ORIGIN}/#inbox?min_fit=14")
+        page.get_by_text("This could not be loaded").wait_for()
+        page.unroute("**/api/today*")
+        page.locator("#inboxList [data-action=refresh]").click()
+        page.wait_for_selector(".job-row")
+
+    def test_first_load_shows_grey_rows_not_empty_boxes(self) -> None:
+        page = self.page
+        hosts = {
+            "inbox": ["inboxList"], "jobs": ["jobsTable"],
+            "applications": [
+                "funnelMetrics", "applicationQueueTable", "applicationsTable",
+            ],
+            "automations": ["ruleList"], "add": ["importList"],
+            "market": ["marketCards", "marketSkills"], "documents": ["documentsList"],
+            "history": ["sourcesTable", "runsTable", "triggersTable"],
+        }
+        self.hold = {
+            "/api/today", "/api/jobs", "/api/application-queue", "/api/automations",
+            "/api/applications/funnel", "/api/job-imports", "/api/market/skills",
+            "/api/documents", "/api/profile", "/api/runs", "/api/triggers",
+            "/api/sources",
+        }
+        page.goto(ORIGIN)
+        for view, ids in hosts.items():
+            page.evaluate("view => setView(view)", view)
+            for host in ids:
+                self.assertEqual(page.locator(f"#{host} .wait").count(), 1, host)
+                self.assertEqual(page.get_attribute(f"#{host}", "aria-busy"), "true")
+            self.assertEqual(page.locator(f"#{view}View .empty").count(), 0)
+        self.release()
+        page.get_by_text("No history yet.").first.wait_for()
+        self.assertEqual(page.get_attribute("#runsTable", "aria-busy"), "false")
+
+    def test_shared_answers_and_descriptions_are_asked_once(self) -> None:
+        page, self.jobs = self.page, MANY[:3]
+        self.jobs[2] = {**self.jobs[2], "has_description": False}
+        page.goto(f"{ORIGIN}/#inbox")
+        page.locator("#jobText").get_by_text("Python and Kafka").first.wait_for()
+        for _ in range(100):
+            if self.asked("/api/jobs/b1"):
+                break
+            page.wait_for_timeout(50)
+        for view in ("jobs", "market", "inbox", "jobs", "inbox"):
+            page.click(f"#side [data-view={view}]")
+            page.wait_for_function("() => !loading")
+        self.assertEqual(page.inner_text("#side [data-inbox-count]"), "3")
+        page.locator("#row-b1").click()
+        page.locator("#jobText").get_by_text("Python and Kafka").first.wait_for()
+        page.locator("#row-c1").click()
+        page.get_by_text("This source did not provide a description").wait_for()
+        for path, times in {
+            "/health": 1, "/api/filter-options": 1, "/api/inbox-count": 1,
+            "/api/jobs/a1": 1, "/api/jobs/b1": 1, "/api/jobs/c1": 0,
+        }.items():
+            self.assertEqual(self.asked(path), times, path)
+
+    def test_phone_opens_the_job_in_the_address_and_goes_back_to_the_list(self) -> None:
+        page, self.jobs = self.page, MANY[:5]
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.goto(f"{ORIGIN}/#inbox")
+        page.locator("#row-b1").click()
+        page.reload()
+        page.locator("#jobPane h2").get_by_text("Role b1").wait_for()
+        page.locator("#jobPane .back").click()
+        page.locator("#row-b1").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#inbox")
+        page.goto("about:blank")
+        page.goto(f"{ORIGIN}/#inbox?job=c1")
+        page.locator("#jobPane .back").click()
+        page.locator("#row-c1").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#inbox")
 
     def test_filters_live_in_the_address_and_become_a_rule(self) -> None:
         page = self.page

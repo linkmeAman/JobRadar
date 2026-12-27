@@ -162,6 +162,8 @@
     .pager .buttons { display:flex; gap:6px; }
     .empty { padding:36px 20px; text-align:center; color:var(--muted); }
     .empty button { margin-top:12px; }
+    .wait { display:grid; gap:12px; padding:16px; }
+    .wait span { height:44px; border-radius:8px; background:#e8e8e6; animation:working 1.6s ease-in-out infinite; }
 
     .line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
     .field-label { display:block; margin-bottom:6px; font-weight:600; }
@@ -542,7 +544,7 @@
   </dialog>
 
   <script>
-    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, opened: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, jobPage: 1, jobTotal: 0, appPage: 1, pageSize: 25 };
+    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, failed: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, opened: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, jobTotal: 0, page: 1, pages: 1, pageSize: 25, tab: '', job: null, packet: null };
     const statuses = ['planned','submitted','recruiter_screen','assessment','technical_interview','hiring_manager','final_interview','offer','rejected','withdrawn','ghosted'];
     const $ = id => document.getElementById(id);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
@@ -564,12 +566,12 @@
     const due = job => ['planned','submitted','recruiter_screen','assessment','technical_interview','hiring_manager','final_interview'].includes(job.application_status) && (!job.last_contact || Date.now() - new Date(job.last_contact).getTime() > 7 * 86400000);
     let messageTimer, tokenDeclinedAt = 0;
     function message(text, error=false) { const box = $('message'); $('announce').textContent = text || ''; $('messageText').textContent = text || ''; box.className = error ? 'error' : ''; clearTimeout(messageTimer); if (box.matches(':popover-open')) box.hidePopover(); if (!text) return; box.showPopover(); if (!error) messageTimer = setTimeout(() => message(''), 8000); }
-    async function api(path, options={}, retry=true) { const headers = { ...(options.body instanceof FormData ? {} : {'Content-Type':'application/json'}), ...(options.headers || {}) }; const token = localStorage.getItem('jobRadarToken'); if (token) headers.Authorization = `Bearer ${token}`; const response = await fetch(path, { ...options, headers }); const body = await response.json(); if (response.status === 401 && retry) { if (localStorage.getItem('jobRadarToken') !== token) return api(path, options, false); const entered = Date.now() - tokenDeclinedAt < 3000 ? null : window.prompt('Job Radar UI token'); if (entered) { localStorage.setItem('jobRadarToken', entered); return api(path, options, false); } tokenDeclinedAt = Date.now(); } if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`); return body; }
+    async function api(path, options={}, retry=true) { if (options.method) delete askedAt['/api/inbox-count']; const headers = { ...(options.body instanceof FormData ? {} : {'Content-Type':'application/json'}), ...(options.headers || {}) }; const token = localStorage.getItem('jobRadarToken'); if (token) headers.Authorization = `Bearer ${token}`; const response = await fetch(path, { ...options, headers }); const body = await response.json(); if (response.status === 401 && retry) { if (localStorage.getItem('jobRadarToken') !== token) return api(path, options, false); const entered = Date.now() - tokenDeclinedAt < 3000 ? null : window.prompt('Job Radar UI token'); if (entered) { localStorage.setItem('jobRadarToken', entered); return api(path, options, false); } tokenDeclinedAt = Date.now(); } if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`); return body; }
     // ---- Views, filters and the address bar ----
     const views = { inbox:'Inbox', jobs:'All jobs', applications:'Applications', automations:'Automations', add:'Add a job', market:'Skills in demand', documents:'My CV', history:'Sources' };
     const phone = matchMedia('(max-width:900px)');
     const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-    const listView = () => ['inbox','jobs'].includes(state.view);
+    const listView = (view = state.view) => ['inbox','jobs'].includes(view);
     const daysText = days => days === 0 ? 'Any date' : days === 1 ? 'Last 24 hours' : `Last ${days} days`;
     const yearsText = years => `Up to ${years} year${years === 1 ? '' : 's'}`;
     const choices = {
@@ -597,8 +599,13 @@
       if (filters.has_salary) params.set('has_salary', '1');
       return params;
     }
-    function readHash() {
-      const [name, query] = location.hash.slice(1).split('?');
+    // Drop-downs that belong to the address: parameter and element, per view.
+    const picks = { inbox:{ sort:'inboxSort' }, jobs:{ sort:'jobSort', state:'jobState', applied:'applicationState' }, applications:{ queue:'queueFilter', followup:'followupFilter' }, market:{ window:'marketWindow', role:'marketRole' } };
+    const picksOf = view => Object.entries(picks[view] || {});
+    const defaultPick = id => ([...$(id).options].find(option => option.defaultSelected) || $(id).options[0]).value;
+    function readAddress(hash = location.hash) {
+      const [name, query] = hash.slice(1).split('?');
+      const view = Object.hasOwn(views, name) ? name : 'inbox';
       const params = new URLSearchParams(query);
       const filters = {};
       if (params.get('q')?.trim()) filters.q = params.get('q').trim().slice(0, 200);
@@ -606,45 +613,141 @@
       if (choices.work.values.includes(params.get('work'))) filters.work = params.get('work');
       for (const key of ['min_fit','max_years','days']) if (/^\d{1,3}$/.test(params.get(key) || '')) filters[key] = Number(params.get(key));
       if (params.get('has_salary') === '1') filters.has_salary = true;
-      return { view: Object.hasOwn(views, name) ? name : 'inbox', filters };
+      const picked = Object.fromEntries(picksOf(view).filter(([param, id]) => [...$(id).options].some(option => option.value === params.get(param))).map(([param]) => [param, params.get(param)]));
+      const page = ['jobs','applications'].includes(view) && /^[1-9]\d{0,3}$/.test(params.get('page') || '') ? Number(params.get('page')) : 1;
+      return { view, filters, picked, page, tab:/^[a-z_-]{1,30}$/.test(params.get('tab') || '') ? params.get('tab') : '', job:params.get('job') || null, packet:params.get('packet') || null };
     }
-    const hashFor = view => { const query = ['inbox','jobs'].includes(view) ? filterParams(state.filters).toString() : ''; return `#${view}${query ? `?${query}` : ''}`; };
+    function addressFor({ view, filters, picked, page, tab, job, packet }) {
+      const params = listView(view) ? filterParams(filters) : new URLSearchParams();
+      picksOf(view).forEach(([param, id]) => { if (picked[param] != null && picked[param] !== defaultPick(id)) params.set(param, picked[param]); });
+      if (page > 1) params.set('page', page);
+      Object.entries({ tab, job, packet }).forEach(([key, value]) => { if (value) params.set(key, value); });
+      return `#${view}${String(params) && `?${params}`}`;
+    }
+    const here = () => ({ ...state, picked:Object.fromEntries(picksOf(state.view).map(([param, id]) => [param, $(id).value])) });
     // The Inbox already starts at the last 7 days, so only another period counts as a filter there.
     function fitDays(view) { if (state.filters.days === (view === 'inbox' ? 7 : 0)) delete state.filters.days; }
-    function setView(view) { if (['inbox','jobs'].includes(view)) fitDays(view); history.pushState(null, '', hashFor(view)); showView(view); }
-    function openAddress() { const { view, filters } = readHash(); if (['inbox','jobs'].includes(view)) { state.filters = filters; fitDays(view); } if ($('detailsDialog').open) $('detailsDialog').close(); showView(view); }
-    function setReading(on) { document.body.classList.toggle('reading', on); }
-    function closeSide() { $('side').classList.remove('open'); $('moreButton').setAttribute('aria-expanded', 'false'); }
-    function showView(view) {
-      if (state.view !== view) { closeSide(); toggleFilters(false); }
-      state.view = view; state.jobPage = 1; state.appPage = 1; message('');
+    function writeAddress(how = 'pushState', mark = how === 'replaceState' ? history.state : null) {
+      savePlace();
+      const address = addressFor(here());
+      if (address !== location.hash) history[how](mark, '', address);
+      rememberAddress(address);
+    }
+    function rememberAddress(address) {
+      shown = addressFor({ ...here(), job:null, packet:null });
+      places.seen[state.view] = shown;
+      if (listView()) places.seen.list = shown;
+      try { localStorage.setItem('jobRadarLast', address); } catch { /* storage is full or off */ }
+    }
+    // Opens a view as it was left; the search and filters follow from one list to the other.
+    function setView(view, job = null) {
+      const next = { ...(view === state.view ? { ...here(), page:1 } : readAddress(places.seen[view] || `#${view}`)), job, packet:null };
+      if (listView(view)) {
+        fitDays(view);
+        if (String(filterParams(next.filters)) !== String(filterParams(state.filters))) next.page = 1;
+        next.filters = state.filters;
+      }
+      const address = addressFor(next);
+      if (address !== location.hash) history.pushState(null, '', address);
+      openAddress();
+    }
+    function openAddress() {
+      savePlace();
+      const { view, filters, picked, page, tab, job, packet } = readAddress(), moved = !shown || state.view !== view;
+      if (moved) { closeSide(); toggleFilters(false); }
+      Object.assign(state, { view, page, tab, job, packet });
+      if (listView()) { state.filters = filters; fitDays(view); }
+      picksOf(view).forEach(([param, id]) => { $(id).value = picked[param] ?? defaultPick(id); });
+      const address = addressFor(here());
+      if (address !== location.hash) history.replaceState(history.state, '', address);
+      rememberAddress(address);
+      place = places.at[shown] || { tops:{}, open:{} };
+      state.selected = job || place.selected || state.selected;
+      message('');
       document.body.dataset.view = view;
       document.title = `${views[view]} · Job Radar`;
-      setReading(phone.matches && view === 'inbox' && Boolean(history.state?.reading));
+      setReading(phone.matches && view === 'inbox' && Boolean(job));
       document.querySelectorAll('nav button[data-view]').forEach(button => button.dataset.view === view ? button.setAttribute('aria-current', 'page') : button.removeAttribute('aria-current'));
       if (['inbox','jobs','add','automations'].includes(view)) $('moreButton').removeAttribute('aria-current'); else $('moreButton').setAttribute('aria-current', 'true');
       Object.keys(views).forEach(name => $(name + 'View').hidden = name !== view);
       $('finder').hidden = !listView();
       document.querySelectorAll('.own').forEach(item => item.hidden = item.dataset.for !== view);
-      if (listView()) { clearTimeout(searchTimer); $('search').value = state.filters.q || ''; $('resultCount').textContent = 'Loading…'; drawFinder(); }
+      if (listView()) { clearTimeout(searchTimer); $('search').value = state.filters.q || ''; drawFinder(); }
       if (view === 'automations') drawRule();
-      if (listView() || view === 'automations') loadOptions();
-      refresh();
+      load(moved);
+      showPanel();
     }
-    async function loadOptions() {
-      try { state.options = await api('/api/filter-options'); } catch { return; }
-      if (listView()) drawFinder();
-      if (state.view === 'automations') { drawFields($('ruleFields'), 'rule', state.rule.filters); renderAutomations(); }
+    // One choice inside the open view: filter, sort or page.
+    function choose(how) {
+      writeAddress(how);
+      if (listView()) { place = null; $('main').scrollTop = 0; $('inboxList').scrollTop = 0; }
+      load();
     }
+    function setTab(tab) { state.tab = tab; state.page = 1; writeAddress(); place = places.at[shown] || null; render(); place = null; }
+
+    // ---- What this browser tab remembers ----
+    const stored = key => { try { return JSON.parse(sessionStorage.getItem(key)) || {}; } catch { return {}; } };
+    // seen: last address of each view. at: scroll, selected job and open parts of each address.
+    const places = { seen:{}, at:{}, ...stored('jobRadarPlaces') };
+    // The last answers by request path, newest last.
+    const kept = new Map(Object.entries(stored('jobRadarKept')));
+    let shown = '', place = null;
+    function keep(path, answer) { kept.delete(path); kept.set(path, answer); if (kept.size > 40) kept.delete(kept.keys().next().value); }
+    function savePlace() {
+      // A place that is still being restored must not be saved half done.
+      if (!shown || place) return;
+      const before = places.at[shown], tops = {};
+      for (const id of ['main','inboxList','jobPane']) tops[id] = $(id).clientHeight ? $(id).scrollTop : before?.tops[id];
+      delete places.at[shown];
+      places.at[shown] = { tops, selected:state.selected, open:Object.fromEntries([...$(state.view + 'View').querySelectorAll('details[id]')].map(item => [item.id, item.open])) };
+      const addresses = Object.keys(places.at);
+      if (addresses.length > 40) delete places.at[addresses[0]];
+    }
+    function applyPlace() {
+      if (!place) return;
+      $(state.view + 'View').querySelectorAll('details[id]').forEach(item => { if (item.id in place.open) item.open = place.open[item.id]; });
+      for (const id of ['main','inboxList']) $(id).scrollTop = place.tops[id] ?? 0;
+      if (place.selected === state.selected) $('jobPane').scrollTop = place.tops.jobPane ?? 0;
+      if (place.tops.inboxList == null && state.job) document.querySelector('.job-row[aria-current=true]')?.scrollIntoView({ block:'nearest' });
+    }
+    function saveSession() {
+      savePlace();
+      let size = 0;
+      const answers = [];
+      for (const [path, answer] of [...kept].reverse()) {
+        // Post texts are long and are asked for again.
+        const text = `${JSON.stringify(path)}:${JSON.stringify(answer, (key, value) => ['description','text'].includes(key) ? undefined : value)}`;
+        if (size + text.length < 1e6) { size += text.length; answers.unshift(text); }
+      }
+      try { sessionStorage.setItem('jobRadarPlaces', JSON.stringify(places)); sessionStorage.setItem('jobRadarKept', `{${answers.join(',')}}`); } catch { sessionStorage.removeItem('jobRadarKept'); }
+    }
+    function setReading(on) { document.body.classList.toggle('reading', on); }
+    function closeSide() { $('side').classList.remove('open'); $('moreButton').setAttribute('aria-expanded', 'false'); }
     function toggleFilters(open) { $('finder').classList.toggle('open', open); $('filtersButton').setAttribute('aria-expanded', String(open)); }
-    // Rewrites a list only when it changed, and keeps keyboard focus on the same item.
+    const typing = 'input:not([type=checkbox]):focus, select:focus, textarea:focus';
+    let quiet = false;
+    // Finds the same button or link again after a redraw.
+    const markOf = item => item.id ? `#${CSS.escape(item.id)}` : [...item.attributes].filter(({ name }) => /^(data-|href$)/.test(name)).map(({ name, value }) => `[${name}="${CSS.escape(value)}"]`).join('');
+    // Rewrites a list only when it changed; keeps focus and open parts, and in a refresh nobody asked for (quiet) leaves alone what is in use.
     function put(host, html) {
-      if (host.lastHtml === html) return;
-      const id = host.contains(document.activeElement) ? document.activeElement.id : '';
-      const caret = id && document.activeElement.selectionStart;
+      if (host.lastHtml === html) return true;
+      if (quiet && host.querySelector(`${typing}, .menu[open], .outreach:not([hidden]), #skipReasons:not([hidden])`)) return false;
+      const active = host.contains(document.activeElement) ? document.activeElement : null;
+      const mark = active && markOf(active), caret = active?.selectionStart, left = host.querySelector('.table-wrap')?.scrollLeft;
+      const open = [...host.querySelectorAll('details[id]')].map(item => [item.id, item.open]);
       host.lastHtml = html; host.innerHTML = html;
-      const again = id && $(id);
+      open.forEach(([id, value]) => { if ($(id)) $(id).open = value; });
+      if (left) host.querySelector('.table-wrap')?.scrollTo(left, 0);
+      const again = mark && host.querySelector(mark);
       if (again) { again.focus({ preventScroll:true }); if (caret != null && again.setSelectionRange) again.setSelectionRange(caret, caret); }
+      return true;
+    }
+    const waitRows = `<div class="wait" aria-hidden="true">${'<span></span>'.repeat(5)}</div>`;
+    // One part of a view: grey rows until its first answer; a later failed request keeps the old answer.
+    function draw(id, part, html) {
+      const ready = Boolean(state.loaded[part]), failed = !ready && Boolean(state.failed[part]);
+      $(id).setAttribute('aria-busy', String(!ready && !failed));
+      put($(id), ready ? html() : failed ? '<div class="empty">This could not be loaded.<br><button data-action="refresh">Try again</button></div>' : waitRows);
     }
     function fieldsHtml(mode, filters) {
       const rule = mode === 'rule';
@@ -663,8 +766,8 @@
       return `${rule ? '<label class="field"><span>Words</span><input data-filter="q" id="ruleWords" maxlength="200" placeholder="Any"></label>' : ''}${menu('sources','Source',state.options.sources)}${select('work')}${menu('skills','Skills',state.options.skills)}${select('min_fit')}${select('max_years')}${select('days')}<div class="field"><span>Salary</span><label class="pill"><input type="checkbox" data-filter="has_salary"> Salary listed</label></div>`;
     }
     function drawFields(host, mode, filters) {
-      // An open menu stays as it is, so ticking several boxes is not interrupted.
-      if (host.dataset.mode !== mode || !host.querySelector('details[open]')) { host.dataset.mode = mode; put(host, fieldsHtml(mode, filters)); }
+      // A menu or field in use stays as it is, so choosing and typing are not interrupted.
+      if (host.dataset.mode !== mode || !host.querySelector(`details[open], ${typing}`)) { host.dataset.mode = mode; put(host, fieldsHtml(mode, filters)); }
       host.querySelectorAll('[data-filter]').forEach(input => {
         const value = filters[input.dataset.filter];
         if (input.dataset.filter === 'has_salary') input.toggleAttribute('data-off', value === false);
@@ -701,10 +804,10 @@
     }
     function applyFilters(filters, typing = false) {
       const hadWords = Boolean(state.filters.q);
-      state.filters = filters; state.opened = null; state.jobPage = 1; fitDays(state.view);
+      state.filters = filters; state.job = null; state.page = 1; fitDays(state.view);
+      setReading(false); drawFinder();
       // Typing one search is one step for the Back button, not one per letter.
-      history[typing && hadWords ? 'replaceState' : 'pushState'](null, '', hashFor(state.view));
-      setReading(false); drawFinder(); refresh();
+      choose(typing && hadWords ? 'replaceState' : 'pushState');
     }
     function removeFilter(key, value) {
       const filters = { ...state.filters };
@@ -714,21 +817,26 @@
       ($('filterChips').querySelector('button') || $('search')).focus();
     }
     function clearFilters() { $('search').value = ''; if (state.view === 'jobs') { $('jobState').value = 'all'; $('applicationState').value = 'all'; } applyFilters({}); if (!phone.matches) $('search').focus(); }
-    function showCount(total, shown) { const text = `${shown < total && state.view === 'inbox' ? `Showing ${shown} of ` : ''}${total} job${total === 1 ? '' : 's'}`; if ($('resultCount').textContent !== text) $('resultCount').textContent = text; }
+    function showCount(part, path, total, shown) { const text = state.loaded[part] !== path ? state.failed[part] === path ? 'Could not load jobs' : 'Loading…' : `${shown < total && state.view === 'inbox' ? `Showing ${shown} of ` : ''}${total} job${total === 1 ? '' : 's'}`; if ($('resultCount').textContent !== text) $('resultCount').textContent = text; }
     const noMatches = () => '<div class="empty">No jobs match this search and these filters.<br><button data-action="clear-filters">Clear all</button></div>';
     function jobRows(items, compact=false) {
       if (!items.length) return '<div class="empty">No jobs match these filters.</div>';
       const queueByJob = new Map(state.queue.map(item => [item.job_id, item]));
-      return `<div class="table-wrap"><table class="jobs-table"><thead><tr><th>Job</th><th>Source</th><th>State</th><th>Application</th><th>Match</th><th>Action priority</th><th>Received</th>${compact ? '' : '<th>Actions</th>'}</tr></thead><tbody>${items.map(job => { const queueItem=queueByJob.get(job.job_id); const hasDescription=typeof job.description==='string'&&job.description.trim(); return `<tr><td class="job-cell">${hasUrl(job) ? `<a class="job-title" href="${esc(job.job_url)}" target="_blank" rel="noopener">${esc(job.title || 'Untitled role')}</a>` : `<span class="job-title">${esc(job.title || 'Untitled role')}</span>`}<small>${esc(job.company || 'Unknown company')}</small><br><small>${esc([job.city,job.state].filter(Boolean).join(', ') || (job.is_remote ? 'Remote' : 'Location not listed'))}</small><br><small class="description-status ${hasDescription ? '' : 'muted'}">${hasDescription ? 'Description saved' : 'No description saved'}</small></td><td data-label="Source">${esc(sourceName(job.site))}</td><td data-label="State"><span class="chip ${esc(job.status)}">${esc(job.status)}</span><br><small>${esc(job.triage_status || 'unreviewed')}</small></td><td data-label="Application">${job.application_status ? `<span class="chip ${esc(job.application_status)}">${esc(job.application_status)}</span>${due(job) ? '<br><small class="muted">follow-up due</small>' : ''}` : '<span class="muted">Not applied</span>'}</td><td data-label="Match">${job.match_score == null ? '—' : `<strong>${esc(job.match_score)}</strong>`}<br><small>${esc(reasonsList(job).slice(0,2).join(', '))}</small></td><td data-label="Priority">${job.action_priority == null ? '—' : `<strong>${esc(job.action_priority)}</strong>`}<br><small>${esc(textList(job.action_reasons).slice(0,2).join(', '))}</small></td><td data-label="Received">${esc(dateText(job.first_seen_at))}</td>${compact ? '' : `<td><div class="actions"><button data-action="details" data-id="${esc(job.job_id)}">Details</button>${job.application_status ? '' : `<button data-action="inbox-applied" data-id="${esc(job.job_id)}">I applied</button>`}${queueItem ? `<span class="chip ${esc(queueItem.status)}">Queue: ${esc(queueItem.status)}</span>` : `<button data-action="triage-apply" data-id="${esc(job.job_id)}">Prepare application</button>`}${job.application_status ? `<select data-action="status" data-id="${esc(job.job_id)}" aria-label="Application status"><option value="">Status…</option>${statuses.map(status => `<option value="${status}" ${status === job.application_status ? 'selected' : ''}>${status}</option>`).join('')}</select><button data-action="contact" data-id="${esc(job.job_id)}">Contacted</button>` : ''}<button data-action="active" data-id="${esc(job.job_id)}">${job.is_active ? 'Deactivate' : 'Activate'}</button></div></td>`}</tr>`; }).join('')}</tbody></table></div>`;
+      return `<div class="table-wrap"><table class="jobs-table"><thead><tr><th>Job</th><th>Source</th><th>State</th><th>Application</th><th>Match</th><th>Action priority</th><th>Received</th>${compact ? '' : '<th>Actions</th>'}</tr></thead><tbody>${items.map(job => { const queueItem=queueByJob.get(job.job_id); return `<tr><td class="job-cell">${hasUrl(job) ? `<a class="job-title" href="${esc(job.job_url)}" target="_blank" rel="noopener">${esc(job.title || 'Untitled role')}</a>` : `<span class="job-title">${esc(job.title || 'Untitled role')}</span>`}<small>${esc(job.company || 'Unknown company')}</small><br><small>${esc([job.city,job.state].filter(Boolean).join(', ') || (job.is_remote ? 'Remote' : 'Location not listed'))}</small><br><small class="description-status ${job.has_description ? '' : 'muted'}">${job.has_description ? 'Description saved' : 'No description saved'}</small></td><td data-label="Source">${esc(sourceName(job.site))}</td><td data-label="State"><span class="chip ${esc(job.status)}">${esc(job.status)}</span><br><small>${esc(job.triage_status || 'unreviewed')}</small></td><td data-label="Application">${job.application_status ? `<span class="chip ${esc(job.application_status)}">${esc(job.application_status)}</span>${due(job) ? '<br><small class="muted">follow-up due</small>' : ''}` : '<span class="muted">Not applied</span>'}</td><td data-label="Match">${job.match_score == null ? '—' : `<strong>${esc(job.match_score)}</strong>`}<br><small>${esc(reasonsList(job).slice(0,2).join(', '))}</small></td><td data-label="Priority">${job.action_priority == null ? '—' : `<strong>${esc(job.action_priority)}</strong>`}<br><small>${esc(textList(job.action_reasons).slice(0,2).join(', '))}</small></td><td data-label="Received">${esc(dateText(job.first_seen_at))}</td>${compact ? '' : `<td><div class="actions"><button data-action="details" data-id="${esc(job.job_id)}">Details</button>${job.application_status ? '' : `<button data-action="inbox-applied" data-id="${esc(job.job_id)}">I applied</button>`}${queueItem ? `<span class="chip ${esc(queueItem.status)}">Queue: ${esc(queueItem.status)}</span>` : `<button data-action="triage-apply" data-id="${esc(job.job_id)}">Prepare application</button>`}${job.application_status ? `<select data-action="status" data-id="${esc(job.job_id)}" aria-label="Application status"><option value="">Status…</option>${statuses.map(status => `<option value="${status}" ${status === job.application_status ? 'selected' : ''}>${status}</option>`).join('')}</select><button data-action="contact" data-id="${esc(job.job_id)}">Contacted</button>` : ''}<button data-action="active" data-id="${esc(job.job_id)}">${job.is_active ? 'Deactivate' : 'Activate'}</button></div></td>`}</tr>`; }).join('')}</tbody></table></div>`;
     }
     function paginate(items, page) { const pages = Math.max(1, Math.ceil(items.length / state.pageSize)); const current = Math.min(page, pages); return { page: current, pages, rows: items.slice((current-1)*state.pageSize, current*state.pageSize) }; }
-    function pager(target, page, pages, total) { $(target).innerHTML = `<span>${total ? `Page ${page} of ${pages} · ${total} item${total === 1 ? '' : 's'}` : 'No items'}</span><span class="buttons"><button data-page="prev" ${page <= 1 ? 'disabled' : ''}>Previous</button><button data-page="next" ${page >= pages ? 'disabled' : ''}>Next</button></span>`; }
-    function renderJobs() { const pages=Math.max(1,Math.ceil(state.jobTotal/state.pageSize)); state.jobPage=Math.min(state.jobPage,pages); showCount(state.jobTotal,state.jobs.length); $('jobsTable').innerHTML=!state.jobs.length&&filtered()?noMatches():jobRows(state.jobs); pager('jobsPager',state.jobPage,pages,state.jobTotal); }
+    function pager(target, page, pages, total) { put($(target), `<span>${total ? `Page ${page} of ${pages} · ${total} item${total === 1 ? '' : 's'}` : 'No items'}</span><span class="buttons"><button data-page="prev" ${page <= 1 ? 'disabled' : ''}>Previous</button><button data-page="next" ${page >= pages ? 'disabled' : ''}>Next</button></span>`); }
+    function renderJobs() {
+      state.pages = Math.max(1, Math.ceil(state.jobTotal / state.pageSize));
+      showCount('page', jobsPath(), state.jobTotal, state.jobs.length);
+      draw('jobsTable', 'page', () => state.page > state.pages ? waitRows : !state.jobs.length && filtered() ? noMatches() : jobRows(state.jobs));
+      if (state.loaded.page) pager('jobsPager', Math.min(state.page, state.pages), state.pages, state.jobTotal); else put($('jobsPager'), '');
+    }
     const ageHours = job => (Date.now() - new Date(job.date_posted || job.first_seen_at).getTime()) / 3600000;
     const ageText = hours => hours < 1 ? `${Math.max(1, Math.round(hours * 60))}m` : hours < 48 ? `${Math.floor(hours)}h` : `${Math.floor(hours / 24)}d`;
     const sourceNames = { linkedin:'LinkedIn', indeed:'Indeed', hirist:'Hirist', cutshort:'Cutshort', hn_whos_hiring:'Hacker News', ats_apis:'Company career pages', himalayas:'Himalayas', remoteok:'RemoteOK', jobicy:'Jobicy', weworkremotely:'We Work Remotely', manual:'Added by you', ats:'Company career pages', linkedin_details:'LinkedIn descriptions', naukri:'Naukri', google:'Google Jobs', discovery:'Company discovery' };
     const sourceName = site => sourceNames[site] || String(site || 'Unknown').replace(/^ats:(.)/, (_, letter) => letter.toUpperCase());
-    const place = job => { const text = [job.city, job.is_remote ? 'Remote' : null].filter(Boolean).join(', '); return text.length > 80 ? `${text.slice(0, 80)}…` : text || 'Location not listed'; };
+    const placeText = job => { const text = [job.city, job.is_remote ? 'Remote' : null].filter(Boolean).join(', '); return text.length > 80 ? `${text.slice(0, 80)}…` : text || 'Location not listed'; };
     const skipReasons = { seniority:'Too senior', experience:'Too many years', stack:'Wrong stack', location:'Location', compensation:'Pay', company:'Company', other:'Other' };
     function renderUnfinished() {
       const { items, total } = state.unfinished;
@@ -737,14 +845,23 @@
       put($('unfinishedList'), items.map(job => { const id = esc(job.job_id), title = esc(job.title || 'Untitled role'); return `<li><span><span class="chip">${job.packet_id ? 'Prepared' : 'Saved'}</span> <b>${title}</b> <span class="muted">${esc(job.company || 'Unknown company')}</span></span>${hasUrl(job) ? `<a href="${esc(job.job_url)}" target="_blank" rel="noopener" aria-label="Open posting: ${title}">Open posting</a>` : ''}${job.packet_id ? `<button data-action="open-packet" data-packet="${esc(job.packet_id)}" aria-label="View application: ${title}">View application</button>` : ''}<button data-action="inbox-applied" data-id="${id}" aria-label="I applied: ${title}">I applied</button><button data-action="unfinished-remove" data-id="${id}" aria-label="Remove: ${title}">Remove</button></li>`; }).join(''));
     }
     function renderInbox() {
-      const items = state.today;
+      const items = state.today, list = $('inboxList');
       renderUnfinished();
-      showCount(state.todayTotal, items.length);
-      if (!items.some(job => job.job_id === state.selected)) state.selected = items[0]?.job_id ?? null;
-      $('inboxPanes').classList.toggle('clear', !items.length);
-      if (!items.length) setReading(false);
-      put($('inboxList'), items.map(job => { const hours = ageHours(job); return `<button class="job-row" id="row-${esc(job.job_id)}" data-action="select" data-id="${esc(job.job_id)}" aria-current="${job.job_id === state.selected}"><b>${esc(job.title || 'Untitled role')}</b><span class="age ${hours < 3 ? 'hot' : hours < 24 ? 'warm' : ''}">${ageText(hours)}</span><span class="where">${esc(job.company || 'Unknown company')} · ${esc(place(job))}</span><span class="end">${fitBadge(job)}<span>${esc(sourceName(job.site))}</span></span></button>`; }).join('') || (filtered() ? noMatches() : '<div class="empty">Inbox clear. New matches appear here after the next search.</div>'));
+      showCount('today', todayPath(), state.todayTotal, items.length);
+      $('inboxPanes').classList.toggle('clear', Boolean(state.loaded.today) && !items.length);
+      if (state.loaded.today && !items.length) setReading(false);
+      // New jobs on top must not move the rows that are being read.
+      const top = list.scrollTop && [...list.children].find(row => row.id && row.offsetTop + row.offsetHeight > list.offsetTop + list.scrollTop), at = top?.offsetTop;
+      draw('inboxList', 'today', () => items.map(job => { const hours = ageHours(job); return `<button class="job-row" id="row-${esc(job.job_id)}" data-action="select" data-id="${esc(job.job_id)}" aria-current="${job.job_id === state.selected}"><b>${esc(job.title || 'Untitled role')}</b><span class="age ${hours < 3 ? 'hot' : hours < 24 ? 'warm' : ''}">${ageText(hours)}</span><span class="where">${esc(job.company || 'Unknown company')} · ${esc(placeText(job))}</span><span class="end">${fitBadge(job)}<span>${esc(sourceName(job.site))}</span></span></button>`; }).join('') || (filtered() ? noMatches() : '<div class="empty">Inbox clear. New matches appear here after the next search.</div>'));
+      if (top && $(top.id)) list.scrollTop += $(top.id).offsetTop - at;
       renderPane(items.find(job => job.job_id === state.selected));
+    }
+    // The selected job stays; when it is gone, the one that followed it takes its place.
+    function pickJob(before) {
+      const at = before.findIndex(job => job.job_id === state.selected);
+      const near = [state.selected, ...(at < 0 ? [] : [...before.slice(at + 1), ...before.slice(0, at).reverse()].map(job => job.job_id))];
+      state.selected = near.find(id => state.today.some(job => job.job_id === id)) ?? state.today[0]?.job_id ?? null;
+      if (state.job && state.job !== state.selected) { state.job = state.selected; writeAddress('replaceState'); }
     }
     const fitBadge = job => job.match_score == null ? '' : `<span class="fit ${job.match_score >= 14 ? 'high' : ''}">Fit ${esc(job.match_score)}</span>`;
     function whyHtml(job) {
@@ -773,44 +890,77 @@
     }
     function renderPane(job) {
       const pane = $('jobPane');
-      if (!job) { pane.dataset.id = ''; put(pane, ''); return; }
+      if (!job) { pane.dataset.id = ''; pane.dataset.key = ''; put(pane, state.today.length || (!state.loaded.today && !state.failed.today) ? waitRows : ''); return; }
       const id = esc(job.job_id);
       const manual = state.imports.find(item => item.job_id === job.job_id);
       const why = whyHtml(job);
       // Refreshes keep the open job in place so reading is not interrupted.
-      const key = [job.job_id, job.title, job.company, job.job_url, job.city, job.match_score, moneyText(job), job.description, manual?.warning, job.opportunity_reasons, why].join('|');
-      if (pane.dataset.key === key && pane.dataset.id === job.job_id) return;
+      const key = [job.job_id, job.title, job.company, job.job_url, job.city, job.match_score, moneyText(job), manual?.warning, job.opportunity_reasons, why].join('|');
+      if (pane.dataset.key === key) { drawText(job); return; }
       const sameJob = pane.dataset.id === job.job_id;
       const scroll = sameJob ? pane.scrollTop : 0;
-      pane.dataset.key = key; pane.dataset.id = job.job_id;
       const chips = [job.is_remote ? 'Remote' : job.is_remote === false ? 'On-site' : '', job.required_experience ? `Asks ${job.required_experience} year${job.required_experience === 1 ? '' : 's'}` : '', job.applicants ? `${job.applicants} applicants` : '', reposted(job) ? 'Reposted' : ''].filter(Boolean);
-      put(pane, `<button class="plain back phone" data-action="back">‹ Back to list</button><h2>${esc(job.title || 'Untitled role')}</h2><p class="sub">${esc([job.company || 'Unknown company', job.city || (job.is_remote ? '' : 'Location not listed'), sourceName(job.site), `Posted within ${ageText(ageHours(job))}`].filter(Boolean).join(' · '))}</p><div class="chips">${chips.map(chip => `<span class="chip">${esc(chip)}</span>`).join('')}<span class="fit ${job.match_score >= 14 ? 'high' : ''}" style="padding:3px 9px;font-size:13px">Fit ${esc(job.match_score ?? '–')}</span><span class="chip ${moneyText(job) ? '' : 'muted'}">${esc(moneyText(job) || 'Salary not listed')}</span></div>${manual?.warning ? `<div class="callout warn"><strong>You added this job.</strong> Note: ${esc(manual.warning)}</div>` : ''}${cautions(job).length ? `<div class="callout warn"><strong>Check before you reply.</strong> This post ${esc(cautions(job).join('; '))}.</div>` : ''}${why}<div class="buttons">${hasUrl(job) ? `<a class="primary" id="openJob" href="${esc(job.job_url)}" target="_blank" rel="noopener">Open posting<kbd>o</kbd></a>` : ''}<button data-action="triage-apply" data-id="${id}">Prepare application<kbd>p</kbd></button><button data-action="outreach" data-id="${id}">Message hiring team<kbd>m</kbd></button><button data-action="triage-save" data-id="${id}">Save<kbd>s</kbd></button><button data-action="inbox-skip" data-id="${id}">Skip<kbd>x</kbd></button><button data-action="inbox-applied" data-id="${id}">I applied<kbd>a</kbd></button></div><div class="outreach" hidden></div><div class="buttons" id="skipReasons" role="group" aria-label="Why skip it?" hidden>${Object.entries(skipReasons).map(([reason, label]) => `<button data-action="skip-reason" data-reason="${reason}" data-id="${id}">${label}</button>`).join('')}</div><h3 class="sr">Job description</h3><div class="prose">${proseHtml(job.description) || '<p class="muted">This source did not provide a description. Open the posting to read it.</p>'}</div>`);
+      const drawn = put(pane, `<button class="plain back phone" data-action="back">‹ Back to list</button><h2>${esc(job.title || 'Untitled role')}</h2><p class="sub">${esc([job.company || 'Unknown company', job.city || (job.is_remote ? '' : 'Location not listed'), sourceName(job.site), `Posted within ${ageText(ageHours(job))}`].filter(Boolean).join(' · '))}</p><div class="chips">${chips.map(chip => `<span class="chip">${esc(chip)}</span>`).join('')}<span class="fit ${job.match_score >= 14 ? 'high' : ''}" style="padding:3px 9px;font-size:13px">Fit ${esc(job.match_score ?? '–')}</span><span class="chip ${moneyText(job) ? '' : 'muted'}">${esc(moneyText(job) || 'Salary not listed')}</span></div>${manual?.warning ? `<div class="callout warn"><strong>You added this job.</strong> Note: ${esc(manual.warning)}</div>` : ''}${cautions(job).length ? `<div class="callout warn"><strong>Check before you reply.</strong> This post ${esc(cautions(job).join('; '))}.</div>` : ''}${why}<div class="buttons">${hasUrl(job) ? `<a class="primary" id="openJob" href="${esc(job.job_url)}" target="_blank" rel="noopener">Open posting<kbd>o</kbd></a>` : ''}<button data-action="triage-apply" data-id="${id}">Prepare application<kbd>p</kbd></button><button data-action="outreach" data-id="${id}">Message hiring team<kbd>m</kbd></button><button data-action="triage-save" data-id="${id}">Save<kbd>s</kbd></button><button data-action="inbox-skip" data-id="${id}">Skip<kbd>x</kbd></button><button data-action="inbox-applied" data-id="${id}">I applied<kbd>a</kbd></button></div><div class="outreach" hidden></div><div class="buttons" id="skipReasons" role="group" aria-label="Why skip it?" hidden>${Object.entries(skipReasons).map(([reason, label]) => `<button data-action="skip-reason" data-reason="${reason}" data-id="${id}">${label}</button>`).join('')}</div><h3 class="sr">Job description</h3><div class="prose" id="jobText"></div>`);
+      if (!drawn) return;
+      pane.dataset.key = key; pane.dataset.id = job.job_id;
+      drawText(job);
       pane.scrollTop = scroll;
     }
+    // The last 30 full jobs; the lists come without descriptions.
+    const fullJobs = new Map();
+    function loadJob(id, fresh = false) {
+      let entry = fresh ? null : fullJobs.get(id);
+      if (!entry) {
+        entry = {};
+        entry.asked = api(`/api/jobs/${encodeURIComponent(id)}`).then(job => entry.job = job);
+        entry.asked.catch(() => { if (fullJobs.get(id) === entry) fullJobs.delete(id); });
+      }
+      fullJobs.delete(id); fullJobs.set(id, entry);
+      if (fullJobs.size > 30) fullJobs.delete(fullJobs.keys().next().value);
+      return entry.asked;
+    }
+    async function drawText(job) {
+      const host = $('jobText'), show = (html, busy = false) => { host.setAttribute('aria-busy', String(busy)); put(host, html); };
+      let full = job.has_description === false ? {} : fullJobs.get(job.job_id)?.job;
+      if (!full) {
+        show(waitRows, true);
+        try { full = await loadJob(job.job_id); } catch { show('<p class="muted">The description could not be loaded. <button data-action="refresh">Try again</button></p>'); return; }
+        if (!host.isConnected) return;
+      }
+      show(proseHtml(full.description) || '<p class="muted">This source did not provide a description. Open the posting to read it.</p>');
+      applyPlace();
+      if (!loading) place = null;
+      const next = state.today[state.today.findIndex(item => item.job_id === job.job_id) + 1];
+      if (next && next.has_description !== false && !fullJobs.has(next.job_id)) (window.requestIdleCallback || setTimeout)(() => loadJob(next.job_id).catch(() => {}));
+    }
     function selectJob(id) {
-      state.selected = id; renderInbox();
+      const reading = phone.matches && !document.body.classList.contains('reading');
+      place = null; state.selected = state.job = id;
+      writeAddress(reading ? 'pushState' : 'replaceState', reading ? { reading:true } : history.state);
+      renderInbox();
       const job = state.today.find(item => item.job_id === id);
       $('announce').textContent = job ? `${job.title}, ${job.company || 'Unknown company'}` : '';
-      if (phone.matches) { if (!document.body.classList.contains('reading')) history.pushState({ reading:true }, '', location.hash); setReading(true); $('jobPane').focus(); }
+      if (phone.matches) { setReading(true); $('jobPane').focus(); }
       document.querySelector('.job-row[aria-current=true]')?.scrollIntoView({ block:'nearest' });
     }
-    async function decide(id, path, options, done) { const index = state.today.findIndex(job => job.job_id === id); try { await api(`/api/jobs/${encodeURIComponent(id)}${path}`, options); state.today = state.today.filter(job => job.job_id !== id); if (index >= 0) state.todayTotal -= 1; if (state.selected === id) state.selected = (state.today[index] || state.today[index - 1])?.job_id ?? null; message(done); if (state.view === 'inbox') renderInbox(); await refresh(); } catch (error) { message(error.message, true); } }
-    // Shows one job from another view: in the Inbox when it is still open there, otherwise in a dialog.
-    async function openJob(id, title) {
-      try {
-        const query = new URLSearchParams({ q:title, limit:'50', sort:'newest' });
-        const job = (await api(`/api/today?${query}`)).items.find(item => item.job_id === id);
-        if (job) {
-          state.filters = {}; state.today = [job]; state.selected = id; state.opened = id;
-          setView('inbox');
-          if (phone.matches) selectJob(id);
-          return;
-        }
-        const found = (await api(`/api/jobs?${new URLSearchParams({ q:title, limit:'250' })}`)).items.find(item => item.job_id === id);
-        if (!found) { message('This job is no longer stored.', true); return; }
-        state.jobs = [found]; showDetails(found);
-      } catch (error) { message(error.message, true); }
+    async function decide(id, path, options, done) { try { await api(`/api/jobs/${encodeURIComponent(id)}${path}`, options); forgetJob(id); message(done); if (state.view === 'inbox') renderInbox(); await refresh(); } catch (error) { message(error.message, true); } }
+    // A decided job leaves every kept Inbox list at once.
+    function forgetJob(id) {
+      const without = items => items.filter(job => job.job_id !== id), before = state.today;
+      for (const [path, answer] of kept) if (path.startsWith('/api/today') && without(answer.items).length < answer.items.length) kept.set(path, { ...answer, items:without(answer.items), total:answer.total - 1 });
+      state.today = without(before); state.todayTotal -= before.length - state.today.length;
+      if (state.view === 'inbox') pickJob(before);
     }
+    const undecided = job => !job.application_status && !job.triage_status;
+    // The job in the address stays in the Inbox when newer jobs push it off the list; "I applied" must still mean that job.
+    async function withOpenJob(answer) {
+      const id = state.job, listed = state.today.find(job => job.job_id === id);
+      if (!id || answer.items.some(job => job.job_id === id)) return answer;
+      const job = listed && id === state.opened ? listed : await loadJob(id, true).then(full => undecided(full) ? listed || full : null, () => null);
+      return job ? { ...answer, items:[job, ...answer.items], total:Math.max(answer.total ?? 0, answer.items.length + 1) } : answer;
+    }
+    // Shows one job from another view: in the Inbox when it is still open there, otherwise in the pop-up.
+    async function openJob(id) { try { if (undecided(await loadJob(id, true))) { state.filters = {}; setView('inbox', id); } else openPanel({ job:id }); } catch (error) { message(error.message, true); } }
     const applied = id => decide(id, '/submitted', { method:'POST', body:JSON.stringify({ channel:'cold' }) }, 'Marked as applied. Follow-up reminders are on.');
     const skip = (id, reason) => decide(id, '/triage', { method:'PATCH', body:JSON.stringify({ decision:'reject', reason }) }, reason === 'company' ? 'Skipped. Jobs from this company will rank lower.' : 'Skipped.');
     async function copyText(text) { try { await navigator.clipboard.writeText(text); message('Copied. Add your name before you send it.'); } catch { message('Copying was blocked. Select the text and copy it.', true); } }
@@ -826,54 +976,96 @@
         panel.hidden = false;
       } catch (error) { message(error.message, true); } finally { button.disabled = false; }
     }
-    function renderPulse() { const health = state.health || {}; const hours = health.last_completed_at ? (Date.now() - new Date(health.last_completed_at).getTime()) / 3600000 : Infinity; const bad = hours > 2; $('pulse').className = 'pulse' + (bad ? ' bad' : ''); $('moreAlarm').hidden = !bad; $('pulse').textContent = hours === Infinity ? 'No search has completed yet' : bad ? `Searches have stopped. Last one finished ${ageText(hours)} ago.` : `Last searched ${ageText(hours)} ago`; }
-    function renderSources() { $('emailState').textContent = state.health?.email_configured ? 'Email alerts are on.' : 'Email alerts are off. Add JOB_RADAR_SMTP_USER and JOB_RADAR_SMTP_PASSWORD to .env to turn them on.'; $('sourcesTable').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Source</th><th>Last check</th><th>Returned</th><th>State</th></tr></thead><tbody>${state.sources.map(item => { const old = Date.now() - new Date(item.updated_at).getTime() > 86400000; const waiting = item.blocked_until && new Date(item.blocked_until) > new Date(); const kind = waiting || old ? 'wait' : item.consecutive_failures ? 'bad' : ''; const label = old ? 'Not in use' : waiting ? `Asked us to slow down. Resumes ${dateText(item.blocked_until)}` : item.consecutive_failures ? `Failed ${item.consecutive_failures} times: ${item.last_status}` : 'Working'; return `<tr><td><span class="status-dot ${kind}"></span>${esc(sourceName(item.provider))}</td><td>${esc(dateText(item.updated_at))}</td><td>${esc(item.last_result_count ?? '–')}</td><td>${esc(label)}</td></tr>`; }).join('')}</tbody></table></div>`; }
-    function renderMarket() { const marketData=state.market||{items:[]}; $('marketCards').innerHTML=[['Jobs',marketData.jobs||0],['Companies',marketData.companies||0],['Descriptions',marketData.described_jobs||0],['Coverage',`${(Number(marketData.description_coverage||0)*100).toFixed(1)}%`],['Matched',marketData.matched_jobs||0]].map(([label,value])=>`<div class="card"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join(''); const items=marketData.items||[]; $('marketSkills').innerHTML=items.length?`<div class="table-wrap"><table><thead><tr><th>Skill</th><th>Category</th><th>Type</th><th>Postings</th><th>Companies</th><th>Frequency</th></tr></thead><tbody>${items.map(item=>`<tr><td><strong>${esc(item.term)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.requirement_type)}</td><td>${esc(item.postings)}</td><td>${esc(item.companies)}</td><td>${esc((Number(item.posting_frequency)*100).toFixed(1))}%</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No complete descriptions in this market window yet.</div>'; }
-    function renderFunnel() { const m=state.funnel||{}; $('funnelMetrics').innerHTML=`<div class="detail-grid"><div><span class="muted">Qualified screens (7d)</span><strong>${esc(m.qualified_screens_7d||0)}</strong></div><div><span class="muted">Triage completion</span><strong>${esc((Number(m.triage_completion_rate||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Application → screen</span><strong>${esc((Number(m.application_to_screen_conversion||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Screen → technical</span><strong>${esc((Number(m.screen_to_technical_conversion||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Technical → final</span><strong>${esc((Number(m.technical_to_final_conversion||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Final → offer</span><strong>${esc((Number(m.final_to_offer_conversion||0)*100).toFixed(1))}%</strong></div></div>`; }
-    function renderQueue() { const filter=$('queueFilter').value; const items=filter==='all' ? state.queue : state.queue.filter(item=>item.status===filter); if(!items.length){$('applicationQueueTable').innerHTML='<div class="empty">No applications match this queue state.</div>';return;} $('applicationQueueTable').innerHTML=`<div class="table-wrap"><table><thead><tr><th>Job</th><th>Status</th><th>Priority</th><th>Source</th><th>Attempts</th><th>Available</th><th>Issue</th><th>Actions</th></tr></thead><tbody>${items.map(item=>`<tr><td class="job-cell"><strong>${esc(item.title||'Untitled role')}</strong><br><small>${esc(item.company||'Unknown company')}</small></td><td><span class="chip ${esc(item.status)}">${esc(item.status)}</span></td><td>${esc(item.priority)}</td><td>${esc(item.source)}</td><td>${esc(item.attempts)}</td><td>${esc(dateText(item.available_at))}</td><td><small>${esc(item.last_error||'—')}</small></td><td>${['needs_review','failed','cancelled'].includes(item.status)?`<button data-action="retry-queue" data-id="${esc(item.job_id)}">Retry</button>`:'—'}</td></tr>`).join('')}</tbody></table></div>`; }
-    function renderApplications() { renderFunnel(); renderQueue(); let items = [...state.applications]; const filter = $('followupFilter').value; if (filter === 'due') items = items.filter(due); if (filter === 'active') items = items.filter(job => !['rejected','withdrawn','offer','ghosted'].includes(job.application_status)); items.sort((a,b) => Number(due(b))-Number(due(a)) || String(b.applied_at||'').localeCompare(String(a.applied_at||''))); const page = paginate(items, state.appPage); state.appPage = page.page; $('applicationsTable').innerHTML = jobRows(page.rows); pager('applicationsPager', page.page, page.pages, items.length); }
+    function renderPulse() { const health = state.health; if (!health) return; const hours = health.last_completed_at ? (Date.now() - new Date(health.last_completed_at).getTime()) / 3600000 : Infinity; const bad = hours > 2; $('pulse').className = 'pulse' + (bad ? ' bad' : ''); $('moreAlarm').hidden = !bad; $('pulse').textContent = hours === Infinity ? 'No search has completed yet' : bad ? `Searches have stopped. Last one finished ${ageText(hours)} ago.` : `Last searched ${ageText(hours)} ago`; }
+    function renderSources() { $('emailState').textContent = !state.health ? '' : state.health.email_configured ? 'Email alerts are on.' : 'Email alerts are off. Add JOB_RADAR_SMTP_USER and JOB_RADAR_SMTP_PASSWORD to .env to turn them on.'; draw('sourcesTable', 'sources', () => `<div class="table-wrap"><table><thead><tr><th>Source</th><th>Last check</th><th>Returned</th><th>State</th></tr></thead><tbody>${state.sources.map(item => { const old = Date.now() - new Date(item.updated_at).getTime() > 86400000; const waiting = item.blocked_until && new Date(item.blocked_until) > new Date(); const kind = waiting || old ? 'wait' : item.consecutive_failures ? 'bad' : ''; const label = old ? 'Not in use' : waiting ? `Asked us to slow down. Resumes ${dateText(item.blocked_until)}` : item.consecutive_failures ? `Failed ${item.consecutive_failures} times: ${item.last_status}` : 'Working'; return `<tr><td><span class="status-dot ${kind}"></span>${esc(sourceName(item.provider))}</td><td>${esc(dateText(item.updated_at))}</td><td>${esc(item.last_result_count ?? '–')}</td><td>${esc(label)}</td></tr>`; }).join('')}</tbody></table></div>`); }
+    function renderMarket() { const marketData=state.market||{items:[]}; draw('marketCards','market',()=>[['Jobs',marketData.jobs||0],['Companies',marketData.companies||0],['Descriptions',marketData.described_jobs||0],['Coverage',`${(Number(marketData.description_coverage||0)*100).toFixed(1)}%`],['Matched',marketData.matched_jobs||0]].map(([label,value])=>`<div class="card"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('')); const items=marketData.items||[]; draw('marketSkills','market',()=>items.length?`<div class="table-wrap"><table><thead><tr><th>Skill</th><th>Category</th><th>Type</th><th>Postings</th><th>Companies</th><th>Frequency</th></tr></thead><tbody>${items.map(item=>`<tr><td><strong>${esc(item.term)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.requirement_type)}</td><td>${esc(item.postings)}</td><td>${esc(item.companies)}</td><td>${esc((Number(item.posting_frequency)*100).toFixed(1))}%</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No complete descriptions in this market window yet.</div>'); }
+    function renderFunnel() { const m=state.funnel||{}; draw('funnelMetrics','funnel',()=>`<div class="detail-grid"><div><span class="muted">Qualified screens (7d)</span><strong>${esc(m.qualified_screens_7d||0)}</strong></div><div><span class="muted">Triage completion</span><strong>${esc((Number(m.triage_completion_rate||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Application → screen</span><strong>${esc((Number(m.application_to_screen_conversion||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Screen → technical</span><strong>${esc((Number(m.screen_to_technical_conversion||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Technical → final</span><strong>${esc((Number(m.technical_to_final_conversion||0)*100).toFixed(1))}%</strong></div><div><span class="muted">Final → offer</span><strong>${esc((Number(m.final_to_offer_conversion||0)*100).toFixed(1))}%</strong></div></div>`); }
+    function renderQueue() { const filter=$('queueFilter').value; const items=filter==='all' ? state.queue : state.queue.filter(item=>item.status===filter); draw('applicationQueueTable','queue',()=>!items.length?'<div class="empty">No applications match this queue state.</div>':`<div class="table-wrap"><table><thead><tr><th>Job</th><th>Status</th><th>Priority</th><th>Source</th><th>Attempts</th><th>Available</th><th>Issue</th><th>Actions</th></tr></thead><tbody>${items.map(item=>`<tr><td class="job-cell"><strong>${esc(item.title||'Untitled role')}</strong><br><small>${esc(item.company||'Unknown company')}</small></td><td><span class="chip ${esc(item.status)}">${esc(item.status)}</span></td><td>${esc(item.priority)}</td><td>${esc(item.source)}</td><td>${esc(item.attempts)}</td><td>${esc(dateText(item.available_at))}</td><td><small>${esc(item.last_error||'—')}</small></td><td>${['needs_review','failed','cancelled'].includes(item.status)?`<button data-action="retry-queue" data-id="${esc(item.job_id)}">Retry</button>`:'—'}</td></tr>`).join('')}</tbody></table></div>`); }
+    function renderApplications() { renderFunnel(); renderQueue(); let items = [...state.applications]; const filter = $('followupFilter').value; if (filter === 'due') items = items.filter(due); if (filter === 'active') items = items.filter(job => !['rejected','withdrawn','offer','ghosted'].includes(job.application_status)); items.sort((a,b) => Number(due(b))-Number(due(a)) || String(b.applied_at||'').localeCompare(String(a.applied_at||''))); const page = paginate(items, state.page); state.pages = page.pages; draw('applicationsTable', 'applications', () => jobRows(page.rows)); if (state.loaded.applications) pager('applicationsPager', page.page, page.pages, items.length); else put($('applicationsPager'), ''); }
     function renderHistoryTable(items, type) { if (!items.length) return '<div class="empty">No history yet.</div>'; const headers = type === 'runs' ? ['Run','Started','Mode','Result','Counts'] : ['Trigger','Requested','Started','Completed','Result']; return `<div class="table-wrap"><table><thead><tr>${headers.map(header => `<th>${header}</th>`).join('')}</tr></thead><tbody>${items.map(item => type === 'runs' ? `<tr><td>#${esc(item.run_id)}</td><td>${esc(dateText(item.started_at))}</td><td>${esc(item.mode)}</td><td><span class="chip ${esc(item.status)} run-status">${esc(item.status)}</span>${item.error ? `<br><small class="muted">${esc(item.error)}</small>` : ''}</td><td>scraped ${esc(item.scraped_count)} · matched ${esc(item.matched_count)} · new alerts ${esc(item.new_count)} · sent jobs ${esc(item.sent_count)} · deferred ${esc(item.deferred_count || 0)}</td></tr>` : `<tr><td>#${esc(item.trigger_id)}</td><td>${esc(dateText(item.requested_at))}</td><td>${esc(dateText(item.started_at))}</td><td>${esc(dateText(item.completed_at))}</td><td><span class="chip ${esc(item.status)} run-status">${esc(item.status)}</span>${item.error ? `<br><small class="muted">${esc(item.error)}</small>` : ''}</td></tr>`).join('')}</tbody></table></div>`; }
-    function renderProfile() { const cv=state.profile; $('cvProfile').hidden=!cv; if(!cv)return; const line=(label,values)=>`<p><strong>${label}:</strong> ${values.length?values.map(value=>`<span class="chip">${esc(value)}</span>`).join(' '):'<span class="muted">none found</span>'}</p>`; $('cvProfile').innerHTML=`<h3>What Job Radar reads from your CV</h3><p><strong>File:</strong> ${cv.file_name?`${esc(cv.file_name)} <small class="muted">${cv.source==='uploaded'?'uploaded here':'from the settings file'} · ${esc(dateText(cv.updated_at))}</small>`:'<span class="muted">No readable CV yet. Upload one below.</span>'}</p><p><strong>Years of experience:</strong> ${cv.years_of_experience==null?'<span class="muted">not found</span>':esc(cv.years_of_experience)}</p>${line('Roles',cv.roles)}${line('Main languages',cv.primary_languages)}${line('Skills',cv.skills)}<p>New jobs use this at the next run, within 15 minutes; saved jobs are checked again then.</p><p class="muted">Skill missing? Add it with “Add a keyword or phrase” on a document below and tick “Use for scraping”.</p>`; }
-    function renderDocuments() { renderProfile(); if (!state.documents.length) { $('documentsList').innerHTML='<div class="empty">No documents uploaded yet.</div>'; return; } const draft = id => Object.prototype.hasOwnProperty.call(state.documentDrafts,id) ? state.documentDrafts[id] : ''; const keywordItem=(doc,keyword)=>{ const key=`keyword-${keyword.keyword_id}`; const value=Object.prototype.hasOwnProperty.call(state.documentDrafts,key) ? state.documentDrafts[key] : keyword.keyword; const origin=keyword.source==='manual'?'manual':keyword.score==null?'suggested':`${Math.round(Number(keyword.score)*100)}%`; return `<div class="keyword-item"><input id="enabled-${keyword.keyword_id}" type="checkbox" data-keyword-field data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" ${keyword.enabled?'checked':''} aria-label="Use “${esc(keyword.keyword)}” for searches"><input type="text" id="${key}" value="${esc(value)}" maxlength="80" data-keyword-field data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" aria-label="Keyword"><small class="muted" title="${keyword.source==='manual'?'Added by you':'Relevance score'}">${esc(origin)}</small><button class="icon-button" data-action="delete-keyword" data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" aria-label="Delete keyword" title="Delete">×</button></div>`; }; $('documentsList').innerHTML=state.documents.map(doc=>{ const status=`<span class="chip ${esc(doc.status)}">${esc(doc.status)}</span>`; const all=doc.keywords||[]; const used=all.filter(keyword=>keyword.enabled); const suggested=all.filter(keyword=>!keyword.enabled); const newKey=`new-keyword-${doc.document_id}`; const usedGroup=`<div class="keyword-group"><h4>Used for searches (${used.length}) <button class="icon-button" style="font-size:13px" data-action="retry-document" data-doc="${esc(doc.document_id)}" title="Re-extract suggestions with the current extractor; ticked and manual keywords are kept">↻ Refresh suggestions</button></h4>${used.length?`<div class="keyword-grid">${used.map(keyword=>keywordItem(doc,keyword)).join('')}</div>`:'<p class="muted">None yet. Tick a suggestion below, or add your own.</p>'}</div>`; const suggestedGroup=suggested.length?`<details class="keyword-group" ${suggested.length<=12||!used.length?'open':''}><summary>Suggestions (${suggested.length}) — tick the ones worth searching for</summary><div class="keyword-grid">${suggested.map(keyword=>keywordItem(doc,keyword)).join('')}</div></details>`:''; const add=`<div class="keyword-add"><input id="${esc(newKey)}" value="${esc(draft(newKey))}" maxlength="80" placeholder="Add a keyword or phrase" aria-label="New keyword"><button data-action="add-keyword" data-doc="${esc(doc.document_id)}">Add</button></div>`; const failed=doc.status==='failed'?`<div class="callout error document-error"><span>${esc(doc.error||'Text extraction failed.')}</span><button data-action="retry-document" data-doc="${esc(doc.document_id)}">Try again</button></div>`:''; const pending=['queued','processing'].includes(doc.status)?'<p class="muted">Extracting text in the background. This page refreshes automatically.</p>':''; return `<article class="document-card"><div class="document-head"><div class="document-meta"><h3>${esc(doc.original_name)}</h3><small class="muted">${esc((doc.size_bytes/1024).toFixed(1))} KiB · updated ${esc(dateText(doc.updated_at))}</small></div>${doc.is_current_cv?'<span class="chip good">Current CV</span>':''}${status}${doc.is_current_cv?`<button data-action="document-cv" data-use="false" data-doc="${esc(doc.document_id)}">Stop using as CV</button>`:doc.media_type==='application/pdf'&&doc.processed_at?`<button data-action="document-cv" data-use="true" data-doc="${esc(doc.document_id)}">Use as my CV</button>`:''}<label><input type="checkbox" data-action="document-use" data-doc="${esc(doc.document_id)}" ${doc.use_for_scraping?'checked':''} ${doc.status!=='ready'?'disabled':''}> Use for scraping</label><button class="danger" data-action="delete-document" data-doc="${esc(doc.document_id)}">Delete</button></div>${failed}${pending}${doc.status==='ready'?`${usedGroup}${suggestedGroup}${add}`:''}</article>`; }).join(''); }
+    function renderProfile() { const cv=state.profile; $('cvProfile').hidden=!cv; if(!cv)return; const line=(label,values)=>`<p><strong>${label}:</strong> ${values.length?values.map(value=>`<span class="chip">${esc(value)}</span>`).join(' '):'<span class="muted">none found</span>'}</p>`; put($('cvProfile'),`<h3>What Job Radar reads from your CV</h3><p><strong>File:</strong> ${cv.file_name?`${esc(cv.file_name)} <small class="muted">${cv.source==='uploaded'?'uploaded here':'from the settings file'} · ${esc(dateText(cv.updated_at))}</small>`:'<span class="muted">No readable CV yet. Upload one below.</span>'}</p><p><strong>Years of experience:</strong> ${cv.years_of_experience==null?'<span class="muted">not found</span>':esc(cv.years_of_experience)}</p>${line('Roles',cv.roles)}${line('Main languages',cv.primary_languages)}${line('Skills',cv.skills)}<p>New jobs use this at the next run, within 15 minutes; saved jobs are checked again then.</p><p class="muted">Skill missing? Add it with “Add a keyword or phrase” on a document below and tick “Use for scraping”.</p>`); }
+    function renderDocuments() { renderProfile(); const draft = id => Object.prototype.hasOwnProperty.call(state.documentDrafts,id) ? state.documentDrafts[id] : ''; const keywordItem=(doc,keyword)=>{ const key=`keyword-${keyword.keyword_id}`; const value=Object.prototype.hasOwnProperty.call(state.documentDrafts,key) ? state.documentDrafts[key] : keyword.keyword; const origin=keyword.source==='manual'?'manual':keyword.score==null?'suggested':`${Math.round(Number(keyword.score)*100)}%`; return `<div class="keyword-item"><input id="enabled-${keyword.keyword_id}" type="checkbox" data-keyword-field data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" ${keyword.enabled?'checked':''} aria-label="Use “${esc(keyword.keyword)}” for searches"><input type="text" id="${key}" value="${esc(value)}" maxlength="80" data-keyword-field data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" aria-label="Keyword"><small class="muted" title="${keyword.source==='manual'?'Added by you':'Relevance score'}">${esc(origin)}</small><button class="icon-button" data-action="delete-keyword" data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" aria-label="Delete keyword" title="Delete">×</button></div>`; }; draw('documentsList','documents',()=>state.documents.map(doc=>{ const status=`<span class="chip ${esc(doc.status)}">${esc(doc.status)}</span>`; const all=doc.keywords||[]; const used=all.filter(keyword=>keyword.enabled); const suggested=all.filter(keyword=>!keyword.enabled); const newKey=`new-keyword-${doc.document_id}`; const usedGroup=`<div class="keyword-group"><h4>Used for searches (${used.length}) <button class="icon-button" style="font-size:13px" data-action="retry-document" data-doc="${esc(doc.document_id)}" title="Re-extract suggestions with the current extractor; ticked and manual keywords are kept">↻ Refresh suggestions</button></h4>${used.length?`<div class="keyword-grid">${used.map(keyword=>keywordItem(doc,keyword)).join('')}</div>`:'<p class="muted">None yet. Tick a suggestion below, or add your own.</p>'}</div>`; const suggestedGroup=suggested.length?`<details class="keyword-group" id="suggested-${esc(doc.document_id)}" ${suggested.length<=12||!used.length?'open':''}><summary>Suggestions (${suggested.length}) — tick the ones worth searching for</summary><div class="keyword-grid">${suggested.map(keyword=>keywordItem(doc,keyword)).join('')}</div></details>`:''; const add=`<div class="keyword-add"><input id="${esc(newKey)}" value="${esc(draft(newKey))}" maxlength="80" placeholder="Add a keyword or phrase" aria-label="New keyword"><button data-action="add-keyword" data-doc="${esc(doc.document_id)}">Add</button></div>`; const failed=doc.status==='failed'?`<div class="callout error document-error"><span>${esc(doc.error||'Text extraction failed.')}</span><button data-action="retry-document" data-doc="${esc(doc.document_id)}">Try again</button></div>`:''; const pending=['queued','processing'].includes(doc.status)?'<p class="muted">Extracting text in the background. This page refreshes automatically.</p>':''; return `<article class="document-card"><div class="document-head"><div class="document-meta"><h3>${esc(doc.original_name)}</h3><small class="muted">${esc((doc.size_bytes/1024).toFixed(1))} KiB · updated ${esc(dateText(doc.updated_at))}</small></div>${doc.is_current_cv?'<span class="chip good">Current CV</span>':''}${status}${doc.is_current_cv?`<button data-action="document-cv" data-use="false" data-doc="${esc(doc.document_id)}">Stop using as CV</button>`:doc.media_type==='application/pdf'&&doc.processed_at?`<button data-action="document-cv" data-use="true" data-doc="${esc(doc.document_id)}">Use as my CV</button>`:''}<label><input type="checkbox" data-action="document-use" data-doc="${esc(doc.document_id)}" ${doc.use_for_scraping?'checked':''} ${doc.status!=='ready'?'disabled':''}> Use for scraping</label><button class="danger" data-action="delete-document" data-doc="${esc(doc.document_id)}">Delete</button></div>${failed}${pending}${doc.status==='ready'?`${usedGroup}${suggestedGroup}${add}`:''}</article>`; }).join('')||'<div class="empty">No documents uploaded yet.</div>'); }
     function showInboxTotal() { document.querySelectorAll('[data-inbox-count]').forEach(item => item.textContent = state.inboxTotal || ''); }
-    function render() { renderPulse(); showInboxTotal(); if (state.view === 'automations') renderAutomations(); if (state.view === 'add') renderImports(); if (state.view === 'inbox') renderInbox(); if (state.view === 'market') renderMarket(); if (state.view === 'jobs') renderJobs(); if (state.view === 'applications') renderApplications(); if (state.view === 'documents') renderDocuments(); if (state.view === 'history') { renderSources(); $('runsTable').innerHTML = renderHistoryTable(state.runs,'runs'); $('triggersTable').innerHTML = renderHistoryTable(state.triggers,'triggers'); } }
-    function jobsPath() { const params=filterParams(state.filters); params.set('limit',state.pageSize); params.set('offset',(state.jobPage-1)*state.pageSize); params.set('sort',$('jobSort').value); if($('jobState').value!=='all')params.set('status',$('jobState').value); if($('applicationState').value!=='all')params.set('application_status',$('applicationState').value); return `/api/jobs?${params}`; }
+    function render() { renderPulse(); showInboxTotal(); if (state.view === 'automations') renderAutomations(); if (state.view === 'add') renderImports(); if (state.view === 'inbox') renderInbox(); if (state.view === 'market') renderMarket(); if (state.view === 'jobs') renderJobs(); if (state.view === 'applications') renderApplications(); if (state.view === 'documents') renderDocuments(); if (state.view === 'history') { renderSources(); draw('runsTable', 'runs', () => renderHistoryTable(state.runs,'runs')); draw('triggersTable', 'triggers', () => renderHistoryTable(state.triggers,'triggers')); } applyPlace(); }
+    function jobsPath() { const params=filterParams(state.filters); params.set('limit',state.pageSize); params.set('offset',(state.page-1)*state.pageSize); params.set('sort',$('jobSort').value); if($('jobState').value!=='all')params.set('status',$('jobState').value); if($('applicationState').value!=='all')params.set('application_status',$('applicationState').value); return `/api/jobs?${params}`; }
     function todayPath() { const params=filterParams({ days:7, ...state.filters }); if(state.filters.days===0)params.delete('days'); params.set('limit','50'); params.set('sort',$('inboxSort').value); return `/api/today?${params}`; }
     function marketPath(){const params=new URLSearchParams({window:$('marketWindow').value});if($('marketRole').value)params.set('role_family',$('marketRole').value);return `/api/market/skills?${params}`;}
-    // Each loader returns the new state, so an answer that a later request overtook can be dropped whole.
-    const loaders = {
-      inbox: async () => {
-        const [today, unfinished] = await Promise.all([api(todayPath()), api('/api/unfinished')]);
-        // Newer jobs can push the opened one off the list; "I applied" must still mean that job.
-        const opened = state.today.find(job => job.job_id === state.opened);
-        const items = !opened || today.items.some(job => job.job_id === opened.job_id) ? today.items : [opened, ...today.items];
-        const imports = items.some(job => job.site === 'manual') ? (await api('/api/job-imports').catch(() => state)).items || state.imports : state.imports;
-        return { today: items, todayTotal: Math.max(today.total ?? 0, items.length), unfinished, imports };
-      },
-      jobs: async () => { const [page, queue] = await Promise.all([api(jobsPath()), api('/api/application-queue')]); return { jobs: page.items, jobTotal: page.total, queue }; },
-      applications: async () => { const [page, queue, funnel] = await Promise.all([api('/api/jobs?limit=250&application_status=tracked'), api('/api/application-queue'), api('/api/applications/funnel')]); return { applications: page.items, queue, funnel }; },
-      automations: async () => ({ automations: (await api('/api/automations')).items }),
-      add: async () => ({ imports: (await api('/api/job-imports')).items }),
-      market: async () => ({ market: await api(marketPath()) }),
-      documents: async () => { const [documents, profile] = await Promise.all([api('/api/documents'), api('/api/profile')]); return { documents, profile }; },
-      history: async () => { const [runs, triggers, sources] = await Promise.all([api('/api/runs'), api('/api/triggers'), api('/api/sources')]); return { runs, triggers, sources }; },
+    // What each view needs: the part's name in the state, and its request.
+    const parts = {
+      inbox: () => [['today', todayPath()], ['unfinished', '/api/unfinished']],
+      jobs: () => [['page', jobsPath()], ['queue', '/api/application-queue']],
+      applications: () => [['applications', '/api/jobs?limit=250&application_status=tracked'], ['queue', '/api/application-queue'], ['funnel', '/api/applications/funnel']],
+      automations: () => [['automations', '/api/automations']],
+      add: () => [['imports', '/api/job-imports']],
+      market: () => [['market', marketPath()]],
+      documents: () => [['documents', '/api/documents'], ['profile', '/api/profile']],
+      history: () => [['runs', '/api/runs'], ['triggers', '/api/triggers'], ['sources', '/api/sources']],
     };
-    let latestRefresh = 0;
-    async function refresh() {
-      const view = state.view, mine = ++latestRefresh, plainInbox = view === 'inbox' && !filtered();
-      try {
-        const [health, data] = await Promise.all([api('/health'), loaders[view]()]);
-        if (mine !== latestRefresh) return;
-        Object.assign(state, data, { health }); state.loaded[view] = true;
-        if (plainInbox) state.inboxTotal = data.todayTotal;
-        render();
-        if (!plainInbox) api('/api/today?limit=1&sort=newest&days=7').then(inbox => { if (mine === latestRefresh) { state.inboxTotal = inbox.total; showInboxTotal(); } }).catch(() => {});
-      } catch (error) {
-        if (mine !== latestRefresh) return;
-        message(error.message, true);
-        if (listView()) $('resultCount').textContent = 'Could not load jobs';
+    function take(name, path, answer, fresh = false) {
+      state.loaded[name] = path; delete state.failed[name];
+      if (name === 'today') {
+        const before = state.today;
+        state.today = answer.items; state.todayTotal = Math.max(answer.total ?? 0, answer.items.length);
+        if (!filtered()) state.inboxTotal = state.todayTotal;
+        // A kept list may miss the job in the address; only a new answer can tell that it is gone.
+        if (fresh || !state.job) pickJob(before);
+      } else if (name === 'page') { state.jobs = answer.items; state.jobTotal = answer.total; }
+      else state[name] = ['applications','automations','imports'].includes(name) ? answer.items : answer;
+    }
+    // Draws what is kept of the open view at once, then asks again behind it.
+    function load(moved = false) {
+      state.failed = {};
+      // Asking for another list is a choice, so an open note must not hold the old job on screen.
+      $('jobPane').querySelectorAll('.outreach, #skipReasons').forEach(item => { item.hidden = true; });
+      for (const [name, path] of parts[state.view]()) if (kept.has(path)) take(name, path, kept.get(path)); else if (moved) delete state.loaded[name];
+      render(); refresh(true);
+    }
+    // The same in every view, so asked at most once a minute.
+    const askedAt = {};
+    const shared = {
+      '/health': health => { state.health = health; renderPulse(); if (state.view === 'history') renderSources(); },
+      '/api/inbox-count': ({ total }) => { state.inboxTotal = total; showInboxTotal(); },
+      '/api/filter-options': options => { state.options = options; if (listView()) drawFinder(); if (state.view === 'automations') { drawFields($('ruleFields'), 'rule', state.rule.filters); renderAutomations(); } },
+    };
+    function askShared() {
+      // An Inbox without filters counts itself.
+      const needed = { '/health':true, '/api/inbox-count':state.view !== 'inbox' || filtered(), '/api/filter-options':listView() || state.view === 'automations' };
+      for (const [path, use] of Object.entries(shared)) {
+        if (!needed[path] || Date.now() - (askedAt[path] || 0) < 60000) continue;
+        askedAt[path] = Date.now();
+        api(path).then(answer => { keep(path, answer); quiet = true; try { use(answer); } finally { quiet = false; } }).catch(() => {});
       }
     }
+    let loading = null;
+    // Each part is drawn when it arrives; a newer refresh or another view stops the requests of this one.
+    async function refresh(careful = false) {
+      loading?.abort();
+      const mine = loading = new AbortController(), { signal } = mine;
+      let failed = false;
+      const ask = async (name, path) => {
+        try {
+          let answer = await api(path, { signal });
+          if (name === 'today' && !signal.aborted) answer = await withOpenJob(answer);
+          if (signal.aborted) return;
+          keep(path, answer); take(name, path, answer, true);
+        } catch (error) {
+          if (signal.aborted) return;
+          state.failed[name] = path;
+          if (!failed) message(error.message, true);
+          failed = true;
+        }
+        quiet = careful;
+        try { render(); } finally { quiet = false; }
+        if (name === 'today' && state.today.some(job => job.site === 'manual')) await ask('imports', '/api/job-imports');
+      };
+      askShared();
+      await Promise.all(parts[state.view]().map(part => ask(...part)));
+      if (mine !== loading) return;
+      loading = null;
+      if (state.view !== 'inbox' || !document.querySelector('#jobText[aria-busy=true]')) place = null;
+      if (!state.failed.page && !state.failed.applications && state.page > state.pages) { state.page = state.pages; choose('replaceState'); }
+    }
+    const autoRefresh = () => { if (!loading) refresh(true); };
     async function runScraper() { $('runButton').disabled=true; message('Scraper queued…'); try { const result=await api('/api/triggers',{method:'POST'}); setView('history'); message(`Scraper trigger #${result.trigger_id} queued`); } catch(error) { message(error.message,true); } finally { $('runButton').disabled=false; } }
     async function updateJob(id, payload) { try { await api(`/api/jobs/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(payload)}); message('Job updated'); await refresh(); } catch(error) { message(error.message,true); } }
     async function queueApplication(id) { try { const item=await api(`/api/jobs/${encodeURIComponent(id)}/application-queue`,{method:'POST',body:'{}'}); message(`Application ${item.status}`); await refresh(); } catch(error) { message(error.message,true); } }
@@ -881,16 +1073,43 @@
     function resumeSummary(packet){const checks=packet.resume_checks||{}; const coverage=checks.coverage; const chips=(values,cls)=>(values||[]).length?`<div class="chips">${values.map(value=>`<span class="chip ${cls}">${esc(value)}</span>`).join('')}</div>`:'<span class="muted">none</span>'; const download=packet.resume_hash?`<button data-action="download-resume" data-packet="${esc(packet.packet_id)}">Download PDF</button>`:''; const warnings=checks.warnings||[]; const version=packet.resume_version?esc(packet.resume_version):'<span class="muted">Not tied to a resume file yet</span>'; const tailored=coverage?`<div class="coverage"><div><span class="muted">Job skills on this resume</span>${chips(coverage.shown,'good')}</div><div><span class="muted">In your facts, not selected</span>${chips(coverage.not_selected,'')}</div><div><span class="muted">Not in your facts — never added</span>${chips(coverage.not_in_facts,'gap')}</div></div>`:''; const notes=warnings.length?`<details class="checks"><summary>${warnings.length} ${warnings.length===1?'thing':'things'} to check in your facts file</summary><ul>${warnings.map(value=>`<li>${esc(value)}</li>`).join('')}</ul></details>`:''; return `<div class="resume-line"><span>${version}</span>${download}</div>${tailored}${notes}`;}
     async function downloadResume(id){try{const headers={};const token=localStorage.getItem('jobRadarToken');if(token)headers.Authorization=`Bearer ${token}`;const response=await fetch(`/api/application-packets/${encodeURIComponent(id)}/resume`,{headers});if(!response.ok){const body=await response.json();throw new Error(body.error||`Request failed (${response.status})`);}const disposition=response.headers.get('Content-Disposition')||'';const name=(disposition.match(/filename="([^"]+)"/)||[])[1]||'resume.pdf';const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(error){message(error.message,true);}}
     function showPacket(packet){const dialog=$('detailsDialog'); dialog.classList.add('wide'); $('detailsTitle').textContent=packet.display_title||packet.title||'Application packet'; const editable=packet.status==='draft'; const items=packet.items||[]; const matched=items.filter(item=>item.evidence_status==='supported'); const confirmed=matched.filter(item=>item.confirmed).length; const problems=packet.approval_problems||[]; const resumeErrors=editable?(packet.resume_checks||{}).errors||[]:[]; const blocked=resumeErrors.length>0; const option=(item,value,label)=>`<option value="${value}" ${item.evidence_status===value?'selected':''}>${label}</option>`; const rows=items.map(item=>{const pending=editable&&item.evidence_status==='supported'&&!item.confirmed; return `<tr data-packet-item="${esc(item.item_id)}" class="${pending?'unconfirmed':''}"><td><strong>${esc(item.display_name||item.normalized_term)}</strong><br><span class="chip ${item.requirement_type==='required'?'warn':''}">${esc(item.requirement_type)}</span></td><td>${editable?`<select data-field="evidence_status" aria-label="Evidence for ${esc(item.display_name||item.normalized_term)}">${option(item,'supported','Shown on resume')}${option(item,'related','Related only')}${option(item,'missing','Missing')}</select>`:`<span class="chip">${esc(item.evidence_status)}</span>`}</td><td>${editable?`<textarea data-field="evidence_excerpt" rows="3" aria-label="Evidence excerpt">${esc(item.evidence_excerpt||'')}</textarea>`:esc(item.evidence_excerpt||'No evidence found')}</td><td>${editable?`<label><input data-field="confirmed" type="checkbox" ${item.confirmed?'checked':''}> True</label>`:(item.confirmed?'Confirmed':'—')}</td></tr>`;}).join(''); const status=blocked?`<div class="callout info"><strong>Apply with your normal resume.</strong> A tailored resume cannot be used yet (${esc(resumeErrors.join('; '))}). Only you can fix this in your facts file. It does not stop you: open the posting, apply there, then choose “I applied myself”.</div>`:editable?(problems.length?`<div class="callout error"><strong>Before you can approve</strong><ul>${problems.map(value=>`<li>${esc(value)}</li>`).join('')}</ul></div>`:'<div class="callout ok"><strong>Ready to approve.</strong> On supported sites, approving queues a real submission to the employer. Elsewhere you apply by hand.</div>'):`<div class="callout info">This packet is <strong>${esc(packet.status)}</strong> and can no longer be edited.</div>`; const intro=`<section class="packet-section"><label class="field-label" for="packetIntroduction">Introduction <span class="muted">— sent as the cover letter; name only skills you confirm below</span></label><textarea id="packetIntroduction" class="wide" rows="4" maxlength="2000" ${editable?'':'disabled'}>${esc(packet.introduction||'')}</textarea><small class="muted" id="packetIntroductionCount"></small></section>`; const requirements=`<section class="packet-section"><h3>Job requirements <span class="muted">· ${confirmed} of ${matched.length} matches confirmed</span></h3><p class="muted">Tick “True” only when the excerpt really shows the skill. Otherwise choose “Related only” or “Missing”.</p>${items.length?`<div class="table-wrap"><table class="evidence-table"><thead><tr><th>Requirement</th><th>Evidence</th><th>Excerpt from your resume</th><th>Confirm</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="muted">No known skills were found in this job description.</p>'}</section>`; const checklist=`<section class="packet-section"><h3>Before submitting</h3><ul class="checklist">${(packet.checklist||[]).map(value=>`<li>${esc(value)}</li>`).join('')}</ul></section>`; const actions=`<div class="packet-actions">${editable?`<button data-action="save-packet" data-packet="${esc(packet.packet_id)}">Save changes</button>${blocked?'':`<button class="primary" data-action="approve-packet" data-packet="${esc(packet.packet_id)}">Approve and queue</button>`}`:''}${editable?`<button data-action="rebuild-packet" data-id="${esc(packet.job_id)}" title="Rebuild from your current resume and facts; resets this draft">Rebuild from current resume</button>`:''}<span class="spacer"></span>${hasUrl(packet)?`<a class="${blocked?'primary':''}" href="${esc(safeUrl(packet.job_url))}" target="_blank" rel="noopener">Open posting</a>`:''}<button data-action="manual-submitted" data-id="${esc(packet.job_id)}">I applied myself</button></div>`; $('detailsBody').innerHTML=`<div class="packet-meta"><span class="chip ${esc(packet.status)}">${esc(packet.status)}</span><span>${esc(packet.company||'')}</span></div>${status}<section class="packet-section"><h3>Resume</h3>${blocked?'Your normal resume':resumeSummary(packet)}</section>${intro}${requirements}${checklist}${actions}`; const introduction=$('packetIntroduction'); const count=()=>{$('packetIntroductionCount').textContent=`${introduction.value.length} / 2000 characters`;}; introduction.addEventListener('input',count); count(); if(!dialog.open)dialog.showModal();}
-    async function triageJob(id,decision){let reason=null;if(['reject','ineligible'].includes(decision)){reason=window.prompt('Reason: seniority, location, compensation, stack, company, poor_description, duplicate, experience, work_authorization, or other','other');if(!reason)return;}try{const result=await api(`/api/jobs/${encodeURIComponent(id)}/triage`,{method:'PATCH',body:JSON.stringify({decision,reason})});state.opened=null;message(`Decision saved: ${decision}`);if(result.application_packet)showPacket(result.application_packet);await refresh();}catch(error){message(error.message,true);}}
-    async function openPacket(id){try{showPacket(await api(`/api/application-packets/${encodeURIComponent(id)}`));}catch(error){message(error.message,true);}}
-    async function approvePacket(id){try{if($('packetIntroduction')&&!$('packetIntroduction').disabled){await savePacket(id,true);}const packet=await api(`/api/application-packets/${encodeURIComponent(id)}/approve`,{method:'POST',body:'{}'});message(packet.notice||'Packet approved and queued');showPacket(packet);await refresh();}catch(error){message(error.message,true);}}
-    async function savePacket(id,quiet=false){const items=[...document.querySelectorAll('[data-packet-item]')].map(row=>({item_id:Number(row.dataset.packetItem),evidence_status:row.querySelector('[data-field="evidence_status"]').value,evidence_excerpt:row.querySelector('[data-field="evidence_excerpt"]').value,confirmed:row.querySelector('[data-field="confirmed"]').checked}));try{const packet=await api(`/api/application-packets/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify({introduction:$('packetIntroduction').value,items})});if(!quiet)message('Packet saved');showPacket(packet);}catch(error){message(error.message,true);if(quiet)throw error;}}
-    async function markSubmitted(id){const channel=window.prompt('Channel: cold, referral, recruiter_outreach, hiring_manager_outreach, agency, or other','cold');if(!channel)return;try{await api(`/api/jobs/${encodeURIComponent(id)}/submitted`,{method:'POST',body:JSON.stringify({channel})});message('Application marked submitted');$('detailsDialog').close();await refresh();}catch(error){message(error.message,true);}}
+    async function triageJob(id,decision){let reason=null;if(['reject','ineligible'].includes(decision)){reason=window.prompt('Reason: seniority, location, compensation, stack, company, poor_description, duplicate, experience, work_authorization, or other','other');if(!reason)return;}try{const result=await api(`/api/jobs/${encodeURIComponent(id)}/triage`,{method:'PATCH',body:JSON.stringify({decision,reason})});state.opened=null;message(`Decision saved: ${decision}`);if(result.application_packet)openPanel({packet:result.application_packet.packet_id},result.application_packet);await refresh();}catch(error){message(error.message,true);}}
+    // ---- The pop-up; the address names what it shows, so a reload opens it again ----
+    // openPanel({ job:id }) or openPanel({ packet:id }); `ready` is its data when the page already has it. In the Inbox a job is a selected row.
+    function openPanel({ job = null, packet = null }, ready = null) {
+      const inbox = state.view === 'inbox';
+      if (job && inbox) { if (state.packet) closePanel(); selectJob(job); if (!state.today.some(item => item.job_id === job)) refresh(); return; }
+      state.packet = packet; if (!inbox) state.job = job;
+      writeAddress($('detailsDialog').open ? 'replaceState' : 'pushState');
+      showPanel(ready);
+    }
+    function closePanel() {
+      state.packet = null; if (state.view !== 'inbox') state.job = null;
+      writeAddress('replaceState');
+      if ($('detailsDialog').open) $('detailsDialog').close();
+    }
+    async function showPanel(ready = null) {
+      const dialog = $('detailsDialog'), { packet } = state, job = state.view === 'inbox' ? null : state.job;
+      const wanted = () => state.packet === packet && (packet || (state.view !== 'inbox' && state.job === job));
+      if (!packet && !job) { if (dialog.open) dialog.close(); return; }
+      if (!ready && !dialog.open) { $('detailsTitle').textContent = 'Loading…'; $('detailsBody').innerHTML = waitRows; dialog.showModal(); }
+      try {
+        const data = ready || await (packet ? api(`/api/application-packets/${encodeURIComponent(packet)}`) : loadJob(job, true));
+        if (!wanted()) return;
+        if (!packet) { showDetails(data); return; }
+        // An imported job asks for its packet by job id.
+        if (data.packet_id !== packet) { state.packet = data.packet_id; writeAddress('replaceState'); }
+        showPacket(data);
+      } catch (error) { if (wanted()) { closePanel(); message(error.message, true); } }
+    }
+    async function approvePacket(id){try{if($('packetIntroduction')&&!$('packetIntroduction').disabled){await savePacket(id,true);}const packet=await api(`/api/application-packets/${encodeURIComponent(id)}/approve`,{method:'POST',body:'{}'});message(packet.notice||'Packet approved and queued');openPanel({packet:packet.packet_id},packet);await refresh();}catch(error){message(error.message,true);}}
+    async function savePacket(id,silent=false){const items=[...document.querySelectorAll('[data-packet-item]')].map(row=>({item_id:Number(row.dataset.packetItem),evidence_status:row.querySelector('[data-field="evidence_status"]').value,evidence_excerpt:row.querySelector('[data-field="evidence_excerpt"]').value,confirmed:row.querySelector('[data-field="confirmed"]').checked}));try{const packet=await api(`/api/application-packets/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify({introduction:$('packetIntroduction').value,items})});if(!silent)message('Packet saved');openPanel({packet:packet.packet_id},packet);}catch(error){message(error.message,true);if(silent)throw error;}}
+    async function markSubmitted(id){const channel=window.prompt('Channel: cold, referral, recruiter_outreach, hiring_manager_outreach, agency, or other','cold');if(!channel)return;try{await api(`/api/jobs/${encodeURIComponent(id)}/submitted`,{method:'POST',body:JSON.stringify({channel})});message('Application marked submitted');closePanel();await refresh();}catch(error){message(error.message,true);}}
     async function uploadDocument(event) { event.preventDefault(); const file=$('documentFile').files[0]; if(!file)return; $('uploadButton').disabled=true; message('Uploading document…'); const form=new FormData(); form.append('document',file); form.append('use_as_cv',String($('useAsCv').checked)); try { await api('/api/documents',{method:'POST',body:form}); const asCv=$('useAsCv').checked; $('uploadForm').reset(); message(asCv?'Reading your CV. It becomes the current CV once it is ready.':'Document queued for extraction'); await refresh(); } catch(error) { message(error.message,true); } finally { $('uploadButton').disabled=false; } }
     async function updateDocument(id,payload) { try { await api(`/api/documents/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(payload)}); message('Document updated; changes apply to the next run'); await refresh(); } catch(error) { message(error.message,true); } }
     async function addKeyword(id) { const input=$(`new-keyword-${id}`); if(!input||!input.value.trim())return; try { await api(`/api/documents/${encodeURIComponent(id)}/keywords`,{method:'POST',body:JSON.stringify({keyword:input.value,enabled:true})}); delete state.documentDrafts[input.id]; message('Keyword added'); await refresh(); } catch(error) { message(error.message,true); } }
     async function saveKeyword(doc,id) { const input=$(`keyword-${id}`); if(!input.value.trim()){ message('A keyword cannot be empty; use × to delete it',true); input.value=input.defaultValue; return; } try { await api(`/api/documents/${encodeURIComponent(doc)}/keywords/${id}`,{method:'PATCH',body:JSON.stringify({keyword:input.value,enabled:$(`enabled-${id}`).checked})}); delete state.documentDrafts[`keyword-${id}`]; message('Keyword saved; changes apply to the next run'); await refresh(); } catch(error) { message(error.message,true); } }
-    async function rebuildPacket(jobId) { if(!window.confirm('Rebuild this draft from your current resume and facts? Unsaved edits and confirmations are reset.'))return; try { const packet=await api(`/api/jobs/${encodeURIComponent(jobId)}/application-packet`,{method:'POST',body:'{}'}); message('Packet rebuilt from your current resume'); showPacket(packet); } catch(error) { message(error.message,true); } }
+    async function rebuildPacket(jobId) { if(!window.confirm('Rebuild this draft from your current resume and facts? Unsaved edits and confirmations are reset.'))return; try { const packet=await api(`/api/jobs/${encodeURIComponent(jobId)}/application-packet`,{method:'POST',body:'{}'}); message('Packet rebuilt from your current resume'); openPanel({ packet:packet.packet_id }, packet); } catch(error) { message(error.message,true); } }
     async function retryDocument(doc) { try { await api(`/api/documents/${encodeURIComponent(doc)}/retry`,{method:'POST',body:'{}'}); message('Extracting again in the background; ticked and manual keywords are kept'); await refresh(); } catch(error) { message(error.message,true); } }
     async function deleteKeyword(doc,id) { if(!window.confirm('Delete this keyword?'))return; try { await api(`/api/documents/${encodeURIComponent(doc)}/keywords/${id}`,{method:'DELETE'}); delete state.documentDrafts[`keyword-${id}`]; message('Keyword deleted'); await refresh(); } catch(error) { message(error.message,true); } }
     async function deleteDocument(id) { const isCv=state.documents.find(doc=>doc.document_id===id)?.is_current_cv; if(!window.confirm(isCv?'This is your current CV. Delete it and all of its keywords? The previous CV applies again.':'Delete this document and all of its keywords?'))return; try { await api(`/api/documents/${encodeURIComponent(id)}`,{method:'DELETE'}); Object.keys(state.documentDrafts).filter(key=>key.startsWith(`new-keyword-${id}`)).forEach(key=>delete state.documentDrafts[key]); message('Document deleted'); await refresh(); } catch(error) { message(error.message,true); } }
@@ -914,10 +1133,8 @@
       return `When a new job ${joinWords(when) || 'arrives'}, ${joinWords((rule.actions || []).map(action => actionText[action] || action))}`;
     }
     function renderAutomations() {
-      const open = new Set([...document.querySelectorAll('#ruleList details[open]')].map(item => item.dataset.rule));
       const run = item => `<li><span>${esc(item.title || 'Untitled role')} · ${esc(item.company || 'Unknown company')}<br><small class="muted">${esc([joinWords((item.actions || []).map(action => doneText[action] || action)), ['success','done','completed'].includes(item.status) ? '' : item.status, item.detail].filter(Boolean).join(' · '))}</small></span><span class="muted">${esc(agoText(item.ran_at))}</span></li>`;
-      put($('ruleList'), state.automations.map(rule => { const id = esc(rule.automation_id), name = esc(rule.name); return `<article class="panel rule"><div class="rule-head"><div><h3>${name}${rule.enabled ? '' : ' <span class="chip">Paused</span>'}</h3><p>${esc(ruleSentence(rule))}</p><small class="muted">${esc(rule.job_count || 0)} job${rule.job_count === 1 ? '' : 's'} handled · ${rule.last_run_at ? `Last run ${esc(agoText(rule.last_run_at))}` : 'Not run yet'}</small></div><div class="rule-tools"><button class="plain" id="edit-${id}" data-action="edit-rule" data-id="${id}" aria-label="Edit rule: ${name}">Edit</button><button class="plain" id="delete-${id}" data-action="delete-rule" data-id="${id}" aria-label="Delete rule: ${name}">Delete</button><button class="switch" id="switch-${id}" role="switch" aria-checked="${rule.enabled === true}" data-action="toggle-rule" data-id="${id}" aria-label="Rule on: ${name}"></button></div></div><details class="activity" data-rule="${id}"><summary>Recent activity</summary><ul>${(rule.recent || []).map(run).join('') || '<li><span class="muted">Nothing yet.</span></li>'}</ul></details></article>`; }).join('') || '<div class="panel empty">No rules yet. Build one above, or choose “Automate this search” in the Inbox.</div>');
-      document.querySelectorAll('#ruleList details').forEach(item => { if (open.has(item.dataset.rule)) item.open = true; });
+      draw('ruleList', 'automations', () => state.automations.map(rule => { const id = esc(rule.automation_id), name = esc(rule.name); return `<article class="panel rule"><div class="rule-head"><div><h3>${name}${rule.enabled ? '' : ' <span class="chip">Paused</span>'}</h3><p>${esc(ruleSentence(rule))}</p><small class="muted">${esc(rule.job_count || 0)} job${rule.job_count === 1 ? '' : 's'} handled · ${rule.last_run_at ? `Last run ${esc(agoText(rule.last_run_at))}` : 'Not run yet'}</small></div><div class="rule-tools"><button class="plain" id="edit-${id}" data-action="edit-rule" data-id="${id}" aria-label="Edit rule: ${name}">Edit</button><button class="plain" id="delete-${id}" data-action="delete-rule" data-id="${id}" aria-label="Delete rule: ${name}">Delete</button><button class="switch" id="switch-${id}" role="switch" aria-checked="${rule.enabled === true}" data-action="toggle-rule" data-id="${id}" aria-label="Rule on: ${name}"></button></div></div><details class="activity" id="activity-${id}"><summary>Recent activity</summary><ul>${(rule.recent || []).map(run).join('') || '<li><span class="muted">Nothing yet.</span></li>'}</ul></details></article>`; }).join('') || '<div class="panel empty">No rules yet. Build one above, or choose “Automate this search” in the Inbox.</div>');
     }
     const ruleBoxes = () => [...document.querySelectorAll('#ruleActions input')];
     function drawRule() {
@@ -971,12 +1188,11 @@
     let importTimer;
     function renderImports() {
       clearTimeout(importTimer);
-      if (state.imports.some(waiting) && !document.hidden) importTimer = setTimeout(refresh, 2500);
-      $('importCount').textContent = state.loaded.add ? `${state.imports.length} item${state.imports.length === 1 ? '' : 's'}` : 'Loading…';
+      if (state.imports.some(waiting) && !document.hidden) importTimer = setTimeout(autoRefresh, 2500);
+      $('importCount').textContent = state.loaded.imports ? `${state.imports.length} item${state.imports.length === 1 ? '' : 's'}` : state.failed.imports ? '' : 'Loading…';
       const sending = state.sending.map((item, index) => `<div class="import ${item.error ? 'failed' : ''}"><div class="import-head">${icon(item.error ? 'alert' : 'documents')}<span class="name">${esc(item.name)}</span>${item.error ? `<button data-action="dismiss-upload" data-index="${index}">Dismiss</button>` : '<span class="working">Sending…</span>'}</div>${item.error ? `<p class="note bad">${esc(item.error)}</p>` : ''}</div>`);
-      const open = new Set([...document.querySelectorAll('#importList details[open]')].map(item => item.dataset.import));
-      put($('importList'), sending.length || state.imports.length ? `<div class="panel imports">${sending.join('')}${state.imports.map(importHtml).join('')}</div>` : state.loaded.add ? '<div class="panel empty">Nothing added yet.</div>' : '');
-      document.querySelectorAll('#importList details').forEach(item => { if (open.has(item.dataset.import)) item.open = true; });
+      const list = () => sending.length || state.imports.length ? `<div class="panel imports">${sending.join('')}${state.imports.map(importHtml).join('')}</div>` : '<div class="panel empty">Nothing added yet.</div>';
+      if (sending.length) put($('importList'), list()); else draw('importList', 'imports', list);
     }
     function importHtml(item) {
       const id = esc(item.import_id), fields = item.fields || {}, added = item.status === 'added';
@@ -985,7 +1201,7 @@
       const button = (action, label, extra = '') => `<button id="${action}-${id}" data-action="${action}" data-id="${id}" ${extra} aria-label="${label}: ${name}">${label}</button>`;
       const input = (key, label) => { const inputId = `import-${key}-${id}`, value = state.importDrafts[inputId] ?? fields[key] ?? '', needed = ['title','company'].includes(key); return `<label><span>${label}${needed ? '' : ' (optional)'}</span><input id="${inputId}" data-field="${key}" value="${esc(value)}" maxlength="${key === 'url' ? 2000 : 200}" ${needed ? 'required' : ''} class="${needed && !String(value).trim() ? 'missing' : ''}"></label>`; };
       const status = waiting(item) ? `<span class="working">${item.status === 'queued' ? 'Waiting…' : 'Reading…'}</span>` : item.status === 'needs_details' ? '<span class="chip warn">Needs details</span>' : '';
-      return `<div class="import ${esc(item.status)}"><div class="import-head">${icon(added ? 'check' : waiting(item) ? 'documents' : 'alert')}<span class="name">${added ? `<b>${name}</b> · ${esc(fields.company || 'Unknown company')} ${fitBadge(item)}` : name}${item.origin === 'telegram' ? ' <small class="muted">from Telegram</small>' : ''}</span>${status}${added && item.job_id ? button('import-open', 'Open job') : ''}${added && item.prepared ? button('import-packet', 'Review application') : ''}${added ? button('import-correct', 'Correct', `aria-expanded="${form}"`) : ''}${item.status === 'failed' ? button('import-retry', 'Try again') : ''}${waiting(item) ? '' : button('import-remove', 'Remove')}</div>${item.warning ? `<p class="note">Note: ${esc(item.warning)}</p>` : ''}${item.error ? `<p class="note bad">${esc(item.error)}</p>` : ''}${form ? `<form data-import="${id}" novalidate>${input('title','Title')}${input('company','Company')}${input('location','Location')}${input('url','Link')}<div class="buttons"><button class="primary" id="import-save-${id}">${added ? 'Save' : 'Add job'}</button>${added ? `<button type="button" data-action="import-correct" data-id="${id}">Cancel</button>` : ''}</div></form>` : ''}${item.text && !waiting(item) ? `<details data-import="${id}"><summary>Text that was read</summary><pre>${esc(item.text)}</pre></details>` : ''}</div>`;
+      return `<div class="import ${esc(item.status)}"><div class="import-head">${icon(added ? 'check' : waiting(item) ? 'documents' : 'alert')}<span class="name">${added ? `<b>${name}</b> · ${esc(fields.company || 'Unknown company')} ${fitBadge(item)}` : name}${item.origin === 'telegram' ? ' <small class="muted">from Telegram</small>' : ''}</span>${status}${added && item.job_id ? button('import-open', 'Open job') : ''}${added && item.prepared ? button('import-packet', 'Review application') : ''}${added ? button('import-correct', 'Correct', `aria-expanded="${form}"`) : ''}${item.status === 'failed' ? button('import-retry', 'Try again') : ''}${waiting(item) ? '' : button('import-remove', 'Remove')}</div>${item.warning ? `<p class="note">Note: ${esc(item.warning)}</p>` : ''}${item.error ? `<p class="note bad">${esc(item.error)}</p>` : ''}${form ? `<form data-import="${id}" novalidate>${input('title','Title')}${input('company','Company')}${input('location','Location')}${input('url','Link')}<div class="buttons"><button class="primary" id="import-save-${id}">${added ? 'Save' : 'Add job'}</button>${added ? `<button type="button" data-action="import-correct" data-id="${id}">Cancel</button>` : ''}</div></form>` : ''}${item.text && !waiting(item) ? `<details id="import-text-${id}"><summary>Text that was read</summary><pre>${esc(item.text)}</pre></details>` : ''}</div>`;
     }
     // Files go one at a time: each is read in turn, and one bad file does not stop the rest.
     let sendingChain = Promise.resolve();
@@ -1029,8 +1245,8 @@
     function importAction(action, id) {
       const item = state.imports.find(entry => entry.import_id === id);
       if (!item) return;
-      if (action === 'import-open') openJob(item.job_id, item.fields?.title || '');
-      if (action === 'import-packet') openPacket(item.job_id);
+      if (action === 'import-open') openJob(item.job_id);
+      if (action === 'import-packet') openPanel({ packet:item.job_id });
       if (action === 'import-correct') { forgetDrafts(id); state.correcting = state.correcting === id ? null : id; renderImports(); $(state.correcting ? `import-title-${id}` : `import-correct-${id}`)?.focus(); }
       if (action === 'import-retry') changeImport(id, '/retry', { method:'POST', body:'{}' });
       if (action === 'import-remove' && window.confirm(item.status === 'added' ? 'Remove this entry and its file? The job stays.' : 'Remove this entry and its file?')) changeImport(id, '', { method:'DELETE' }, 'Removed.');
@@ -1046,7 +1262,7 @@
     }
 
     const localDate = value => value ? new Date(value).toISOString().slice(0,16) : '';
-    function showDetails(job) { $('detailsDialog').classList.remove('wide'); $('detailsTitle').textContent=job.title || 'Job details'; const matchReasons=reasonsList(job).map(reason=>`<span class="chip">${esc(reason)}</span>`).join(' '); const opportunityReasons=opportunityReasonsList(job).map(reason=>`<span class="chip">${esc(reason)}</span>`).join(' '); const description=typeof job.description==='string'&&job.description.trim()?job.description.trim():null; const descriptionContent=description?esc(description):'<span class="muted">No description was stored for this listing. Future fetches will appear here when the source provides one.</span>'; $('detailsBody').innerHTML=`<div class="detail-grid"><div><span class="muted">Company</span><strong>${esc(job.company)}</strong></div><div><span class="muted">Source</span><strong>${esc(sourceName(job.site))}</strong></div><div><span class="muted">Location</span><strong>${esc([job.city,job.state,job.country].filter(Boolean).join(', ') || (job.is_remote ? 'Remote' : 'Not listed'))}</strong></div><div><span class="muted">Salary</span><strong>${esc(moneyText(job) || 'Not listed')}</strong></div><div><span class="muted">Match score</span><strong>${esc(job.match_score ?? '—')}</strong></div><div><span class="muted">Opportunity score</span><strong>${esc(job.opportunity_score ?? '—')}</strong></div><div><span class="muted">Application</span><strong>${esc(job.application_status || 'Not applied')}</strong></div></div><p><strong>Match reasons</strong><br>${matchReasons || '<span class="muted">No match reasons recorded.</span>'}</p><p><strong>Opportunity reasons</strong><br>${opportunityReasons || '<span class="muted">No opportunity reasons recorded.</span>'}</p><p><button data-action="outreach" data-id="${esc(job.job_id)}">Message hiring team</button></p><div class="outreach" hidden></div><section class="description-section" aria-labelledby="jobDescriptionHeading"><h3 id="jobDescriptionHeading">Job description</h3><div class="description">${descriptionContent}</div></section>${job.application_status ? `<label>Notes<textarea id="detailNotes" rows="3">${esc(job.notes || '')}</textarea></label><label>Follow-up<input id="detailFollowUp" type="datetime-local" value="${esc(localDate(job.next_follow_up_at))}"></label><label>Interview<input id="detailInterview" type="datetime-local" value="${esc(localDate(job.interview_at))}"></label><label>Resume version<input id="detailResume" value="${esc(job.resume_version || '')}"></label><label>Cover-letter version<input id="detailCover" value="${esc(job.cover_letter_version || '')}"></label><button class="primary" data-action="save-details" data-id="${esc(job.job_id)}">Save application details</button>` : ''}${hasUrl(job) ? `<p><a href="${esc(job.job_url)}" target="_blank" rel="noopener">Open original listing</a></p>` : ''}`; $('detailsDialog').showModal(); }
+    function showDetails(job) { $('detailsDialog').classList.remove('wide'); $('detailsTitle').textContent=job.title || 'Job details'; const matchReasons=reasonsList(job).map(reason=>`<span class="chip">${esc(reason)}</span>`).join(' '); const opportunityReasons=opportunityReasonsList(job).map(reason=>`<span class="chip">${esc(reason)}</span>`).join(' '); const description=typeof job.description==='string'&&job.description.trim()?job.description.trim():null; const descriptionContent=description?esc(description):'<span class="muted">No description was stored for this listing. Future fetches will appear here when the source provides one.</span>'; $('detailsBody').innerHTML=`<div class="detail-grid"><div><span class="muted">Company</span><strong>${esc(job.company)}</strong></div><div><span class="muted">Source</span><strong>${esc(sourceName(job.site))}</strong></div><div><span class="muted">Location</span><strong>${esc([job.city,job.state,job.country].filter(Boolean).join(', ') || (job.is_remote ? 'Remote' : 'Not listed'))}</strong></div><div><span class="muted">Salary</span><strong>${esc(moneyText(job) || 'Not listed')}</strong></div><div><span class="muted">Match score</span><strong>${esc(job.match_score ?? '—')}</strong></div><div><span class="muted">Opportunity score</span><strong>${esc(job.opportunity_score ?? '—')}</strong></div><div><span class="muted">Application</span><strong>${esc(job.application_status || 'Not applied')}</strong></div></div><p><strong>Match reasons</strong><br>${matchReasons || '<span class="muted">No match reasons recorded.</span>'}</p><p><strong>Opportunity reasons</strong><br>${opportunityReasons || '<span class="muted">No opportunity reasons recorded.</span>'}</p><p><button data-action="outreach" data-id="${esc(job.job_id)}">Message hiring team</button></p><div class="outreach" hidden></div><section class="description-section" aria-labelledby="jobDescriptionHeading"><h3 id="jobDescriptionHeading">Job description</h3><div class="description">${descriptionContent}</div></section>${job.application_status ? `<label>Notes<textarea id="detailNotes" rows="3">${esc(job.notes || '')}</textarea></label><label>Follow-up<input id="detailFollowUp" type="datetime-local" value="${esc(localDate(job.next_follow_up_at))}"></label><label>Interview<input id="detailInterview" type="datetime-local" value="${esc(localDate(job.interview_at))}"></label><label>Resume version<input id="detailResume" value="${esc(job.resume_version || '')}"></label><label>Cover-letter version<input id="detailCover" value="${esc(job.cover_letter_version || '')}"></label><button class="primary" data-action="save-details" data-id="${esc(job.job_id)}">Save application details</button>` : ''}${hasUrl(job) ? `<p><a href="${esc(job.job_url)}" target="_blank" rel="noopener">Open original listing</a></p>` : ''}`; if (!$('detailsDialog').open) $('detailsDialog').showModal(); }
     let searchTimer, ruleTimer;
     document.addEventListener('click', event => {
       const view = event.target.closest('button[data-view]');
@@ -1057,7 +1273,9 @@
     $('search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { const { q, ...rest } = state.filters, words = $('search').value.trim(); if (listView() && words !== (q || '')) applyFilters(words ? { q:words, ...rest } : rest, true); }, 250); });
     $('filterFields').addEventListener('change', () => applyFilters({ ...(state.filters.q ? { q:state.filters.q } : {}), ...readFields($('filterFields')) }));
     $('filtersButton').addEventListener('click', () => toggleFilters(!$('finder').classList.contains('open')));
-    ['jobState','applicationState','jobSort'].forEach(id => $(id).addEventListener('change', () => { state.jobPage = 1; drawFinder(); refresh(); }));
+    Object.values(picks).flatMap(Object.values).forEach(id => $(id).addEventListener('change', () => { state.page = 1; if (listView()) drawFinder(); if (state.view === 'applications') { writeAddress(); render(); } else choose(); }));
+    // Scrolling or clicking while a place is being restored means the person has moved on.
+    ['wheel','touchstart','pointerdown','keydown'].forEach(type => $('main').addEventListener(type, () => { place = null; }, { passive:true }));
     const editRule = () => { state.rule.filters = readFields($('ruleFields')); clearTimeout(ruleTimer); ruleTimer = setTimeout(() => { drawFields($('ruleFields'), 'rule', state.rule.filters); previewRule(); }, 250); };
     $('ruleFields').addEventListener('input', editRule);
     $('ruleActions').addEventListener('change', event => { if (event.target.checked) ruleBoxes().forEach(box => { if ((event.target.value === 'hide') !== (box.value === 'hide')) box.checked = false; }); });
@@ -1074,8 +1292,8 @@
     $('skipLink').addEventListener('click', event => { event.preventDefault(); $('main').focus(); });
     $('closeMessage').addEventListener('click', () => message(''));
     addEventListener('popstate', () => { const wasReading = document.body.classList.contains('reading'); openAddress(); if (wasReading && !document.body.classList.contains('reading')) { const row = document.querySelector('.job-row[aria-current=true]'); row?.focus(); row?.scrollIntoView({ block:'nearest' }); } });
-    $('runButton').addEventListener('click',runScraper); $('refreshButton').addEventListener('click',refresh); $('uploadForm').addEventListener('submit',uploadDocument); ['marketWindow','marketRole','inboxSort'].forEach(id=>$(id).addEventListener('change',refresh)); $('followupFilter').addEventListener('change',()=>{state.appPage=1;renderApplications();}); $('queueFilter').addEventListener('change',renderQueue); $('closeDetails').addEventListener('click',()=> $('detailsDialog').close());
-    document.addEventListener('click', event => { if(event.target.closest('#openJob'))state.opened=state.selected; const button=event.target.closest('button[data-action]'); if(button){ const action=button.dataset.action; const id=button.dataset.id; if(action==='select'){selectJob(id);return;} if(action==='back'){history.back();return;} if(action==='clear-filters'){clearFilters();return;} if(action==='remove-filter'){removeFilter(button.dataset.key,button.dataset.value);return;} if(action==='automate'){automateSearch();return;} if(action.endsWith('-rule')){const rule=state.automations.find(item=>item.automation_id===id); if(!rule)return; if(action==='edit-rule'){startRule(structuredClone(rule)); $('ruleName').focus();} if(action==='delete-rule')deleteRule(rule); if(action==='toggle-rule')changeRule(id,{method:'PATCH',body:JSON.stringify({enabled:!rule.enabled})},rule.enabled?'Rule paused.':'Rule is on.'); return;} if(action==='dismiss-upload'){state.sending.splice(Number(button.dataset.index),1);renderImports();return;} if(action.startsWith('import-')){importAction(action,id);return;} if(action==='inbox-applied'){applied(id);return;} if(action==='open-packet'){openPacket(button.dataset.packet);return;} if(action==='unfinished-remove'){updateJob(id,{active:false});return;} if(action==='inbox-skip'){$('skipReasons').hidden=false;$('skipReasons').querySelector('button').focus();return;} if(action==='skip-reason'){skip(id,button.dataset.reason);return;} if(action==='triage-save'){decide(id,'/triage',{method:'PATCH',body:JSON.stringify({decision:'save'})},'Saved.');return;} if(action==='outreach'){showOutreach(button);return;} if(action==='copy-message'||action==='copy-short'){copyText(button.closest('.outreach').querySelector(action==='copy-short'?'[data-short]':'textarea').value);return;} if(action==='add-keyword'){addKeyword(button.dataset.doc);return;} if(action==='document-cv'){updateDocument(button.dataset.doc,{use_as_cv:button.dataset.use==='true'});return;} if(action==='retry-document'){retryDocument(button.dataset.doc);return;} if(action==='rebuild-packet'){rebuildPacket(button.dataset.id);return;} if(action==='delete-keyword'){deleteKeyword(button.dataset.doc,button.dataset.keyword);return;} if(action==='delete-document'){deleteDocument(button.dataset.doc);return;} if(action.startsWith('triage-')){triageJob(button.dataset.id,action.slice(7));return;} if(action==='save-packet'){savePacket(button.dataset.packet);return;} if(action==='approve-packet'){approvePacket(button.dataset.packet);return;} if(action==='download-resume'){downloadResume(button.dataset.packet);return;} if(action==='manual-submitted'){markSubmitted(button.dataset.id);return;} if(action==='retry-queue'){retryApplication(button.dataset.id);return;} const job=[...state.jobs,...state.applications,...state.today].find(item=>item.job_id===button.dataset.id); if(!job)return; if(action==='details')showDetails(job); if(action==='contact')updateJob(job.job_id,{contacted:true}); if(action==='active')updateJob(job.job_id,{active:!job.is_active}); if(action==='save-details')updateJob(job.job_id,{notes:$('detailNotes').value,next_follow_up_at:$('detailFollowUp').value||null,interview_at:$('detailInterview').value||null,resume_version:$('detailResume').value,cover_letter_version:$('detailCover').value}); } const pageButton=event.target.closest('[data-page]'); if(pageButton&&!pageButton.disabled){ if(state.view==='jobs'){state.jobPage += pageButton.dataset.page==='next'?1:-1;refresh();} else {state.appPage += pageButton.dataset.page==='next'?1:-1;renderApplications();} } });
+    $('runButton').addEventListener('click',runScraper); $('refreshButton').addEventListener('click',()=>{delete askedAt['/health'];refresh();}); $('uploadForm').addEventListener('submit',uploadDocument); $('closeDetails').addEventListener('click',closePanel); $('detailsDialog').addEventListener('close',()=>{if(!$('detailsDialog').open)closePanel();});
+    document.addEventListener('click', event => { if(event.target.closest('#openJob')){state.opened=state.job=state.selected;writeAddress('replaceState');} const button=event.target.closest('button[data-action]'); if(button){ const action=button.dataset.action; const id=button.dataset.id; if(action==='select'){selectJob(id);return;} if(action==='back'){if(history.state?.reading)history.back();else{state.job=null;writeAddress('replaceState');setReading(false);}return;} if(action==='refresh'){refresh();return;} if(action==='details'){openPanel({job:id});return;} if(action==='contact'){updateJob(id,{contacted:true});return;} if(action==='clear-filters'){clearFilters();return;} if(action==='remove-filter'){removeFilter(button.dataset.key,button.dataset.value);return;} if(action==='automate'){automateSearch();return;} if(action.endsWith('-rule')){const rule=state.automations.find(item=>item.automation_id===id); if(!rule)return; if(action==='edit-rule'){startRule(structuredClone(rule)); $('ruleName').focus();} if(action==='delete-rule')deleteRule(rule); if(action==='toggle-rule')changeRule(id,{method:'PATCH',body:JSON.stringify({enabled:!rule.enabled})},rule.enabled?'Rule paused.':'Rule is on.'); return;} if(action==='dismiss-upload'){state.sending.splice(Number(button.dataset.index),1);renderImports();return;} if(action.startsWith('import-')){importAction(action,id);return;} if(action==='inbox-applied'){applied(id);return;} if(action==='open-packet'){openPanel({packet:button.dataset.packet});return;} if(action==='unfinished-remove'){updateJob(id,{active:false});return;} if(action==='inbox-skip'){$('skipReasons').hidden=false;$('skipReasons').querySelector('button').focus();return;} if(action==='skip-reason'){skip(id,button.dataset.reason);return;} if(action==='triage-save'){decide(id,'/triage',{method:'PATCH',body:JSON.stringify({decision:'save'})},'Saved.');return;} if(action==='outreach'){showOutreach(button);return;} if(action==='copy-message'||action==='copy-short'){copyText(button.closest('.outreach').querySelector(action==='copy-short'?'[data-short]':'textarea').value);return;} if(action==='add-keyword'){addKeyword(button.dataset.doc);return;} if(action==='document-cv'){updateDocument(button.dataset.doc,{use_as_cv:button.dataset.use==='true'});return;} if(action==='retry-document'){retryDocument(button.dataset.doc);return;} if(action==='rebuild-packet'){rebuildPacket(button.dataset.id);return;} if(action==='delete-keyword'){deleteKeyword(button.dataset.doc,button.dataset.keyword);return;} if(action==='delete-document'){deleteDocument(button.dataset.doc);return;} if(action.startsWith('triage-')){triageJob(button.dataset.id,action.slice(7));return;} if(action==='save-packet'){savePacket(button.dataset.packet);return;} if(action==='approve-packet'){approvePacket(button.dataset.packet);return;} if(action==='download-resume'){downloadResume(button.dataset.packet);return;} if(action==='manual-submitted'){markSubmitted(button.dataset.id);return;} if(action==='retry-queue'){retryApplication(button.dataset.id);return;} if(action==='save-details'){updateJob(id,{notes:$('detailNotes').value,next_follow_up_at:$('detailFollowUp').value||null,interview_at:$('detailInterview').value||null,resume_version:$('detailResume').value,cover_letter_version:$('detailCover').value});return;} const job=[...state.jobs,...state.applications,...state.today].find(item=>item.job_id===id); if(!job)return; if(action==='active')updateJob(job.job_id,{active:!job.is_active}); } const pageButton=event.target.closest('[data-page]'); if(pageButton&&!pageButton.disabled){ state.page=Math.min(state.page,state.pages)+(pageButton.dataset.page==='next'?1:-1); if(state.view==='jobs')choose(); else {writeAddress();render();} } });
     document.addEventListener('input', event => { const input=event.target.closest('#documentsView input'); if(input&&input.id)state.documentDrafts[input.id]=input.value; });
     document.addEventListener('change', event => { const keywordField=event.target.closest('[data-keyword-field]'); if(keywordField){saveKeyword(keywordField.dataset.doc,keywordField.dataset.keyword);return;} const toggle=event.target.closest('input[data-action="document-use"]'); if(toggle){updateDocument(toggle.dataset.doc,{use_for_scraping:toggle.checked});return;} const select=event.target.closest('select[data-action="status"]'); if(select&&select.value)updateJob(select.dataset.id,{application_status:select.value}); });
     document.addEventListener('keydown', event => {
@@ -1088,11 +1306,17 @@
       const target = { o:'#openJob', a:'[data-action=inbox-applied]', s:'[data-action=triage-save]', p:'[data-action=triage-apply]', x:'[data-action=inbox-skip]', m:'[data-action=outreach]' }[event.key];
       if (target) { event.preventDefault(); $('jobPane').querySelector(target)?.click(); }
     });
-    history.replaceState(null, '', location.hash); openAddress();
+    if (!location.hash) { const last = localStorage.getItem('jobRadarLast') || ''; history.replaceState(null, '', last.startsWith('#') ? last : '#inbox'); }
+    if (places.seen.list) state.filters = readAddress(places.seen.list).filters;
+    state.profile = kept.get('/api/profile') || null;
+    openAddress();
+    for (const [path, use] of Object.entries(shared)) if (kept.has(path)) use(kept.get(path));
     // Your CV's skills are compared with each post. Without them the page shows the match reasons instead.
-    api('/api/profile').then(profile => { state.profile = profile; if (state.view === 'inbox' && state.loaded.inbox) renderInbox(); }).catch(() => {});
-    setInterval(() => { if (!document.hidden && !$('detailsDialog').open && !(state.view === 'inbox' && $('skipReasons')?.hidden === false)) refresh(); }, 60000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    if (state.view !== 'documents') api('/api/profile').then(profile => { keep('/api/profile', profile); state.profile = profile; if (state.view === 'inbox') renderInbox(); }).catch(() => {});
+    // One second more than the minute that askShared waits.
+    setInterval(() => { if (!document.hidden && !$('detailsDialog').open && !(state.view === 'inbox' && $('skipReasons')?.hidden === false)) autoRefresh(); }, 61000);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) saveSession(); else if (!$('detailsDialog').open) autoRefresh(); });
+    addEventListener('pagehide', saveSession);
   </script>
 </body>
 </html>
