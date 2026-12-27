@@ -85,7 +85,11 @@ silently falling back to the static resume.
 | `allow_relocation` | boolean | `false` | Accept foreign on-site or hybrid listings only when the title, location, or description explicitly offers relocation or visa sponsorship. |
 | `excluded_seniority_title_terms` | list | built-in seniority list | Hard title exclusions evaluated first. |
 | `excluded_title_terms` | list | empty | Additional hard, token-aware title exclusions. |
+| `other_stack_title_terms` | list | empty | Hard title exclusions for another stack (`other stack: <term>`). A mixed title is kept when it also names `python` or `go`/`golang` and the resume profile actually has that skill. |
 | `seniority_penalty_terms` | list | empty | First matching term subtracts two points when not already hard-excluded. |
+
+A title with no target role and no resume-profile skill is excluded as
+`off-target title` before skill-only scoring.
 
 Hard exclusions always win, even when deterministic or semantic scores are
 high. See [Architecture](architecture.md) for lifecycle order.

@@ -138,6 +138,30 @@ matching:
     - account executive
     - recruiter
     - architect
+  # Titles for another stack are excluded unless the title also names Python/Go
+  # and the resume profile has that skill.
+  other_stack_title_terms:
+    - java
+    - .net
+    - c#
+    - c++
+    - ruby
+    - node.js
+    - node
+    - react native
+    - android
+    - ios
+    - salesforce
+    - sap
+    - sdet
+    - test
+    - qa
+    - trainer
+    - game developer
+    - security
+    - secops
+    - devsecops
+    - network
 
 
 monitoring:

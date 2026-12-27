@@ -12,11 +12,21 @@ from .dedupe import normalize_company
 
 _ROLE_WEIGHTS = (
     ("backend", 8),
+    ("back end", 8),
+    ("back-end", 8),
     ("platform", 6),
+    ("golang", 6),
+    ("python developer", 6),
+    ("python engineer", 6),
     ("software engineer", 5),
     ("software developer", 5),
+    ("sde", 5),
+    ("software development engineer", 5),
     ("api", 4),
+    ("ai engineer", 4),
+    ("llm", 4),
     ("full stack", 2),
+    ("full-stack", 2),
 )
 
 _EXPERIENCE_RANGE_PATTERN = re.compile(
@@ -134,6 +144,8 @@ def _required_years(text: str) -> int | None:
         for match in _EXPERIENCE_SINGLE_PATTERN.finditer(text)
         if not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
     )
+    # "Building on 30 years of experience" is the employer's age, not a requirement.
+    requirements = [years for years in requirements if years <= 20]
     return max(requirements) if requirements else None
 
 
@@ -156,6 +168,15 @@ def _relocation_signal(row: pd.Series) -> bool:
     )
 
 
+def _place_label(row: pd.Series) -> str:
+    """Return the best human-readable place label (NaN is not a place)."""
+    for field in ("country", "location"):
+        value = row.get(field)
+        if pd.notna(value) and str(value).strip():
+            return str(value)
+    return ""
+
+
 def _country_eligibility(
     row: pd.Series,
     allowed_countries: list[str],
@@ -168,16 +189,25 @@ def _country_eligibility(
     remote = pd.notna(is_remote) and bool(is_remote)
     if not remote and allow_global_remote:
         remote = bool(re.search(r"\b(remote|distributed|work from home)\b", location_text))
-    country = row.get("country")
     country_text = _text(row, ("country", "location"))
+    place = _place_label(row)
     allowed = {value.strip().lower() for value in allowed_countries}
     if remote:
         restriction = row.get("remote_restriction")
+        location_label = _original_text(row, ("location",)).strip()
         if (
             (pd.isna(restriction) or not str(restriction).strip())
             and _REMOTE_REGION_PATTERN.search(location_text)
         ):
-            restriction = location_text
+            restriction = location_label or location_text
+        site = str(row.get("site") or "").strip().lower()
+        # LinkedIn's location is where the employer hires, even for remote jobs.
+        if (
+            (pd.isna(restriction) or not str(restriction).strip())
+            and location_text
+            and site == "linkedin"
+        ):
+            restriction = location_label or location_text
         if pd.notna(restriction) and str(restriction).strip():
             restriction_text = str(restriction).strip()
             normalized_restriction = restriction_text.lower()
@@ -195,10 +225,10 @@ def _country_eligibility(
         return True, "country not listed"
 
     if not allowed or _country_matches(country_text, allowed_countries):
-        return True, str(country or row.get("location"))
+        return True, place
     if allow_relocation and _relocation_signal(row):
-        return True, f"relocation offered: {country or row.get('location')}"
-    return False, str(country or row.get("location"))
+        return True, f"relocation offered: {place}"
+    return False, place
 
 
 def _exclusion_reason(
@@ -210,14 +240,34 @@ def _exclusion_reason(
     company_blacklist: list[str],
     company_allowlist: list[str],
     minimum_salary: float,
+    other_stack_title_terms: list[str],
+    profile: dict[str, Any],
 ) -> str | None:
     title = _text(row, ("title",))
+    title_original = _original_text(row, ("title",))
     for term in excluded_seniority_title_terms:
         if _title_has_term(title, term):
             return f"seniority title: {term}"
     for term in excluded_title_terms:
         if _title_has_term(title, term):
             return f"excluded title: {term}"
+
+    profile_skills = {str(skill).strip().lower() for skill in profile.get("skills", [])}
+    for term in other_stack_title_terms:
+        if not _title_has_term(title, term):
+            continue
+        # A mixed title stays when the profile actually matches its Python/Go side.
+        if (_has_term(title_original, "python") and "python" in profile_skills) or (
+            _has_term(title_original, "go") and "go" in profile_skills
+        ):
+            continue
+        return f"other stack: {term}"
+
+    target = any(_has_term(title_original, role) for role, _ in _ROLE_WEIGHTS) or any(
+        _has_term(title_original, skill) for skill in profile.get("skills", [])
+    )
+    if not target:
+        return "off-target title"
 
     details = _text(
         row,
@@ -236,7 +286,7 @@ def _exclusion_reason(
         return f"requires {required_years} years"
 
     if not country_eligible:
-        return f"country not allowed: {row.get('country')}"
+        return f"country not allowed: {_place_label(row)}"
 
     company = normalize_company(row.get("company"))
     blacklist = {normalize_company(value) for value in company_blacklist}
@@ -325,6 +375,7 @@ def evaluate_jobs(
     excluded_seniority_title_terms: list[str] | None = None,
     allow_global_remote: bool = False,
     allow_relocation: bool = False,
+    other_stack_title_terms: list[str] | None = None,
 ) -> pd.DataFrame:
     """Explain every scraped row and flag jobs that pass deterministic matching."""
     if df.empty:
@@ -346,6 +397,7 @@ def evaluate_jobs(
     allowed_countries = allowed_countries or []
     company_blacklist = company_blacklist or []
     company_allowlist = company_allowlist or []
+    other_stack_title_terms = other_stack_title_terms or []
     if excluded_seniority_title_terms is None:
         excluded_seniority_title_terms = list(_DEFAULT_SENIORITY_TITLE_TERMS)
 
@@ -389,6 +441,8 @@ def evaluate_jobs(
             company_blacklist,
             company_allowlist,
             minimum_salary,
+            other_stack_title_terms,
+            profile,
         )
         for position, (_, row) in enumerate(ranked.iterrows())
     ]
@@ -438,6 +492,7 @@ def filter_and_rank(
     excluded_seniority_title_terms: list[str] | None = None,
     allow_global_remote: bool = False,
     allow_relocation: bool = False,
+    other_stack_title_terms: list[str] | None = None,
 ) -> pd.DataFrame:
     """Keep resume-matched jobs, ordered from strongest to weakest fit."""
     evaluated = evaluate_jobs(
@@ -455,5 +510,6 @@ def filter_and_rank(
         excluded_seniority_title_terms,
         allow_global_remote,
         allow_relocation,
+        other_stack_title_terms,
     )
     return select_matches(evaluated, minimum_score)

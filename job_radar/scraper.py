@@ -11,10 +11,31 @@ from typing import Any
 
 import pandas as pd
 from jobspy import scrape_jobs
+from jobspy.linkedin import LinkedIn
+from jobspy.model import Location
 
 from . import scrape_state
 
 _CONFIG_ONLY_KEYS = {"name", "always_run"}
+_ORIGINAL_LINKEDIN_GET_LOCATION = LinkedIn._get_location
+
+
+def _linkedin_location(self: Any, metadata_card: Any) -> Location | None:
+    original = _ORIGINAL_LINKEDIN_GET_LOCATION(self, metadata_card)
+    node = metadata_card.find(
+        "span", class_="job-search-card__location"
+    ) if metadata_card else None
+    text = node.get_text(strip=True) if node else ""
+    if text:
+        parts = [part.strip() for part in text.split(", ")]
+        # JobSpy only parses "City, State" or "City, State, Country".
+        if len(parts) == 1 or len(parts) > 3:
+            return Location(city=text)
+    return original
+
+
+if getattr(LinkedIn._get_location, "__name__", "") != _linkedin_location.__name__:
+    LinkedIn._get_location = _linkedin_location
 
 
 @dataclass
