@@ -229,6 +229,28 @@ _TABLES = {
                 ON DELETE CASCADE
         )
     """,
+    "job_imports": """
+        CREATE TABLE IF NOT EXISTS job_imports (
+            import_id TEXT PRIMARY KEY,
+            original_name TEXT NOT NULL,
+            stored_name TEXT,
+            origin TEXT NOT NULL CHECK(origin IN ('web', 'telegram')),
+            status TEXT NOT NULL DEFAULT 'queued'
+                CHECK(status IN ('queued', 'processing', 'needs_details',
+                                 'added', 'failed')),
+            error TEXT,
+            caption TEXT NOT NULL DEFAULT '',
+            text TEXT,
+            fields TEXT,
+            job_id TEXT,
+            warning TEXT,
+            note TEXT,
+            prepare INTEGER NOT NULL DEFAULT 0,
+            prepared INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """,
     "application_queue": """
         CREATE TABLE IF NOT EXISTS application_queue (
             job_id TEXT PRIMARY KEY,

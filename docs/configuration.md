@@ -300,7 +300,8 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
 | `JOB_RADAR_RESUME_FACTS_PATH` | none | Private override for `resume_tailoring.facts_path`. |
 | `JOB_RADAR_DOCUMENTS_PATH` | `data/documents` | Writable source-file storage for UI-managed documents. |
-| `JOB_RADAR_TESSERACT_CMD` | auto-detected | Optional Tesseract executable path for scanned document OCR. |
+| `JOB_RADAR_IMPORTS_PATH` | `data/job-imports` | Owner-only storage for files added as jobs. |
+| `JOB_RADAR_TESSERACT_CMD` | auto-detected | Optional Tesseract executable path for scanned documents and job screenshots. |
 | `JOB_RADAR_UI_TOKEN` | empty | Bearer token for UI API routes; required for non-loopback binds. |
 | `JOB_RADAR_ALLOW_NONLOCAL_UI` | unset | Must equal `1` to bind the UI outside loopback. |
 | `JOB_RADAR_INTERVAL_SECONDS` | `1800` | Docker scheduler scrape interval; must be positive. |

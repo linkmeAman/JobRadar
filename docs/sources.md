@@ -194,6 +194,21 @@ Two replies can be missed: one in a mail over 2 MiB (the run records the
 skipped mail as a source error), and one that arrives while the reader is off
 for longer than `max_posting_age_days`.
 
+## Jobs you add yourself
+
+A screenshot, document, pasted text, or Telegram message becomes a job with site
+`manual` (`job_radar/job_import.py`). It is rated like any other job, never sends
+an alert, and always appears in the Inbox, with a warning when a rule would have
+excluded it.
+
+- Labels such as `Role:` and `Company:` win. Next come a job page header and
+  sentences such as "Acme is hiring a Backend Engineer". The company is never
+  guessed: without one, the import waits for you to fill it in.
+- A job with the same link, or the same title and company, is reused. It becomes
+  `manual` only if the rules had hidden it. Links to a careers page or a shared form
+  do not identify a job.
+- The posting date is today unless the text states one.
+
 ## ATS discovery
 
 When `GOOGLE_CSE_KEY` and `GOOGLE_CSE_ID` are configured, discovery uses the

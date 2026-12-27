@@ -36,7 +36,8 @@ proxy in front of the UI must forward matching loopback `Host` headers for
 mutations to pass. Requests without an `Origin` header are accepted, so bearer
 authentication remains important when the server is reachable by other hosts.
 
-JSON request bodies must be objects and cannot exceed 10,000 bytes. Document
+JSON request bodies must be objects and cannot exceed 10,000 bytes, except
+`POST /api/job-imports`, which allows 50,000 characters of text. Document
 uploads use `multipart/form-data` and allow one supported file up to 25 MiB.
 
 ## Endpoints
@@ -295,6 +296,40 @@ suggested first; other phrases are filtered for filler words, adverbs, numbers,
 and overlap with already-kept terms (at most 70 suggestions). Only enabled keywords belonging to a
 ready document with `use_for_scraping` enabled are loaded into the next scraper
 run. All mutations write audit-log events.
+
+### Job imports
+
+These routes add a job from a screenshot, document, or pasted text. Everything is
+read on this machine, and no link is opened.
+
+- `GET /api/job-imports` returns `{"items": [...]}`, the newest 50.
+- `POST /api/job-imports` accepts a multipart `document` with an optional `prepare`
+  field (`true` or `false`), or JSON `{"text": "...", "prepare": false}`. It
+  returns `202` with the queued import. Images are PNG, JPG, or WebP up to 15 MiB
+  and 40 megapixels; PDF, DOCX, MD, and TXT files go up to 25 MiB; text up to
+  50,000 characters. HEIC is refused.
+- `PATCH /api/job-imports/{id}` takes any of `title`, `company`, `location`, and
+  `url`. It adds the job once title and company are known, and corrects a job that
+  was already added, which keeps its `job_id`.
+- `POST /api/job-imports/{id}/retry` reads a `failed` or `needs_details` import
+  again, or repeats a failed preparation (`202`; `404` unknown; `409` otherwise).
+- `DELETE /api/job-imports/{id}` removes the record and its file. The job stays.
+
+```json
+{"import_id": "...", "original_name": "post.png", "origin": "web",
+ "status": "added", "error": null,
+ "fields": {"title": "Backend Engineer", "company": "Acme Labs", "location": "Pune",
+            "url": "", "emails": [], "required_experience": 3, "skills": ["python"]},
+ "text": "first 4,000 characters", "job_id": "...", "match_score": 9,
+ "warning": null, "prepared": false, "created_at": "..."}
+```
+
+`status` is `queued`, `processing`, `needs_details` (title or company missing),
+`added`, or `failed`. `warning` says why the rules would have hidden the job, that
+the fit is low, or that you already decided on it. With `prepare`, a preparation
+problem leaves the job `added` and explains itself in `error`. A Markdown or text
+file whose headings each name a role and give at least two of company, location,
+and how to apply becomes one import per job, 20 at most.
 
 ### `POST /api/triggers`
 

@@ -303,14 +303,16 @@ def _rejudge_stored(
                 alerts = []
                 for stored, (_, row) in zip(rows, evaluated.iterrows(), strict=True):
                     job_id = stored["job_id"]
-                    matched = bool(row["matched"])
+                    # The owner added these, so no rule may hide them.
+                    manual = stored["site"] == "manual"
+                    matched = manual or bool(row["matched"])
                     newly_matched = matched and not stored["matched"]
                     judged += 1
                     gained += int(newly_matched)
                     removed += int(not matched and bool(stored["matched"]))
                     values = [market._json_value(row.get(key)) for key in fields]
                     values[fields.index("country_eligible")] = int(
-                        row["country_eligible"]
+                        manual or row["country_eligible"]
                     )
                     values[fields.index("matched")] = int(matched)
                     connection.execute(

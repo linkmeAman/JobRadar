@@ -31,6 +31,7 @@ from .. import (
     environment,
     funnel,
     job_filters,
+    job_import,
     main,
     market,
     outreach,
@@ -673,6 +674,8 @@ class JobRadarServer(ThreadingHTTPServer):
             self.document_executor.submit(
                 document_library.process_document, document_id
             )
+        for import_id in job_import.pending_import_ids():
+            self.document_executor.submit(job_import.process_import, import_id)
 
     def server_close(self) -> None:
         self.trigger_executor.shutdown(wait=False, cancel_futures=True)
@@ -743,9 +746,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self, limit: int = 10000) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", 0))
-        if length > 10000:
+        if length > limit:
             raise ValueError("request body is too large")
         raw = self.rfile.read(length) if length else b"{}"
         value = json.loads(raw.decode("utf-8"))
@@ -753,7 +756,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("request body must be a JSON object")
         return value
 
-    def _uploaded_document(self) -> tuple[str, bytes, bool]:
+    def _uploaded_document(self, flag: str = "use_as_cv") -> tuple[str, bytes, bool]:
         content_type = self.headers.get("Content-Type", "")
         if not content_type.lower().startswith("multipart/form-data;"):
             raise ValueError("document upload must use multipart/form-data")
@@ -786,11 +789,29 @@ class RequestHandler(BaseHTTPRequestHandler):
         choices = [
             (part.get_payload(decode=True) or b"").strip()
             for name, part in fields
-            if name == "use_as_cv"
+            if name == flag
         ]
         if any(choice not in {b"true", b"false"} for choice in choices):
-            raise ValueError("use_as_cv must be true or false")
+            raise ValueError(f"{flag} must be true or false")
         return filename, content, b"true" in choices
+
+    def _create_job_import(self) -> dict[str, Any]:
+        content_type = self.headers.get("Content-Type", "").lower()
+        if content_type.startswith("multipart/form-data;"):
+            filename, content, prepare = self._uploaded_document("prepare")
+            return job_import.create_file_import(filename, content, prepare=prepare)
+        # JSON escapes can spell one character with twelve bytes.
+        body = self._body(job_import.MAX_TEXT_CHARS * 12 + 10000)
+        text, prepare = body.get("text"), body.get("prepare", False)
+        if not isinstance(text, str):
+            raise ValueError("provide a document upload or text")
+        if not isinstance(prepare, bool):
+            raise ValueError("prepare must be true or false")
+        return job_import.create_text_import(text, prepare=prepare)
+
+    def _import_error(self, exc: ValueError, status: int) -> None:
+        missing = str(exc) == "import not found"
+        self._error(str(exc), HTTPStatus.NOT_FOUND if missing else status)
 
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
@@ -885,6 +906,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json(document_library.list_documents())
+            elif parsed.path == "/api/job-imports":
+                if not self._guard():
+                    return
+                self._json({"items": job_import.list_imports()})
             elif parsed.path == "/api/profile":
                 if not self._guard():
                     return
@@ -986,6 +1011,37 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         parts = [unquote(value) for value in path.strip("/").split("/")]
+        if path == "/api/job-imports" or (
+            len(parts) == 4
+            and parts[:2] == ["api", "job-imports"]
+            and parts[3] == "retry"
+        ):
+            if not self._guard(mutating=True):
+                return
+            retried = len(parts) == 4
+            try:
+                item = (
+                    job_import.retry_import(parts[2])
+                    if retried else self._create_job_import()
+                )
+            except ValueError as exc:
+                self._import_error(
+                    exc, HTTPStatus.CONFLICT if retried else HTTPStatus.BAD_REQUEST
+                )
+                return
+            except sqlite3.Error as exc:
+                self._error(str(exc))
+                return
+            self.server.document_executor.submit(
+                job_import.process_import, item["import_id"]
+            )
+            _audit(
+                "job_import_retried" if retried else "job_import_created",
+                None,
+                {"import_id": item["import_id"]},
+            )
+            self._json(item, HTTPStatus.ACCEPTED)
+            return
         if (
             len(parts) == 4
             and parts[:2] == ["api", "documents"]
@@ -1187,6 +1243,18 @@ class RequestHandler(BaseHTTPRequestHandler):
             except (ValueError, RuntimeError, sqlite3.Error) as exc:
                 self._error(str(exc))
             return
+        if len(parts) == 3 and parts[:2] == ["api", "job-imports"]:
+            if not self._guard(mutating=True):
+                return
+            try:
+                item = job_import.update_import(parts[2], self._body())
+                _audit("job_import_updated", item["job_id"], {"import_id": parts[2]})
+                self._json(item)
+            except ValueError as exc:
+                self._import_error(exc, HTTPStatus.BAD_REQUEST)
+            except sqlite3.Error as exc:
+                self._error(str(exc))
+            return
         if len(parts) == 3 and parts[:2] == ["api", "documents"]:
             if not self._guard(mutating=True):
                 return
@@ -1305,6 +1373,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                 document_library.delete_document(parts[2])
                 _audit("document_deleted", None, {"document_id": parts[2]})
                 self._json({"document_id": parts[2], "deleted": True})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "job-imports"]:
+                try:
+                    job_import.delete_import(parts[2])
+                except ValueError as exc:
+                    self._import_error(exc, HTTPStatus.BAD_REQUEST)
+                    return
+                _audit("job_import_deleted", None, {"import_id": parts[2]})
+                self._json({"import_id": parts[2], "deleted": True})
                 return
             if (
                 len(parts) == 5
