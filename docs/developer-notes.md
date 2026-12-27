@@ -189,9 +189,12 @@ Two Codex reviews ran on 27 December 2026. These points were checked and left:
   is lost, the retry can send it twice. A rare duplicate beats a missed job.
 - **SmartRecruiters and Hirist extra pages.** The first page is the newest.
 
-A range such as "3-8 years" is judged by its lower number when that number is
-at most `matching.years_of_experience`, otherwise by its upper number
-(`matcher._required_years`). `job_sightings` holds
+A range such as "4-7 years" is judged by its lower number, like "4+ years"
+(`matcher._required_years`): with 3 years and a maximum of 5 it passes, labelled
+"4+ years stretch", while "6-9 years" is rejected. "Member of Technical Staff"
+and "MTS" are read as "software engineer" (`matcher.role_title`), so the seniority
+word "staff" does not reject them; "Senior" or "Principal" before them still does.
+`job_sightings` holds
 about 125 MB of the 221 MB database; deleting old rows needs the owner's
 agreement.
 

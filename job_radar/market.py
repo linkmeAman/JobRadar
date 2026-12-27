@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import dedupe, job_filters, storage
+from . import dedupe, job_filters, matcher, storage
 
 # The shared taxonomy lives in skills; re-export it for existing callers.
 from .skills import DISPLAY_NAMES as DISPLAY_NAMES
@@ -138,7 +138,7 @@ def role_family(title: Any) -> str | None:
 
 
 def seniority(title: Any) -> str:
-    value = str(title or "").lower()
+    value = matcher.role_title(str(title or "")).lower()
     if any(term in value for term in ("principal", "staff", "lead", "manager", "director", "head")):
         return "senior_plus"
     if re.search(r"(?<!\w)(senior|sr\.?)(?!\w)", value):

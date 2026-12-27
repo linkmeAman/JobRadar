@@ -82,7 +82,7 @@ silently falling back to the static resume.
 | `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
 | `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
 | `maximum_required_years` | integer | `5` | Fallback hard experience ceiling when the CV has no detected years; otherwise CV years plus two. |
-| `years_of_experience` | integer | `0` | Fallback experience when the CV has no detected years; shipped config uses `3`. For a range `a-b years`, use `a` when `a <= years_of_experience`, otherwise `b`. |
+| `years_of_experience` | integer | `0` | Fallback experience when the CV has no detected years; shipped config uses `3`. A range `a-b years` asks for `a`, like `a+ years`. A job that asks for more than these years but not more than the maximum passes and is labelled `4+ years stretch` in its match reasons. |
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
