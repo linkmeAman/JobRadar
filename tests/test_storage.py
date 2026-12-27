@@ -81,6 +81,49 @@ class StorageTests(unittest.TestCase):
             connection.close()
         self.assertEqual(row, ("queued", None))
 
+    def test_legacy_schema_gains_automation_tables_without_changing_jobs(self) -> None:
+        connection = storage.connect(self.database)
+        connection.execute("DROP TABLE automation_runs")
+        connection.execute("DROP TABLE automations")
+        connection.execute(
+            "INSERT INTO seen_jobs(job_id,title,company,site) "
+            "VALUES ('legacy-job','Engineer','Juniper Example','manual')"
+        )
+        connection.commit()
+        connection.close()
+
+        connection = storage.connect(self.database)
+        try:
+            self.assertEqual(connection.execute(
+                "SELECT title FROM seen_jobs WHERE job_id='legacy-job'"
+            ).fetchone(), ("Engineer",))
+            connection.execute(
+                "INSERT INTO automations VALUES "
+                "('a','Example','{}','[\"save\"]',1,'now','now','now',NULL)"
+            )
+            connection.execute(
+                "INSERT INTO market_jobs(job_id,first_seen_at,last_seen_at) "
+                "VALUES ('job','now','now')"
+            )
+            connection.execute(
+                "INSERT INTO automation_runs(automation_id,job_id,status,ran_at) "
+                "VALUES ('a','job','success','now')"
+            )
+            self.assertEqual(connection.execute(
+                "SELECT failures FROM automation_runs"
+            ).fetchone()[0], "{}")
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO automation_runs(automation_id,job_id,status,ran_at) "
+                    "VALUES ('a','job','success','now')"
+                )
+            connection.execute("DELETE FROM automations WHERE automation_id='a'")
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM automation_runs"
+            ).fetchone()[0], 0)
+        finally:
+            connection.close()
+
     def test_legacy_documents_gain_a_nullable_cv_marker_and_keep_rows(self) -> None:
         connection = storage.connect(self.database)
         connection.execute("ALTER TABLE documents DROP COLUMN resume_set_at")

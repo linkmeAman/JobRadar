@@ -385,6 +385,7 @@ def _command_reply(text: str) -> str | None:
                 "/applied <id> — record an application\n"
                 "/contacted <id> — reset follow-up clock\n"
                 "/status <id> <status> — update hiring stage\n\n"
+                "Send a job screenshot, file, or its full text to add that job.\n\n"
                 "Buttons on each job card prepare applications, save or skip "
                 "jobs, and record networking or applications."
             )
@@ -493,6 +494,16 @@ def _callback_reply(data: str) -> str | None:
     return None
 
 
+def _is_job_message(message: dict[str, Any]) -> bool:
+    """Whether the owner sent a job: a photo, a file, or a long text."""
+    text = message.get("text")
+    return bool(message.get("photo") or message.get("document")) or (
+        isinstance(text, str)
+        and len(text) >= 200
+        and not text.lstrip().startswith("/")
+    )
+
+
 def process_telegram_commands() -> int:
     """Apply supported commands from the authorized Telegram chat."""
     _, configured_chat_id = notifier.get_credentials()
@@ -511,6 +522,12 @@ def process_telegram_commands() -> int:
             if reply is not None:
                 notifier.send_text(reply)
                 processed += 1
+        if chat_id == configured_chat_id and _is_job_message(message):
+            from . import job_import
+
+            # Only stored here: the worker's import thread downloads and reads it.
+            job_import.queue_telegram(update_id, message)
+            processed += 1
         callback = update.get("callback_query") or {}
         callback_message = callback.get("message") or {}
         callback_chat_id = str((callback_message.get("chat") or {}).get("id", ""))

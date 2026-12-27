@@ -14,6 +14,31 @@ class _Stop(Exception):
 
 
 class ApplicationWorkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = patch("job_radar.application_worker.threading.Thread")
+        self.thread = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_imports_run_in_one_background_thread(self) -> None:
+        with patch(
+            "job_radar.application_worker.environment.load_env_file"
+        ), patch(
+            "job_radar.application_worker.load_config", side_effect=_Stop
+        ), patch(
+            "job_radar.application_worker.RunWatchdog.check"
+        ), patch(
+            "job_radar.application_worker.logging.exception"
+        ), patch(
+            "job_radar.application_worker.time.sleep", side_effect=[None, _Stop]
+        ):
+            with self.assertRaises(_Stop):
+                application_worker.run_forever()
+        self.thread.assert_called_once_with(
+            target=application_worker.job_import.run_telegram_imports,
+            name="telegram-imports", daemon=True,
+        )
+        self.thread.return_value.start.assert_called_once_with()
+
     def test_enabled_settings_process_commands_and_log_count(self) -> None:
         config = {"applications": {"enabled": True}, "resume": {}}
         with patch(

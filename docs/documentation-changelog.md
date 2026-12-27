@@ -3,6 +3,18 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — New dashboard
+
+- Replaced the old tab names in the README, `PROJECT.md`, and the operations guide,
+  and documented `skills` on `GET /api/today`.
+
+## 2026-12-27 — Jobs from screenshots, documents, and text
+
+- Documented the job import routes, `JOB_RADAR_IMPORTS_PATH`, sending jobs to the
+  Telegram bot, the `manual` site, and schema version 14 (`job_imports`).
+- Documented the background Telegram queue, the protection of every imported job, and
+  published details that a correction cannot change.
+
 ## 2026-12-27 — An uploaded CV drives everything
 
 - Documented "Use as my CV", its fallback order, the `use_as_cv` upload and patch

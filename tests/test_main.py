@@ -292,6 +292,7 @@ class MainTests(unittest.TestCase):
             "matcher.evaluate_jobs": evaluated,
             "matcher.select_matches": evaluated,
             "dedupe.filter_new": evaluated,
+            "automations.run_for_new_jobs": 0,
             "auto_apply.enqueue_eligible": [],
             "dedupe.expire_pending": 0,
             "dedupe.pending_notifications": pd.DataFrame(),
@@ -320,6 +321,49 @@ class MainTests(unittest.TestCase):
             except RuntimeError as exc:
                 patched["error"] = exc
         return patched
+
+    def test_automations_run_after_storage_before_notification_selection(self) -> None:
+        order = []
+
+        def stored(jobs):
+            order.append("stored")
+            return jobs
+
+        def automated(config):
+            order.append("automated")
+            return 0
+
+        def urgent(*args, **kwargs):
+            order.append("urgent")
+            return pd.DataFrame()
+
+        self._deliver(pd.DataFrame(), [], **{
+            "dedupe.filter_new": stored,
+            "automations.run_for_new_jobs": automated,
+            "market.pending_urgent_jobs": urgent,
+        })
+        self.assertEqual(order, ["stored", "automated", "urgent"])
+
+    def test_realtime_delivery_excludes_automatically_hidden_jobs(self) -> None:
+        jobs = pd.DataFrame([
+            {"title": "Backend Engineer", "company": "Invented Elm",
+             "site": "google", "job_url": "https://example.test/hidden"},
+            {"title": "Backend Engineer", "company": "Invented Pine",
+             "site": "google", "job_url": "https://example.test/visible"},
+        ])
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        hidden = dedupe.job_id_for(jobs.iloc[0])
+        visible = dedupe.job_id_for(jobs.iloc[1])
+        market.set_triage(hidden, "reject", reason="other", actor="automation")
+        calls = self._deliver(pd.DataFrame(), [], **{
+            "load_config": _config(),
+            "dedupe.pending_notifications": dedupe.pending_notifications(),
+            "notifier.send_all": 1,
+        })
+        self.assertEqual(
+            list(calls["notifier.send_all"].call_args.args[0]["job_id"]), [visible]
+        )
 
     def test_partial_telegram_failure_still_emails_delivered_jobs(self) -> None:
         def send_one_then_fail(_jobs, on_sent):

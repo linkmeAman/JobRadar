@@ -101,6 +101,9 @@ def normalize_job_url(value: Any) -> str:
 
 def job_id_for(row: pd.Series) -> str:
     """Prefer normalized URL identity, falling back to the legacy hash."""
+    explicit = row.get("_job_id")
+    if isinstance(explicit, str):  # An imported job whose link names no single job.
+        return explicit
     normalized_url = normalize_job_url(row.get("job_url"))
     if normalized_url:
         return hashlib.sha256(normalized_url.encode("utf-8")).hexdigest()

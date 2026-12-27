@@ -18,6 +18,9 @@ from .environment import load_env_file
 
 TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
 TELEGRAM_UPDATES_URL = "https://api.telegram.org/bot{token}/getUpdates"
+TELEGRAM_FILE_INFO_URL = "https://api.telegram.org/bot{token}/getFile"
+TELEGRAM_FILE_URL = "https://api.telegram.org/file/bot{token}/{path}"
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 TELEGRAM_CALLBACK_URL = "https://api.telegram.org/bot{token}/answerCallbackQuery"
 SEND_DELAY_SECONDS = 0.3
 MAX_SEND_ATTEMPTS = 3
@@ -332,15 +335,49 @@ def send_all(
     return sent
 
 
-def send_text(text: str) -> None:
+def send_text(text: str, *, reply_markup: dict[str, Any] | None = None) -> None:
     """Send one non-job message to the configured Telegram chat."""
     token, chat_id = get_credentials()
     _send_message(
         TELEGRAM_API_URL.format(token=token),
         chat_id,
         text,
+        reply_markup,
         disable_web_page_preview=True,
     )
+
+
+def download_file(file_id: str) -> bytes:
+    """Download one file sent to the bot, refusing redirects and large files."""
+    token, _ = get_credentials()
+    try:
+        response = requests.get(
+            TELEGRAM_FILE_INFO_URL.format(token=token),
+            params={"file_id": file_id},
+            timeout=20,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        path = str(response.json()["result"]["file_path"])
+        if not re.fullmatch(r"[\w./-]+", path) or ".." in path:
+            raise ValueError("unexpected file path")
+        content = bytearray()
+        with requests.get(
+            TELEGRAM_FILE_URL.format(token=token, path=path),
+            timeout=60,
+            stream=True,
+            allow_redirects=False,
+        ) as download:
+            if download.status_code != 200:
+                raise ValueError("unexpected status")
+            for chunk in download.iter_content(65536):
+                content.extend(chunk)
+                if len(content) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("file is too large")
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        # The request URL holds the bot token, so its error must not escape.
+        raise RuntimeError("Telegram file download failed") from None
+    return bytes(content)
 
 
 def answer_callback_query(callback_query_id: str, text: str) -> None:

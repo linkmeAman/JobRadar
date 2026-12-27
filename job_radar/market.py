@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import dedupe, storage
+from . import dedupe, job_filters, storage
 
 # The shared taxonomy lives in skills; re-export it for existing callers.
 from .skills import DISPLAY_NAMES as DISPLAY_NAMES
@@ -244,6 +244,7 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
     if jobs.empty:
         return 0
     observed = _now(now).isoformat()
+    protected = job_filters.owner_added("market_jobs")
     connection = _connection()
     stored = 0
     try:
@@ -278,7 +279,7 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
                     json.dumps(payload, default=str, allow_nan=False),
                 )
                 connection.execute(
-                    """
+                    f"""
                     INSERT INTO market_jobs(
                         job_id,title,company,normalized_company,site,job_url,description,
                         city,state,country,is_remote,date_posted,min_amount,max_amount,currency,
@@ -292,7 +293,7 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
                         title=COALESCE(excluded.title,market_jobs.title),
                         company=COALESCE(excluded.company,market_jobs.company),
                         normalized_company=COALESCE(excluded.normalized_company,market_jobs.normalized_company),
-                        site=COALESCE(excluded.site,market_jobs.site), job_url=COALESCE(excluded.job_url,market_jobs.job_url),
+                        site=CASE WHEN market_jobs.site='manual' THEN 'manual' ELSE COALESCE(excluded.site,market_jobs.site) END, job_url=COALESCE(excluded.job_url,market_jobs.job_url),
                         description=CASE WHEN length(COALESCE(excluded.description,'')) > length(COALESCE(market_jobs.description,'')) THEN excluded.description ELSE market_jobs.description END,
                         city=COALESCE(excluded.city,market_jobs.city), state=COALESCE(excluded.state,market_jobs.state),
                         country=COALESCE(excluded.country,market_jobs.country), is_remote=COALESCE(excluded.is_remote,market_jobs.is_remote),
@@ -301,11 +302,12 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
                         currency=COALESCE(excluded.currency,market_jobs.currency), last_seen_at=excluded.last_seen_at,
                         role_family=COALESCE(excluded.role_family,market_jobs.role_family), seniority=excluded.seniority,
                         required_experience=COALESCE(excluded.required_experience,market_jobs.required_experience),
-                        country_eligible=COALESCE(excluded.country_eligible,market_jobs.country_eligible), country_eligibility=COALESCE(excluded.country_eligibility,market_jobs.country_eligibility),
+                        country_eligible=CASE WHEN {protected} THEN 1 ELSE COALESCE(excluded.country_eligible,market_jobs.country_eligible) END, country_eligibility=COALESCE(excluded.country_eligibility,market_jobs.country_eligibility),
                         match_score=excluded.match_score, match_reasons=excluded.match_reasons,
                         opportunity_score=excluded.opportunity_score, opportunity_reasons=excluded.opportunity_reasons,
                         action_priority=excluded.action_priority, action_reasons=excluded.action_reasons,
-                        exclusion_reason=excluded.exclusion_reason, matched=excluded.matched,
+                        exclusion_reason=excluded.exclusion_reason,
+                        matched=CASE WHEN {protected} THEN 1 ELSE excluded.matched END,
                         description_complete=MAX(market_jobs.description_complete,excluded.description_complete),
                         data_quality=CASE WHEN MAX(market_jobs.description_complete,excluded.description_complete)=1 THEN 'complete' ELSE 'incomplete' END,
                         extractor_version=COALESCE(excluded.extractor_version,market_jobs.extractor_version), raw_payload=excluded.raw_payload
@@ -357,6 +359,7 @@ def today(
     pending_only: bool = False,
     newest_first: bool = False,
     max_age_days: int | None = None,
+    filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return a stable, bounded daily decision queue.
 
@@ -364,6 +367,24 @@ def today(
     opt into ``pending_only`` so a job already delivered in an earlier digest
     cannot displace an older pending notification.
     """
+    return today_page(
+        limit, company_limit, pending_only=pending_only, newest_first=newest_first,
+        max_age_days=max_age_days, filters=filters,
+    )["items"]
+
+
+def today_page(
+    limit: int = 8,
+    company_limit: int = 2,
+    *,
+    pending_only: bool = False,
+    newest_first: bool = False,
+    max_age_days: int | None = None,
+    filters: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    filters = job_filters.normalize(filters)
+    filter_sql, parameters = job_filters.where(filters)
+    limit = max(1, min(limit, 50))
     delivery_join = ""
     delivery_filter = ""
     if pending_only:
@@ -380,6 +401,13 @@ def today(
     )
     connection = _connection()
     try:
+        conditions = f"""FROM market_jobs m {delivery_join}
+            WHERE {job_filters.INBOX_WHERE} {delivery_filter}
+              AND m.first_seen_at >= ? AND {filter_sql}"""
+        parameters = [cutoff, *parameters]
+        total = connection.execute(
+            f"SELECT COUNT(*) {conditions}", parameters
+        ).fetchone()[0]
         rows = connection.execute(
             f"""
             SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
@@ -388,17 +416,11 @@ def today(
                    m.required_experience,m.country_eligibility,m.first_seen_at,
                    m.city,m.min_amount,m.max_amount,m.currency,
                    json_extract(m.raw_payload,'$.applicants')
-            FROM market_jobs m
-            {delivery_join}
-            LEFT JOIN job_triage t ON t.job_id=m.job_id
-            LEFT JOIN applications a ON a.job_id=m.job_id
-            WHERE t.job_id IS NULL AND a.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
-              {delivery_filter}
-              AND m.first_seen_at >= ?
+            {conditions}
             ORDER BY {order}
             LIMIT 250
             """,
-            (cutoff,),
+            parameters,
         ).fetchall()
     finally:
         connection.close()
@@ -408,14 +430,69 @@ def today(
     for row in rows:
         item = dict(zip(columns, row))
         company = dedupe.normalize_company(item.get("company")) or str(item["job_id"])
-        if companies.get(company, 0) >= company_limit:
+        if not set(filters) - {"days"} and companies.get(company, 0) >= company_limit:
             continue
         item["is_remote"] = bool(item["is_remote"]) if item["is_remote"] is not None else None
         selected.append(item)
         companies[company] = companies.get(company, 0) + 1
-        if len(selected) >= max(1, min(limit, 50)):
+        if len(selected) >= limit:
             break
-    return selected
+    _add_skills(selected)
+    return {"items": selected, "limit": limit, "total": total}
+
+
+def _add_skills(jobs: list[dict[str, Any]]) -> None:
+    """Give each job the skills its post names, required ones first."""
+    by_id: dict[str, dict[str, Any]] = {job["job_id"]: job for job in jobs}
+    for job in jobs:
+        job["skills"] = []
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            f"""SELECT job_id,normalized_term FROM job_requirements
+                WHERE job_id IN ({",".join("?" * len(by_id))})
+                ORDER BY CASE requirement_type WHEN 'required' THEN 0
+                         WHEN 'preferred' THEN 1 ELSE 2 END,requirement_id""",
+            list(by_id),
+        ).fetchall()
+    finally:
+        connection.close()
+    for job_id, term in rows:
+        by_id[job_id]["skills"].append(display_name(term))
+
+
+def filter_options() -> dict[str, list[dict[str, Any]]]:
+    cutoff = (_now() - timedelta(days=30)).isoformat()
+    connection = _connection()
+    try:
+        sources = connection.execute(
+            f"""SELECT CASE WHEN m.site LIKE 'ats:%' THEN 'ats' ELSE m.site END,
+                       COUNT(*) AS n
+                FROM market_jobs m
+                WHERE {job_filters.INBOX_WHERE} AND m.first_seen_at >= ?
+                  AND m.site IS NOT NULL AND m.site != ''
+                GROUP BY 1 ORDER BY n DESC,1""", (cutoff,),
+        ).fetchall()
+        skills = connection.execute(
+            f"""SELECT r.normalized_term,COUNT(DISTINCT m.job_id) AS n
+                FROM market_jobs m JOIN job_requirements r ON r.job_id=m.job_id
+                WHERE {job_filters.INBOX_WHERE} AND m.first_seen_at >= ?
+                GROUP BY r.normalized_term ORDER BY n DESC,r.normalized_term
+                LIMIT 40""", (cutoff,),
+        ).fetchall()
+    finally:
+        connection.close()
+    return {
+        "sources": [
+            {"value": source, "count": count,
+             "label": "Company boards" if source == "ats" else source}
+            for source, count in sources
+        ],
+        "skills": [
+            {"value": skill, "label": display_name(skill), "count": count}
+            for skill, count in skills
+        ],
+    }
 
 
 def saved_jobs(limit: int = 10) -> list[dict[str, Any]]:
@@ -495,6 +572,8 @@ def pending_urgent_jobs(
             JOIN seen_jobs s ON s.job_id = m.job_id
             WHERE s.notified_at IS NULL AND s.expired_at IS NULL
               AND s.is_active = 1 AND m.matched = 1
+              AND NOT EXISTS (SELECT 1 FROM job_triage t WHERE t.job_id=m.job_id
+                              AND t.decision IN ('reject','ineligible'))
             ORDER BY m.action_priority DESC,m.first_seen_at DESC
             """
         ).fetchall()
@@ -541,6 +620,23 @@ def pending_urgent_jobs(
             counts[company] = counts.get(company, 0) + 1
         keep.append(True)
     return selected.iloc[keep].reset_index(drop=True)
+
+
+def without_hidden_jobs(jobs: pd.DataFrame) -> pd.DataFrame:
+    """Remove rejected jobs from realtime notification delivery."""
+    if jobs.empty:
+        return jobs.copy()
+    connection = _connection()
+    try:
+        hidden = {
+            row[0] for row in connection.execute(
+                "SELECT job_id FROM job_triage WHERE decision IN ('reject','ineligible')"
+            )
+        }
+    finally:
+        connection.close()
+    ids = jobs["job_id"] if "job_id" in jobs else jobs.apply(dedupe.job_id_for, axis=1)
+    return jobs.loc[~ids.isin(hidden)].copy().reset_index(drop=True)
 
 
 def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
@@ -616,19 +712,27 @@ def set_triage(job_id_or_prefix: str, decision: str, *, reason: str | None = Non
     connection = _connection()
     try:
         with connection:
+            # An automation never replaces the owner's decision or hides a job they added,
+            # even when either happened after it chose the job.
             connection.execute(
-                """INSERT INTO job_triage(job_id,decision,reason,notes,actor,decided_at,updated_at)
-                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET
+                f"""INSERT INTO job_triage(job_id,decision,reason,notes,actor,decided_at,updated_at)
+                   SELECT ?,?,?,?,?,?,?
+                   WHERE ?!='automation' OR ?!='reject' OR NOT EXISTS (
+                       SELECT 1 FROM market_jobs m
+                       WHERE m.job_id=? AND {job_filters.owner_added()})
+                   ON CONFLICT(job_id) DO UPDATE SET
                    decision=excluded.decision,reason=excluded.reason,notes=excluded.notes,
-                   actor=excluded.actor,updated_at=excluded.updated_at""",
-                (job_id, normalized, reason_value, str(notes)[:2000], actor, timestamp, timestamp),
+                   actor=excluded.actor,updated_at=excluded.updated_at
+                   WHERE excluded.actor!='automation' OR job_triage.actor='automation'""",
+                (job_id, normalized, reason_value, str(notes)[:2000], actor, timestamp, timestamp,
+                 actor, normalized, job_id),
             )
     finally:
         connection.close()
     try:
         if normalized in {"apply", "network_first"}:
             dedupe.record_feedback(job_id, "relevant", source="triage")
-        elif normalized in {"reject", "ineligible"}:
+        elif normalized in {"reject", "ineligible"} and actor != "automation":
             dedupe.record_feedback(job_id, "irrelevant", source="triage")
     except ValueError:
         pass

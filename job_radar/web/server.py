@@ -24,11 +24,14 @@ from .. import (
     application_packets,
     application_tracker,
     auto_apply,
+    automations,
     dedupe,
     document_library,
     emailer,
     environment,
     funnel,
+    job_filters,
+    job_import,
     main,
     market,
     outreach,
@@ -267,6 +270,7 @@ def _job_filters(
     triage_status: str | None = None,
     role_family: str | None = None,
     minimum_action_priority: int | None = None,
+    filters: dict[str, Any] | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     parameters: list[Any] = []
@@ -304,18 +308,19 @@ def _job_filters(
     if minimum_action_priority is not None:
         clauses.append("COALESCE(m.action_priority, 0) >= ?")
         parameters.append(max(0, min(int(minimum_action_priority), 100)))
-    normalized_query = str(query or "").strip()
-    if normalized_query:
-        clauses.append(
-            """
-            (LOWER(COALESCE(json_extract(s.notification_payload, '$.title'), s.title, ''))
-             LIKE LOWER(?) OR
-             LOWER(COALESCE(json_extract(s.notification_payload, '$.company'), s.company, ''))
-             LIKE LOWER(?))
-            """
-        )
-        pattern = f"%{normalized_query}%"
-        parameters.extend((pattern, pattern))
+    shared_filters = job_filters.normalize(filters)
+    if query is not None:
+        shared_filters["q"] = query
+    shared_sql, shared_parameters = job_filters.where(
+        shared_filters,
+        text_columns=(
+            "COALESCE(m.title,json_extract(s.notification_payload,'$.title'),s.title)",
+            "COALESCE(m.company,json_extract(s.notification_payload,'$.company'),s.company)",
+            "m.city", "m.description",
+        ),
+    )
+    clauses.append(shared_sql)
+    parameters.extend(shared_parameters)
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), parameters
 
 
@@ -330,10 +335,11 @@ def jobs(
     role_family: str | None = None,
     minimum_action_priority: int | None = None,
     sort: str = "newest",
+    filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     where_sql, parameters = _job_filters(
         status, query, application_status, triage_status,
-        role_family, minimum_action_priority,
+        role_family, minimum_action_priority, filters,
     )
     order_sql = {
         "newest": "s.first_seen_at DESC, s.rowid DESC",
@@ -453,12 +459,13 @@ def jobs_page(
     role_family: str | None = None,
     minimum_action_priority: int | None = None,
     sort: str = "newest",
+    filters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     page_limit = max(1, min(limit, 250))
     page_offset = max(0, offset)
     where_sql, parameters = _job_filters(
         status, query, application_status, triage_status,
-        role_family, minimum_action_priority,
+        role_family, minimum_action_priority, filters,
     )
     connection = _connection()
     try:
@@ -488,6 +495,7 @@ def jobs_page(
             role_family=role_family,
             minimum_action_priority=minimum_action_priority,
             sort=sort,
+            filters=filters,
         ),
         "total": total,
         "limit": page_limit,
@@ -666,6 +674,8 @@ class JobRadarServer(ThreadingHTTPServer):
             self.document_executor.submit(
                 document_library.process_document, document_id
             )
+        for import_id in job_import.pending_import_ids():
+            self.document_executor.submit(job_import.process_import, import_id)
 
     def server_close(self) -> None:
         self.trigger_executor.shutdown(wait=False, cancel_futures=True)
@@ -736,9 +746,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self, limit: int = 10000) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", 0))
-        if length > 10000:
+        if length > limit:
             raise ValueError("request body is too large")
         raw = self.rfile.read(length) if length else b"{}"
         value = json.loads(raw.decode("utf-8"))
@@ -746,7 +756,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("request body must be a JSON object")
         return value
 
-    def _uploaded_document(self) -> tuple[str, bytes, bool]:
+    def _uploaded_document(self, flag: str = "use_as_cv") -> tuple[str, bytes, bool]:
         content_type = self.headers.get("Content-Type", "")
         if not content_type.lower().startswith("multipart/form-data;"):
             raise ValueError("document upload must use multipart/form-data")
@@ -779,11 +789,29 @@ class RequestHandler(BaseHTTPRequestHandler):
         choices = [
             (part.get_payload(decode=True) or b"").strip()
             for name, part in fields
-            if name == "use_as_cv"
+            if name == flag
         ]
         if any(choice not in {b"true", b"false"} for choice in choices):
-            raise ValueError("use_as_cv must be true or false")
+            raise ValueError(f"{flag} must be true or false")
         return filename, content, b"true" in choices
+
+    def _create_job_import(self) -> dict[str, Any]:
+        content_type = self.headers.get("Content-Type", "").lower()
+        if content_type.startswith("multipart/form-data;"):
+            filename, content, prepare = self._uploaded_document("prepare")
+            return job_import.create_file_import(filename, content, prepare=prepare)
+        # JSON escapes can spell one character with twelve bytes.
+        body = self._body(job_import.MAX_TEXT_CHARS * 12 + 10000)
+        text, prepare = body.get("text"), body.get("prepare", False)
+        if not isinstance(text, str):
+            raise ValueError("provide a document upload or text")
+        if not isinstance(prepare, bool):
+            raise ValueError("prepare must be true or false")
+        return job_import.create_text_import(text, prepare=prepare)
+
+    def _import_error(self, exc: ValueError, status: int) -> None:
+        missing = str(exc) == "import not found"
+        self._error(str(exc), HTTPStatus.NOT_FOUND if missing else status)
 
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
@@ -812,6 +840,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         if "minimum_action_priority" in query else None
                     ),
                     sort=query.get("sort", ["newest"])[0],
+                    filters=job_filters.from_query(query),
                 ))
             elif parsed.path == "/api/today":
                 if not self._guard():
@@ -819,15 +848,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                 query = parse_qs(parsed.query)
                 limit = int(query.get("limit", [8])[0])
                 newest = query.get("sort", ["priority"])[0] == "newest"
-                self._json({
-                    "items": market.today(
-                        limit,
-                        company_limit=5 if newest else 2,
-                        newest_first=newest,
-                        max_age_days=int(query.get("days", [0])[0]) or None,
-                    ),
-                    "limit": limit,
-                })
+                self._json(market.today_page(
+                    limit,
+                    company_limit=5 if newest else 2,
+                    newest_first=newest,
+                    filters=job_filters.from_query(query),
+                ))
+            elif parsed.path == "/api/filter-options":
+                if not self._guard():
+                    return
+                self._json(market.filter_options())
+            elif parsed.path == "/api/automations":
+                if not self._guard():
+                    return
+                self._json({"items": automations.list_automations()})
             elif parsed.path == "/api/unfinished":
                 if not self._guard():
                     return
@@ -872,6 +906,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json(document_library.list_documents())
+            elif parsed.path == "/api/job-imports":
+                if not self._guard():
+                    return
+                self._json({"items": job_import.list_imports()})
             elif parsed.path == "/api/profile":
                 if not self._guard():
                     return
@@ -926,6 +964,25 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in {"/api/automations", "/api/automations/preview"}:
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                if path.endswith("/preview"):
+                    if set(body) != {"filters"}:
+                        raise ValueError("provide filters")
+                    result = automations.preview(body["filters"])
+                    self._json(result)
+                else:
+                    result = automations.create(body)
+                    _audit("automation_created", None, {
+                        "automation_id": result["automation_id"],
+                    })
+                    self._json(result, HTTPStatus.CREATED)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc), HTTPStatus.BAD_REQUEST)
+            return
         if path == "/api/documents":
             if not self._guard(mutating=True):
                 return
@@ -954,6 +1011,37 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         parts = [unquote(value) for value in path.strip("/").split("/")]
+        if path == "/api/job-imports" or (
+            len(parts) == 4
+            and parts[:2] == ["api", "job-imports"]
+            and parts[3] == "retry"
+        ):
+            if not self._guard(mutating=True):
+                return
+            retried = len(parts) == 4
+            try:
+                item = (
+                    job_import.retry_import(parts[2])
+                    if retried else self._create_job_import()
+                )
+            except ValueError as exc:
+                self._import_error(
+                    exc, HTTPStatus.CONFLICT if retried else HTTPStatus.BAD_REQUEST
+                )
+                return
+            except sqlite3.Error as exc:
+                self._error(str(exc))
+                return
+            self.server.document_executor.submit(
+                job_import.process_import, item["import_id"]
+            )
+            _audit(
+                "job_import_retried" if retried else "job_import_created",
+                None,
+                {"import_id": item["import_id"]},
+            )
+            self._json(item, HTTPStatus.ACCEPTED)
+            return
         if (
             len(parts) == 4
             and parts[:2] == ["api", "documents"]
@@ -1103,6 +1191,20 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         path = urlsplit(self.path).path
         parts = [unquote(value) for value in path.strip("/").split("/")]
+        if len(parts) == 3 and parts[:2] == ["api", "automations"]:
+            if not self._guard(mutating=True):
+                return
+            try:
+                result = automations.update(parts[2], self._body())
+                _audit("automation_updated", None, {"automation_id": parts[2]})
+                self._json(result)
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(
+                    str(exc),
+                    HTTPStatus.NOT_FOUND if "not found" in str(exc)
+                    else HTTPStatus.BAD_REQUEST,
+                )
+            return
         if (
             len(parts) == 3
             and parts[:2] == ["api", "application-packets"]
@@ -1139,6 +1241,18 @@ class RequestHandler(BaseHTTPRequestHandler):
                 _audit("job_triaged", result["job_id"], body)
                 self._json(result)
             except (ValueError, RuntimeError, sqlite3.Error) as exc:
+                self._error(str(exc))
+            return
+        if len(parts) == 3 and parts[:2] == ["api", "job-imports"]:
+            if not self._guard(mutating=True):
+                return
+            try:
+                item = job_import.update_import(parts[2], self._body())
+                _audit("job_import_updated", item["job_id"], {"import_id": parts[2]})
+                self._json(item)
+            except ValueError as exc:
+                self._import_error(exc, HTTPStatus.BAD_REQUEST)
+            except sqlite3.Error as exc:
                 self._error(str(exc))
             return
         if len(parts) == 3 and parts[:2] == ["api", "documents"]:
@@ -1246,10 +1360,28 @@ class RequestHandler(BaseHTTPRequestHandler):
         if not self._guard(mutating=True):
             return
         try:
+            if len(parts) == 3 and parts[:2] == ["api", "automations"]:
+                try:
+                    automations.delete(parts[2])
+                except ValueError as exc:
+                    self._error(str(exc), HTTPStatus.NOT_FOUND)
+                    return
+                _audit("automation_deleted", None, {"automation_id": parts[2]})
+                self._json({"automation_id": parts[2], "deleted": True})
+                return
             if len(parts) == 3 and parts[:2] == ["api", "documents"]:
                 document_library.delete_document(parts[2])
                 _audit("document_deleted", None, {"document_id": parts[2]})
                 self._json({"document_id": parts[2], "deleted": True})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "job-imports"]:
+                try:
+                    job_import.delete_import(parts[2])
+                except ValueError as exc:
+                    self._import_error(exc, HTTPStatus.BAD_REQUEST)
+                    return
+                _audit("job_import_deleted", None, {"import_id": parts[2]})
+                self._json({"import_id": parts[2], "deleted": True})
                 return
             if (
                 len(parts) == 5

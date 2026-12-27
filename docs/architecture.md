@@ -40,6 +40,7 @@ flowchart TD
 | `run_lock.py` | Cross-platform advisory lock preventing overlapping runs. |
 | `resume_profile.py` | PDF hashing, text extraction, fixed skill detection, and cache refresh. |
 | `document_library.py` | Upload validation, text-layer-first PDF reading, Docling/Tesseract fallback, skill-first filtered KeyBERT candidates, retry, and reviewed keyword state. |
+| `job_import.py` | Jobs added from an image, document, text, or Telegram message: local reading, field detection, and storage through the normal rating steps. |
 | `search_generator.py` | Resume-derived JobSpy searches and Indeed query refresh. |
 | `scraper.py` | Per-site JobSpy isolation, search validation, cooldown handling, and status reporting. |
 | `sources/runner.py` | External-source scheduling, isolation, merging, and status reporting. |
@@ -55,7 +56,7 @@ flowchart TD
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
 | `auto_apply.py` | Idempotent queue policy, approved-packet gate, leases, retries, attempt history, evidence references, and backend dispatch. |
 | `playwright_backend.py` | Allowlisted Greenhouse form submission, independent confirmation verification, and private failure artifacts. |
-| `application_worker.py` | Independent long-running application queue consumer and Telegram command handler. |
+| `application_worker.py` | Independent long-running application queue consumer, Telegram command handler, and reader of jobs sent by Telegram. |
 | `notifier.py` | Telegram validation, formatting, retries, sends, polling, and callbacks. |
 | `scrape_state.py` | Search rotation, source intervals, cooldowns, health transitions, and run history. |
 | `storage.py` | SQLite connections, schema creation, and compatible column additions. |

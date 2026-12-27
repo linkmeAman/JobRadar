@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import threading
 import time
 
-from . import application_tracker, auto_apply, environment, scrape_state
+from . import application_tracker, auto_apply, environment, job_import, scrape_state
 from .main import _alert_once, load_config
 
 STALE_SECONDS = 2 * 60 * 60
@@ -35,6 +36,10 @@ def run_forever() -> None:
         5, int(os.environ.get("JOB_RADAR_APPLICATION_POLL_SECONDS", "30"))
     )
     logging.info("application_worker=started poll_seconds=%d", poll_seconds)
+    # Its own thread: reading a picture must not hold up the buttons.
+    threading.Thread(
+        target=job_import.run_telegram_imports, name="telegram-imports", daemon=True
+    ).start()
     watchdog = RunWatchdog()
     while True:
         try:

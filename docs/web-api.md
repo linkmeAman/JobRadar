@@ -36,7 +36,8 @@ proxy in front of the UI must forward matching loopback `Host` headers for
 mutations to pass. Requests without an `Origin` header are accepted, so bearer
 authentication remains important when the server is reachable by other hosts.
 
-JSON request bodies must be objects and cannot exceed 10,000 bytes. Document
+JSON request bodies must be objects and cannot exceed 10,000 bytes, except
+`POST /api/job-imports`, which allows 50,000 characters of text. Document
 uploads use `multipart/form-data` and allow one supported file up to 25 MiB.
 
 ## Endpoints
@@ -91,7 +92,8 @@ Query parameters:
 - `triage_status`: `unreviewed` or a structured triage decision;
 - `role_family`: backend, Python backend, Go backend, API, or platform;
 - `minimum_action_priority`: integer from 0 through 100;
-- `q`: case-insensitive title/company search text;
+- `q`: every whitespace-separated word must occur in title, company, city,
+  or description, case-insensitively; `%`, `_`, and `\` are literal;
 - `sort`: `newest`, `score`, or `company`;
 - `limit`: integer clamped to 1 through 250; default 100;
 - `offset`: non-negative row offset; default 0.
@@ -107,6 +109,65 @@ location, fit, opportunity, and action-priority scores/reasons, triage state,
 role family, description, URL, posting date,
 and salary fields. `sort=score` prefers opportunity score and falls back to fit
 score for older rows.
+
+### Shared job filters
+
+`GET /api/jobs` and `GET /api/today` accept `q`, repeated `source`, `work`
+(`remote` or `onsite`), repeated canonical `skill`, `min_fit`, `max_years`,
+`has_salary` (`1` or `0`), and `days`. Sources are ORed; `ats` includes every
+`ats:*` site. All skills must occur in `job_requirements`; descriptions and
+resume keywords are never a skill fallback. Unknown experience passes
+`max_years`. Days use first-seen time. Empty searches and lists are ignored.
+All jobs retains legacy rows without market metadata; title/company search
+still finds those rows.
+
+Automation JSON uses the same filters with plural `sources` and `skills`,
+integer numeric fields, and boolean `has_salary`. Unknown keys are rejected.
+Bounds: search 500 characters, at most 40 sources (80 characters each) and 40
+canonical skills, fit 0–100, years 0–60, days 1–365. Numeric booleans are rejected.
+`has_salary: false` selects jobs without a listed salary.
+
+Today returns `{"items": [], "limit": 8, "total": 0}`. Total uses the same
+eligibility conditions before the company cap and page limit. Any active
+filter disables the company cap; an unfiltered view keeps it.
+
+`GET /api/filter-options` returns `sources` and `skills`, each an array of
+`{"value": "python", "label": "Python", "count": 3}` objects. Counts use
+Inbox-eligible jobs first seen in the last 30 days, ordered most frequent
+first; skills are limited to 40.
+
+### Automations
+
+- `GET /api/automations` returns `{"items": [...]}`.
+- `POST /api/automations` creates a rule from `name`, `filters`, `actions`,
+  `enabled` (default true), and `include_current` (default false), returning 201.
+- `PATCH /api/automations/{id}` updates those settings.
+- `DELETE /api/automations/{id}` deletes the rule and its run history.
+- `POST /api/automations/preview` takes `{"filters": {...}}` and returns
+  `{"count": 3, "items": [...]}`, with the first five job IDs, titles,
+  companies, and fit scores. Preview performs no actions.
+
+Rules have unique names of 1–80 characters, with at most 30 rules. Actions are
+`alert`, `save`, `prepare`, and `hide`; at least one is required. Rules require
+at least one effective filter. Hide cannot accompany other actions.
+Responses include `automation_id`, settings, `created_at`, `updated_at`,
+`job_count`, `last_run_at`, and up to ten recent job results (`job_id`, `title`,
+`company`, completed `actions`, `status`, safe `detail`, and `ran_at`).
+
+Enabled rules process at most 25 eligible jobs per run, beginning at creation
+time, or all current jobs when requested. Only matched, country-eligible jobs
+without triage or an application qualify. A non-hide rule takes precedence
+when rules disagree. Alert uses the usual Telegram card and marks delivery;
+already notified jobs are never alerted again. Save and prepare in the same
+rule continue after save has triaged the job. Prepare creates only a reviewable
+draft through the dashboard packet path, capped at ten per UTC day across all
+rules; overflow waits. Hide records `reject`/`other` with actor `automation`,
+without matcher feedback, and suppresses urgent and digest delivery.
+
+Each rule/job pair keeps completed actions so retries skip successful actions.
+Failures use safe messages, are isolated, and stop after three failed attempts.
+These routes use the existing authentication, mutation, body limit, and audit
+guards. They never approve a packet or submit an application.
 
 ### `GET /api/runs`
 
@@ -128,6 +189,7 @@ breakdowns.
 
 - `GET /api/today` returns company-bounded decisions not yet triaged or applied
   to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
+  Each item lists the `skills` its post names, required ones first.
 - `GET /api/unfinished` returns the three newest active jobs with a `save`,
   `apply`, or `network_first` decision (or an undecided draft packet) and no
   recorded application, plus the `total`. The inbox shows them as "Finish
@@ -235,6 +297,43 @@ suggested first; other phrases are filtered for filler words, adverbs, numbers,
 and overlap with already-kept terms (at most 70 suggestions). Only enabled keywords belonging to a
 ready document with `use_for_scraping` enabled are loaded into the next scraper
 run. All mutations write audit-log events.
+
+### Job imports
+
+These routes add a job from a screenshot, document, or pasted text. Everything is
+read on this machine, and no link is opened.
+
+- `GET /api/job-imports` returns `{"items": [...]}`, the newest 50.
+- `POST /api/job-imports` accepts a multipart `document` with an optional `prepare`
+  field (`true` or `false`), or JSON `{"text": "...", "prepare": false}`. It
+  returns `202` with the queued import. Images are PNG, JPG, or WebP up to 15 MiB
+  and 40 megapixels; PDF, DOCX, MD, and TXT files go up to 25 MiB; text up to
+  50,000 characters. HEIC is refused.
+- `PATCH /api/job-imports/{id}` takes any of `title`, `company`, `location`, and
+  `url`. It adds the job once title and company are known, and corrects a job that
+  was already added, which keeps its `job_id`. A job found on a job site keeps its
+  published details: a different value returns `400`, unless the new title and company
+  match another job, or a new link leads to another or a new one. The import then
+  points to that job.
+- `POST /api/job-imports/{id}/retry` reads a `failed` or `needs_details` import
+  again, or repeats a failed preparation (`202`; `404` unknown; `409` otherwise).
+- `DELETE /api/job-imports/{id}` removes the record and its file. The job stays.
+
+```json
+{"import_id": "...", "original_name": "post.png", "origin": "web",
+ "status": "added", "error": null,
+ "fields": {"title": "Backend Engineer", "company": "Acme Labs", "location": "Pune",
+            "url": "", "emails": [], "required_experience": 3, "skills": ["python"]},
+ "text": "first 4,000 characters", "job_id": "...", "match_score": 9,
+ "warning": null, "prepared": false, "created_at": "..."}
+```
+
+`status` is `queued`, `processing`, `needs_details` (title or company missing),
+`added`, or `failed`. `warning` says why the rules would have hidden the job, that
+the fit is low, or that you already decided on it. With `prepare`, a preparation
+problem leaves the job `added` and explains itself in `error`. A Markdown or text
+file whose headings each name a role and give at least two of company, location,
+and how to apply becomes one import per job, 20 at most.
 
 ### `POST /api/triggers`
 

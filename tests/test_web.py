@@ -366,6 +366,22 @@ class WebStateTests(unittest.TestCase):
         self.assertIn("job.description", html)
         self.assertIn("What Job Radar reads from your CV", html)
         self.assertIn('id="useAsCv" type="checkbox" checked', html)
+        for view in (
+            "inbox", "jobs", "applications", "automations",
+            "add", "market", "documents", "history",
+        ):
+            self.assertIn(f'data-view="{view}"', html)
+            self.assertIn(f'id="{view}View"', html)
+        for endpoint in (
+            "/api/filter-options", "/api/automations/preview", "/api/job-imports",
+        ):
+            self.assertIn(endpoint, html)
+        self.assertIn("Automations never submit an application", html)
+
+    def test_static_ui_loads_nothing_from_outside(self) -> None:
+        html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotRegex(html, r'<(?:link|img|iframe|script)\b[^>]*(?:src|href)=')
+        self.assertNotRegex(html, r'@import|url\((?!"data:)')
 
     def test_jobs_include_stored_description_for_the_dashboard(self) -> None:
         job = server.jobs()[0]
@@ -446,6 +462,93 @@ class WebStateTests(unittest.TestCase):
                 web_server.shutdown()
                 web_server.server_close()
                 thread.join(timeout=2)
+
+    def test_job_import_endpoints(self) -> None:
+        root = Path(self.temporary_directory.name)
+        config = {
+            "resume": {"paths": ["cv.pdf"], "cache_path": str(root / "p.json")},
+            "matching": {},
+        }
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{web_server.server_address[1]}/api/job-imports"
+
+        def call(path="", method="GET", data=None, **headers):
+            if isinstance(data, dict):
+                data = json.dumps(data).encode()
+            request = Request(base_url + path, method=method, data=data, headers=headers)
+            try:
+                with urlopen(request) as response:
+                    return response.status, json.loads(response.read())
+            except HTTPError as error:
+                with error:
+                    return error.code, json.loads(error.read())
+
+        try:
+            with (
+                patch.object(server.main, "load_config", return_value=config),
+                patch.object(
+                    resume_profile, "load_or_refresh", return_value={"skills": ["python"]}
+                ),
+                patch.object(
+                    web_server.document_executor, "submit", ImmediateExecutor().submit
+                ),
+                patch.dict(os.environ, {
+                    "JOB_RADAR_IMPORTS_PATH": str(root / "files"),
+                    "JOB_RADAR_LOCK_PATH": str(root / "run.lock"),
+                }),
+            ):
+                status, item = call(
+                    method="POST", data={"text": "Hiring Python Developer " + "\U0001f600" * 49000}
+                )
+                self.assertEqual((status, item["status"]), (202, "queued"))
+                path = f"/{item['import_id']}"
+                _, listed = call()
+                self.assertEqual(listed["items"][0]["status"], "needs_details")
+                self.assertEqual(len(listed["items"][0]["text"]), 4000)
+                status, item = call(path, "PATCH", {"company": "Bluefin"})
+                self.assertEqual((status, item["status"]), (200, "added"))
+                self.assertEqual(call(f"{path}/retry", "POST")[0], 409)
+                self.assertEqual(call(path, "PATCH", {"url": "ftp://x"})[0], 400)
+
+                boundary = b"--import\r\nContent-Disposition: form-data; name="
+                status, item = call(
+                    method="POST",
+                    data=boundary + b'"document"; filename="job.txt"\r\n\r\n'
+                    b"Role: Python Developer\nCompany: Orchid\r\n"
+                    + boundary + b'"prepare"\r\n\r\ntrue\r\n--import--\r\n',
+                    **{"Content-Type": "multipart/form-data; boundary=import"},
+                )
+                self.assertEqual((status, item["original_name"]), (202, "job.txt"))
+                item = call()[1]["items"][0]
+                self.assertEqual((item["status"], item["prepared"]), ("added", False))
+                self.assertIn("application was not prepared", item["error"])
+
+                for data in ({}, {"text": 5}, {"text": "x", "prepare": "yes"}, {"text": ""}):
+                    self.assertEqual(call(method="POST", data=data)[0], 400)
+                self.assertEqual(
+                    call(method="POST", data={"text": "x"}, Origin="http://evil.test")[0],
+                    403,
+                )
+                self.assertEqual(call(path, "DELETE")[0], 200)
+                self.assertEqual(call(path, "DELETE")[0], 404)
+                self.assertEqual(call(f"{path}/retry", "POST")[0], 404)
+                self.assertEqual(call(path, "PATCH", {"title": "x"})[0], 404)
+                with patch.dict(os.environ, {"JOB_RADAR_UI_TOKEN": "secret"}):
+                    self.assertEqual(call()[0], 401)
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            actions = {row[0] for row in connection.execute("SELECT action FROM audit_log")}
+        self.assertEqual(
+            actions, {"job_import_created", "job_import_updated", "job_import_deleted"}
+        )
 
     @staticmethod
     def _cv_pdf(text: str) -> bytes:

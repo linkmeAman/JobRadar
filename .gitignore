@@ -7,11 +7,12 @@ data/*.db-shm
 data/*.db-wal
 data/backups/
 data/documents/
+data/job-imports/
 data/application-evidence/
 data/tailored-resumes/
 data/browser-state/
 data/resume_profile.json
-data/job-radar.lock
+data/*.lock
 data/scraper-stdout.log
 data/scraper-stderr.log
 data/*.log
