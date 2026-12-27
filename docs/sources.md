@@ -70,6 +70,16 @@ Important rules:
   search last succeeded (minimum two hours), and grows again after sleep;
 - within a window of 24 hours or less, the window start replaces a missing or
   older `date_posted`, because JobSpy drops the date of LinkedIn's newest cards;
+- LinkedIn is read in slices of at most 20 results with an explicit offset,
+  because one longer JobSpy call skips results 20-29. The total stays the same.
+  Reading stops at an empty or short slice or a refusal; what arrived is kept, the
+  search is not checkpointed after a refusal, and an HTTP 429 also skips
+  LinkedIn's later searches in that run;
+- after more than six hours without a success a search reads up to 50 results;
+  `catch_up_cap=reached` in the log means older ones were left unread;
+- jobs from a LinkedIn search with `is_remote: true` are marked remote, because
+  JobSpy only does so when the card's words say it. Their location still decides
+  whether the country is allowed;
 - JobSpy logs some refusals and returns nothing; those logged errors are treated
   as failures, not as empty results;
 - empty results are successful and contribute to empty-run health tracking;
