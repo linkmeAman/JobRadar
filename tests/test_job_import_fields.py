@@ -208,3 +208,16 @@ Apply: data@bluefin.example
 )
 def test_posted_date(text: str, expected: date) -> None:
     assert job_import.posted_date(text, date(2026, 12, 27)) == expected
+
+
+def test_picture_text_loses_logo_marks_and_keeps_wrapped_links() -> None:
+    text = (
+        "b Orbitnest Technologies\n» Fernleaf Labs\n’ Pune\nA Backend Engineer\n(Remote)\n"
+        "Apply: https://quillstack.example/careers/golang-\ndev\n"
+        "https://quillstack.example/jobs/\nor mail us\n"
+    )
+    assert job_import._repair_ocr(text) == (
+        "Orbitnest Technologies\nFernleaf Labs\nPune\nA Backend Engineer\n(Remote)\n"
+        "Apply: https://quillstack.example/careers/golang-dev\n"
+        "https://quillstack.example/jobs/\nor mail us\n"
+    )

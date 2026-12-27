@@ -581,6 +581,12 @@ def _validate_file(filename: str, content: bytes) -> tuple[str, str]:
     return document_library._validate_document(name, content)
 
 
+def _repair_ocr(text: str) -> str:
+    """Drop the stray mark a logo or icon leaves, and rejoin a link cut by the edge."""
+    text = re.sub(r"^(?:[^\w\s(#]{1,2}|[a-z0-9])[ \t]+(?=[A-Z])", "", text, flags=re.M)
+    return re.sub(r"(https?://\S+[-/_])[ \t]*\n+(?=[\w./?=&%-]+[ \t]*(?:\n|$))", r"\1", text)
+
+
 def _image_text(path: Path) -> str:
     command = document_library._tesseract_command()
     if command is None:
@@ -609,7 +615,7 @@ def _image_text(path: Path) -> str:
         ) from exc
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ImportProblem(ERROR_NO_TEXT) from exc
-    return result.stdout.decode("utf-8", "replace")
+    return _repair_ocr(result.stdout.decode("utf-8", "replace"))
 
 
 class _NoDoctype(ElementTree.TreeBuilder):
