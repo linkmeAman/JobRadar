@@ -298,7 +298,7 @@ class ApplicationTrackerTests(unittest.TestCase):
         self.assertIn("irrelevant", messages[0])
         self.assertEqual(application_tracker.update_offset(), 62)
 
-    def test_old_callback_fallback_send_failure_still_retries_update(self) -> None:
+    def test_failed_reply_does_not_repeat_or_block_updates(self) -> None:
         updates = [
             {
                 "update_id": 70,
@@ -325,7 +325,7 @@ class ApplicationTrackerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "send failed"):
                 application_tracker.process_telegram_commands()
 
-        self.assertIsNone(application_tracker.update_offset())
+        self.assertEqual(application_tracker.update_offset(), 71)
 
     def test_stale_summary_is_sent_only_once_per_interval(self) -> None:
         applied_at = datetime(2026, 7, 1, tzinfo=timezone.utc)

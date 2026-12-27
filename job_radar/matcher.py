@@ -27,6 +27,10 @@ _ROLE_WEIGHTS = (
     ("llm", 4),
     ("full stack", 2),
     ("full-stack", 2),
+    # Accepted titles that must earn their score from skills.
+    ("site reliability", 0),
+    ("sre", 0),
+    ("devops", 0),
 )
 
 _EXPERIENCE_RANGE_PATTERN = re.compile(
@@ -204,7 +208,7 @@ def _country_eligibility(
         # LinkedIn's location is where the employer hires, even for remote jobs.
         if (
             (pd.isna(restriction) or not str(restriction).strip())
-            and location_text
+            and location_text not in {"", "remote"}
             and site == "linkedin"
         ):
             restriction = location_label or location_text

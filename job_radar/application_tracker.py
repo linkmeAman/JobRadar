@@ -508,6 +508,7 @@ def process_telegram_commands() -> int:
         text = message.get("text")
         if chat_id == configured_chat_id and isinstance(text, str):
             reply = _command_reply(text)
+            _record_update(update_id)
             if reply is not None:
                 notifier.send_text(reply)
                 processed += 1
@@ -522,6 +523,8 @@ def process_telegram_commands() -> int:
             and isinstance(callback_id, str)
         ):
             reply = _callback_reply(callback_data)
+            # Done now: a failed reply must not repeat it or block later taps.
+            _record_update(update_id)
             if reply is not None:
                 try:
                     notifier.answer_callback_query(callback_id, reply)

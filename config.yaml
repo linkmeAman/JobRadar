@@ -134,6 +134,13 @@ matching:
     - account executive
     - recruiter
     - architect
+    - test
+    - sdet
+    - qa
+    - trainer
+    - instructor
+    - tutor
+    - game developer
   # Titles for another stack are excluded unless the title also names Python/Go
   # and the resume profile has that skill.
   other_stack_title_terms:
@@ -149,11 +156,6 @@ matching:
     - ios
     - salesforce
     - sap
-    - sdet
-    - test
-    - qa
-    - trainer
-    - game developer
     - security
     - secops
     - devsecops

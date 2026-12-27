@@ -8,8 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+import yaml
 
-from job_radar import matcher, resume_profile
+from job_radar import main, matcher, resume_profile
 from job_radar.sources.common import infer_remote_restriction, remote_restriction
 
 
@@ -647,6 +648,33 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(reasons[4], "other stack: .net")
         self.assertTrue(pd.isna(reasons[5]))  # JavaScript must not match java
         self.assertEqual(reasons[6], "other stack: test")
+
+    def test_production_title_rules(self) -> None:
+        options = main._matching_options(
+            yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
+        )
+        skills = ["python", "go", "fastapi", "aws", "docker", "sql"]
+        text = "Python, Go, FastAPI, AWS and Docker"
+        expected = {
+            "Python Trainer": False,
+            "Golang Course Instructor": False,
+            "Python Test Engineer": False,
+            "Java Developer": False,
+            "Site Reliability Engineer": True,
+            "Golang Engineer": True,
+            "Python Developer": True,
+        }
+        jobs = pd.DataFrame(
+            [
+                {"title": title, "description": text, "site": "linkedin",
+                 "is_remote": True, "location": "Remote"}
+                for title in expected
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(jobs, {"skills": skills}, **options)
+        self.assertEqual(
+            dict(zip(evaluated["title"], evaluated["matched"].map(bool))), expected
+        )
 
     def test_employer_age_is_not_an_experience_requirement(self) -> None:
         self.assertIsNone(
