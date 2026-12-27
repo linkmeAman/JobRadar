@@ -43,6 +43,8 @@ def _config() -> dict:
         "dynamic_searches": {"enabled": True},
         "applications": {"enabled": True},
         "semantic": {"enabled": False},
+        # The default folder is relative, so a test would write into a real one.
+        "backups": {"enabled": False},
         "searches": [{"name": "one"}, {"name": "two"}],
     }
 
