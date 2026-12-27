@@ -3,6 +3,11 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — Failures that report themselves
+
+- Documented the alarms, the 20-minute run limit, the daily macOS backup, 30-day
+  sighting retention, and why `SCHEMA_VERSION` must be raised with every schema change.
+
 ## 2026-12-27 — New dashboard
 
 - Replaced the old tab names in the README, `PROJECT.md`, and the operations guide,

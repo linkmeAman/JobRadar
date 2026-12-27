@@ -18,6 +18,7 @@ class BackupTests(unittest.TestCase):
             source = root / "jobs.db"
             destination = root / "backups"
             connection = sqlite3.connect(source)
+            connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, title TEXT)")
             connection.execute("INSERT INTO jobs (title) VALUES ('Backend Engineer')")
             connection.commit()
@@ -44,6 +45,9 @@ class BackupTests(unittest.TestCase):
             # when the process umask would normally create group-readable files.
             import stat
 
+            self.assertEqual(
+                [path.name for path in destination.iterdir()], [target.name]
+            )
             mode = stat.S_IMODE(target.stat().st_mode)
             self.assertEqual(mode, 0o600)
             copy = sqlite3.connect(target)

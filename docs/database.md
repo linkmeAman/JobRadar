@@ -33,7 +33,7 @@ SQLite's backup API and produces a consistent database image.
 | `market_jobs` | Canonical evaluated listings, eligibility, role family, quality, and action priority. |
 | `automations` | Named filter/action rules, enabled state, start time, and last run time. |
 | `automation_runs` | Per-rule/job completed actions, retry state, safe result detail, and draft time. |
-| `job_sightings` | Per-run/search observations retained for 180 days by default. |
+| `job_sightings` | Per-run/search observations retained for 30 days by default. |
 | `job_requirements` | Versioned local skill/requirement extraction with evidence excerpts. |
 | `job_triage` | Current structured apply/network/save/reject/ineligible decision. |
 | `application_packets` | Approval-gated evidence packet and lifecycle state. |
@@ -115,6 +115,11 @@ document removes its keyword rows and stored source file. Plan periodic
 archival if database growth becomes significant.
 
 ## Schema migration model
+
+`storage.connect` runs `migrate()` only when `schema_version` is older than
+`storage.SCHEMA_VERSION`, because migrating takes the write lock and would make every
+reader wait for a running search. Raise `SCHEMA_VERSION` with every table or column
+change, or existing databases will not receive it.
 
 `storage.py` is the executable migration source of truth. On every writable
 connection it:

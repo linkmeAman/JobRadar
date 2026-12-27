@@ -85,6 +85,7 @@ class StorageTests(unittest.TestCase):
         connection = storage.connect(self.database)
         connection.execute("DROP TABLE automation_runs")
         connection.execute("DROP TABLE automations")
+        connection.execute("DELETE FROM schema_version")
         connection.execute(
             "INSERT INTO seen_jobs(job_id,title,company,site) "
             "VALUES ('legacy-job','Engineer','Juniper Example','manual')"
@@ -127,6 +128,7 @@ class StorageTests(unittest.TestCase):
     def test_legacy_documents_gain_a_nullable_cv_marker_and_keep_rows(self) -> None:
         connection = storage.connect(self.database)
         connection.execute("ALTER TABLE documents DROP COLUMN resume_set_at")
+        connection.execute("DELETE FROM schema_version")
         connection.execute(
             "INSERT INTO documents VALUES ('d1', 'cv.pdf', 'd1.pdf', 'application/pdf',"
             " 'hash', 1, 'ready', NULL, 0, 'now', 'now', 'now')"

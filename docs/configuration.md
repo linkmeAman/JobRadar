@@ -186,7 +186,7 @@ Discovered companies are merged with this list at run time.
 | `interval_hours` | `6` | Minimum interval between market sampling attempts. |
 | `searches_per_run` | `2` | Rotating backend/platform role searches per due attempt. |
 | `site_name` | `[linkedin, naukri]` | Production uses `[linkedin]`. Providers used for independent India sampling. |
-| `retention_days` | `180` | Detailed sighting retention; canonical jobs remain. |
+| `retention_days` | `30` | Detailed sighting retention; canonical jobs remain. |
 
 `workflow.daily_capacity` defaults to eight decisions and
 `workflow.company_limit` defaults to two roles from one company per day.
@@ -272,9 +272,9 @@ auto-filled.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Honored by the backup CLI. The Docker scheduler calls the backup function directly. |
-| `path` | `data/backups` | Backup CLI destination. |
-| `retention_days` | `14` | Backup files older than this are removed after a successful backup. |
+| `enabled` | `true` | Honored by the backup CLI and the daily backup after a scheduled run. The Docker scheduler calls the backup function directly. |
+| `path` | `data/backups` | Backup destination. |
+| `retention_days` | `7` | Backup files older than this are removed after a successful backup. |
 
 ### `semantic`
 
