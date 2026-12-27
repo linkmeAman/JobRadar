@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
-from . import dedupe, notifier, storage
+from . import dedupe, document_library, notifier, resume_profile, storage
 
 DATABASE_PATH = dedupe.DATABASE_PATH
 ACTIVE_STATUSES = {
@@ -422,31 +424,106 @@ def _command_reply(text: str) -> str | None:
     return None
 
 
-def _callback_reply(data: str) -> str | None:
+def _claim_tap(callback_id: str) -> bool:
+    """Return True only the first time this button press asks for a delivery."""
+    connection = _connect()
+    try:
+        with connection:
+            # Telegram drops undelivered updates after a day.
+            connection.execute(
+                "DELETE FROM runtime_state WHERE key LIKE 'prepare_tap:%' AND value < ?",
+                ((_now() - timedelta(days=7)).isoformat(),),
+            )
+            return connection.execute(
+                "INSERT OR IGNORE INTO runtime_state (key, value) VALUES (?, ?)",
+                (f"prepare_tap:{callback_id}", _now().isoformat()),
+            ).rowcount == 1
+    finally:
+        connection.close()
+
+
+def _packet_pdf(
+    packet: dict[str, Any], resume_paths: list[str]
+) -> tuple[str, bytes, str]:
+    """Return the resume's name and content and, when it is not the pinned one, why."""
+    errors = (packet.get("resume_checks") or {}).get("errors")
+    if errors:
+        # Approval refuses this tailored file, so the owner must not send it either.
+        path = resume_profile.application_resume_path(resume_paths)
+        note = "This is your normal resume. The tailored one failed: "
+        note += "; ".join(errors)[:300]
+        return document_library.attachment_name(path), path.read_bytes(), note
+    path = Path(str(packet.get("resume_path") or ""))
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != packet.get("resume_hash"):
+        raise RuntimeError("the resume file changed")
+    return document_library.attachment_name(path), content, ""
+
+
+def _prepare(job_id: str, callback_id: str) -> str:
+    """Prepare one application and send everything needed to apply."""
+    from . import application_packets, main, market
+
+    try:
+        config = main.load_config()
+        resume_paths = document_library.resume_paths(config["resume"])
+        packet = application_packets.create_packet(
+            job_id, resume_paths, tailoring=config.get("resume_tailoring") or {}
+        )
+    except Exception as exc:  # noqa: BLE001 - one bad job must not block later taps
+        logging.error("telegram_prepare=failed error=%s", type(exc).__name__)
+        known = isinstance(exc, (ValueError, RuntimeError))
+        reason = str(exc) if known else f"{type(exc).__name__}, try again"
+        return f"Not prepared, the job stays in your Inbox: {reason}"
+    job_id = str(packet["job_id"])
+    market.set_triage(job_id, "apply", actor="telegram")
+    done = f"Application packet prepared: {job_id[:12]}"
+    if not _claim_tap(callback_id):
+        return done
+
+    try:
+        name, content, note = _packet_pdf(packet, resume_paths)
+        notifier.send_document(name, content)
+    except (RuntimeError, OSError, sqlite3.Error) as exc:
+        logging.error("telegram_document=failed error=%s", type(exc).__name__)
+        note = "The resume PDF could not be sent; download it from the dashboard."
+    url = str(packet.get("job_url") or "")
+    lines = [
+        f"📝 {packet['display_title']} — {packet['company']}",
+        *([note] if note else []),
+        f"\n{packet['introduction']}",
+        *([f"\nApply: {url}"] if url else []),
+    ]
+    buttons = [{"text": "📝 I applied", "callback_data": f"jr:applied:{job_id[:12]}"}]
+    if url:
+        buttons.insert(0, {"text": "🔗 Open job", "url": url})
+    try:
+        notifier.send_text(
+            "\n".join(lines), reply_markup={"inline_keyboard": [buttons]}
+        )
+    except RuntimeError as exc:
+        logging.error("telegram_prepare=undelivered error=%s", exc)
+        return f"{done}. The message failed; open it in the dashboard."
+    return done
+
+
+def _callback_reply(data: str, callback_id: str = "") -> str | None:
     parts = data.split(":")
     if len(parts) != 3 or parts[0] != "jr":
         return None
     action, job_id = parts[1], parts[2]
     try:
-        if action in {"apply", "save", "reject"}:
-            from . import application_packets, document_library, main, market
+        if action == "apply":
+            return _prepare(job_id, callback_id)
+        if action in {"save", "reject"}:
+            from . import market
 
-            decision = {
-                "apply": "apply", "save": "save", "reject": "reject"
-            }[action]
             result = market.set_triage(
-                job_id, decision,
-                reason="other" if decision == "reject" else None,
+                job_id, action,
+                reason="other" if action == "reject" else None,
                 actor="telegram",
             )
-            if decision == "apply":
-                config = main.load_config()
-                application_packets.create_packet(
-                    result["job_id"], document_library.resume_paths(config["resume"]),
-                    tailoring=config.get("resume_tailoring") or {},
-                )
-                return f"Application packet prepared: {result['job_id'][:12]}"
-            return f"Decision saved: {result['job_id'][:12]} {decision}"
+            return f"Decision saved: {result['job_id'][:12]} {action}"
         if action == "skip":
             from . import market
 
@@ -458,7 +535,7 @@ def _callback_reply(data: str) -> str | None:
             )
             return f"Skipped: {result['job_id'][:12]}"
         if action == "network":
-            from . import main, market, outreach, resume_profile
+            from . import main, market, outreach
 
             result = market.set_triage(
                 job_id,
@@ -538,7 +615,7 @@ def process_telegram_commands() -> int:
             and isinstance(callback_data, str)
             and isinstance(callback_id, str)
         ):
-            reply = _callback_reply(callback_data)
+            reply = _callback_reply(callback_data, callback_id)
             # Done now: a failed reply must not repeat it or block later taps.
             _record_update(update_id)
             if reply is not None:
