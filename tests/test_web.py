@@ -200,6 +200,17 @@ class WebStateTests(unittest.TestCase):
             updated = server.jobs()[0]
             self.assertEqual(updated["application_status"], "recruiter_screen")
             self.assertIsNotNone(updated["last_contact"])
+            self.assertIsNone(updated["last_reply_at"])
+            request = Request(
+                f"{base_url}/api/jobs/{job_id}",
+                data=b'{"replied": true}',
+                method="PATCH",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                self.assertEqual(response.status, 200)
+            updated = server.jobs()[0]
+            self.assertEqual(updated["last_reply_at"], updated["last_contact"])
             with urlopen(f"{base_url}/") as response:
                 self.assertIn(b"Check for new jobs", response.read())
         finally:

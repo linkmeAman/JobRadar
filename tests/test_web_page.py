@@ -21,6 +21,8 @@ JOB = {
     "has_description": True, "job_url": "javascript:boom()",
     "first_seen_at": "2026-01-01T00:00:00+00:00", "skills": ["Python", "Kafka"],
     "min_amount": 1800000, "max_amount": 2500000, "currency": "INR",
+    # The server always sends a decision, also when there is none yet.
+    "triage_status": "unreviewed", "is_active": True,
 }
 PACKET = {
     "packet_id": "p1", "job_id": "b2", "title": "Role b2", "status": "draft",
@@ -31,7 +33,7 @@ PACKET = {
 def job(job_id: str, **fields: Any) -> dict[str, Any]:
     return {
         **JOB, "job_id": job_id, "title": f"Role {job_id}", "site": "linkedin",
-        "status": "pending", "is_active": True, **fields,
+        "status": "pending", **fields,
     }
 
 
@@ -336,6 +338,158 @@ class DashboardPageTests(unittest.TestCase):
             self.sent("POST", "/api/jobs/b2/submitted"), {"channel": "referral"}
         )
 
+    def test_a_late_save_never_touches_the_panel_that_is_open_now(self) -> None:
+        page = self.page
+        self.answers["/api/application-packets/p2"] = {
+            **PACKET, "packet_id": "p2", "job_id": "c2", "title": "Role c2",
+            "introduction": "Second",
+        }
+        self.answers["/api/unfinished"] = {"total": 2, "items": [
+            job("b2", packet_id="p1"), job("c2", packet_id="p2"),
+        ]}
+        first, second = (
+            page.locator(f"[data-action=open-packet][data-packet={name}]")
+            for name in ("p1", "p2")
+        )
+        page.goto(f"{ORIGIN}/#applications?tab=finish")
+        for reopened, title, text in (
+            (second, "Role c2", "Second"), (first, "Role b2", "Hello"),
+        ):
+            first.click()
+            page.fill("#packetIntroduction", "For the first")
+            self.hold = {"/api/application-packets/p1"}
+            page.click("[data-action=save-packet]")
+            self.wait_held("/api/application-packets/p1")
+            page.click("#closeDetails")
+            page.click("[data-action=ask-drop]")
+            page.wait_for_function("() => !closing")
+            self.hold.clear()
+            reopened.click()
+            expect(page.locator("#packetIntroduction")).to_have_value(text)
+            page.fill("#packetIntroduction", "Typed now")
+            self.release()
+            page.locator("#messageText").get_by_text("Saved.").wait_for()
+            self.assertEqual(page.input_value("#packetIntroduction"), "Typed now")
+            self.assertEqual(page.inner_text("#detailsTitle"), title)
+            self.assertTrue(page.evaluate("edited"))
+            page.click("#closeDetails")
+            page.click("[data-action=ask-drop]")
+            page.wait_for_function("() => !closing")
+            page.evaluate("message('')")
+
+    def test_other_actions_keep_unsaved_notes(self) -> None:
+        page = self.page
+        old = "2026-01-02T10:00:00+00:00"
+        self.jobs = [job(
+            "b1", application_status="submitted", applied_at=old, last_contact=old,
+            packet_id="p1", is_active=False,
+        )]
+        self.answers["/api/jobs/b1/outreach"] = {
+            "message": "Hi", "short_message": "Hi", "subject": "Hi", "contacts": [],
+            "follow_up": "I applied for Role b1.",
+        }
+        page.route(
+            "**/api/jobs/b1",
+            lambda route: route.fulfill(json={})
+            if route.request.method == "PATCH" else route.fallback(),
+        )
+        page.goto(f"{ORIGIN}/#jobs?job=b1&part=application")
+        page.wait_for_function("() => fullJobs.get('b1')?.job")
+        page.fill("#detailNotes", "My notes")
+        page.click("#detailsBar [data-action=follow-up]")
+        page.click("#detailsBar [data-action=copy-message]")
+        self.jobs[0] = {**self.jobs[0], "application_status": "recruiter_screen"}
+        page.click("#detailsBar [data-action=sent]")
+        page.locator("#messageText").get_by_text("Noted.").wait_for()
+        # The rest of the panel is up to date.
+        expect(page.locator("#detailStatus")).to_have_value("recruiter_screen")
+        self.assertIn("Recruiter call", page.inner_text("#detailsSub"))
+        self.assertEqual(page.input_value("#detailNotes"), "My notes")
+
+        page.click("#tab-overview")
+        self.jobs[0] = {**self.jobs[0], "is_active": True}
+        page.click("[data-action=activate]")
+        expect(page.locator("[data-action=activate]")).to_have_count(0)
+        page.click("#tab-application")
+        self.assertEqual(page.input_value("#detailNotes"), "My notes")
+
+        page.click("#detailsBar [data-action=open-packet]")
+        page.click("[data-action=ask-stay]")
+        self.assertEqual(page.input_value("#detailNotes"), "My notes")
+        page.click("#detailsBar [data-action=open-packet]")
+        page.click("[data-action=ask-drop]")
+        expect(page.locator("#packetIntroduction")).to_have_value("Hello")
+
+    def test_text_typed_while_saving_survives(self) -> None:
+        page = self.page
+        old = "2026-01-02T10:00:00+00:00"
+        self.jobs = [job("b1", application_status="submitted", applied_at=old,
+                         last_contact=old, notes="")]
+        page.goto(f"{ORIGIN}/#jobs?job=b1&part=application")
+        page.wait_for_function("() => fullJobs.get('b1')?.job")
+        save = page.locator("#applicationForm button")
+        page.fill("#detailNotes", "One")
+        self.hold = {"/api/jobs/b1"}
+        save.click()
+        expect(save).to_be_disabled()
+        page.fill("#detailNotes", "One two")
+        self.jobs[0]["notes"] = "One"
+        self.release()
+        page.locator("#messageText").get_by_text("not saved yet").wait_for()
+        page.wait_for_function("() => !loading && fullJobs.get('b1')?.job")
+        self.assertEqual(page.input_value("#detailNotes"), "One two")
+        self.assertTrue(page.evaluate("edited"))
+        expect(save).to_be_enabled()
+
+        page.goto("about:blank")
+        self.answers["/api/application-packets/p1/approve"] = {
+            **PACKET, "status": "queued",
+        }
+        self.answers["/api/unfinished"] = {
+            "items": [job("b2", packet_id="p1")], "total": 1,
+        }
+        path = "/api/application-packets/p1"
+        page.goto(f"{ORIGIN}/#applications?tab=finish")
+        page.click("[data-packet=p1]")
+        page.fill("#packetIntroduction", "One")
+        before = self.asked(path)
+        self.hold = {path}
+        page.locator("#approveButton").dblclick()
+        self.wait_held(path)
+        page.fill("#packetIntroduction", "One two")
+        for button in ("#approveButton", "[data-action=save-packet]"):
+            expect(page.locator(button)).to_be_disabled()
+        self.release()
+        page.locator("#messageText").get_by_text("not saved yet").wait_for()
+        self.assertEqual(page.input_value("#packetIntroduction"), "One two")
+        self.assertTrue(page.evaluate("edited"))
+        self.assertEqual((self.asked(path), self.asked(f"{path}/approve")), (before + 1, 0))
+
+        self.answers[path] = {**PACKET, "introduction": "One two"}
+        self.hold = {f"{path}/approve"}
+        page.click("#approveButton")
+        self.wait_held(f"{path}/approve")
+        expect(page.locator("#approveButton")).to_be_disabled()
+        self.release()
+        page.get_by_text("Approved, waiting to be sent").wait_for()
+        self.assertEqual(self.asked(f"{path}/approve"), 1)
+
+    def test_back_without_saving_goes_where_the_person_wanted(self) -> None:
+        page = self.page
+        old = "2026-01-02T10:00:00+00:00"
+        self.jobs = [job("b1", application_status="submitted", applied_at=old,
+                         last_contact=old), job("c1")]
+        page.goto(f"{ORIGIN}/#market")
+        page.wait_for_function("() => !loading")
+        page.evaluate("location.hash = '#jobs?job=b1&part=application'")
+        page.fill("#detailNotes", "Forget me")
+        page.go_back()
+        page.click("[data-action=ask-drop]")
+        page.wait_for_function("() => location.hash === '#market' && !closing")
+        self.assertEqual(page.evaluate("state.view"), "market")
+        expect(page.locator("#marketView")).to_be_visible()
+        expect(page.locator("#detailsDialog")).not_to_be_visible()
+
     def test_applications_are_sorted_into_tabs_with_counts(self) -> None:
         page = self.page
         ago = lambda days: (  # noqa: E731
@@ -350,6 +504,7 @@ class DashboardPageTests(unittest.TestCase):
             tracked("planned-for-later", "submitted", 9, next_follow_up_at=ago(-3)),
             tracked("talking", "technical_interview", 1), tracked("won", "offer", 30),
             tracked("no", "rejected", 5), tracked("silent", "ghosted", 40),
+            tracked("someday", "planned", 9),
         ]}
         self.answers["/api/unfinished"] = {
             "items": [job("saved"), job("ready", packet_id="p1")], "total": 2,
@@ -364,7 +519,7 @@ class DashboardPageTests(unittest.TestCase):
         page.wait_for_function("() => !loading")
         expect(page.locator("#tab-follow")).to_have_attribute("aria-selected", "true")
         expected = {
-            "finish": ["stuck", "saved", "ready"], "follow": ["late"],
+            "finish": ["stuck", "saved", "ready", "someday"], "follow": ["late"],
             "waiting": ["fresh", "planned-for-later"], "interviews": ["talking", "won"],
             "closed": ["no", "silent"],
         }
@@ -382,6 +537,13 @@ class DashboardPageTests(unittest.TestCase):
             self.assertNotRegex(text, r"\w_\w|HTTP")
             for row in page.locator(".app-row").all():
                 self.assertLessEqual(row.locator(".buttons > :not(details)").count(), 2)
+        # Planned is not applied: nothing to follow up, but still to be sent.
+        page.click("#tab-finish")
+        planned = page.locator(".app-row", has_text="Role someday")
+        self.assertIn("Planned, not sent yet", planned.inner_text())
+        self.assertEqual(planned.locator("[data-action=inbox-applied]").count(), 1)
+        self.assertEqual(planned.locator("[data-action=follow-up]").count(), 0)
+        page.click("#tab-closed")
         page.keyboard.press("ArrowRight")
         page.get_by_text("Nothing to count yet").wait_for()
         self.assertEqual(page.evaluate("document.activeElement.id"), "tab-results")
@@ -439,6 +601,84 @@ class DashboardPageTests(unittest.TestCase):
             self.sent("PATCH", "/api/jobs/b1"), {"application_status": "rejected"}
         )
 
+    def test_a_reply_and_a_date_set_by_hand_are_told_truly(self) -> None:
+        page = self.page
+        now = datetime.now(timezone.utc)
+        ago = lambda **time: (now - timedelta(**time)).isoformat()  # noqa: E731
+        self.jobs = [
+            job("wrote", application_status="submitted", applied_at=ago(hours=5),
+                last_contact=ago(hours=1), last_reply_at=ago(hours=1)),
+            job("old", application_status="submitted", applied_at=ago(days=20),
+                last_contact=ago(days=20), next_follow_up_at=ago(days=12)),
+            job("later", application_status="submitted", applied_at=ago(days=2),
+                last_contact=ago(days=2), next_follow_up_at=ago(days=-30)),
+        ]
+        for item in self.jobs:
+            self.answers[f"/api/jobs/{item['job_id']}"] = {}
+        page.goto(f"{ORIGIN}/#applications?tab=waiting")
+        row = page.locator(".app-row", has_text="Role wrote")
+        self.assertIn("Applied today. They wrote today", row.inner_text())
+        self.assertNotIn("no reply", row.inner_text())
+        row.locator("[data-action=ask-reply]").click()
+        page.get_by_role("button", name="They asked something").click()
+        page.locator("#messageText").get_by_text("after 7 days").wait_for()
+        self.assertEqual(self.sent("PATCH", "/api/jobs/wrote"), {"replied": True})
+
+        page.evaluate("setStage('later', 'contacted')")
+        date = page.evaluate(
+            "new Date(Date.now() + 30 * day).toLocaleDateString([], { dateStyle:'medium' })"
+        )
+        page.locator("#messageText").get_by_text(date).wait_for()
+        self.assertEqual(self.sent("PATCH", "/api/jobs/later"), {"contacted": True})
+        page.evaluate("setStage('old', 'contacted')")
+        page.locator("#messageText").get_by_text("after 7 days").wait_for()
+        self.assertEqual(
+            self.sent("PATCH", "/api/jobs/old"),
+            {"contacted": True, "next_follow_up_at": None},
+        )
+
+    def test_only_long_silent_applications_are_closed_together(self) -> None:
+        page = self.page
+        ago = lambda days: (  # noqa: E731
+            datetime.now(timezone.utc) - timedelta(days=days)
+        ).isoformat()
+        silent = lambda name, days, status="submitted", **more: job(  # noqa: E731
+            name, application_status=status, applied_at=ago(days),
+            last_contact=ago(days), **more,
+        )
+        self.jobs = [
+            silent("x1", 50), silent("x2", 60), silent("x3", 70), silent("young", 40),
+            silent("talking", 90, "recruiter_screen"), silent("planned", 90, "planned"),
+            silent("dated", 42, next_follow_up_at=ago(41)),
+            silent("answered", 80, last_reply_at=ago(80)),
+        ]
+        for name in ("x1", "x3"):
+            self.answers[f"/api/jobs/{name}"] = {}
+        page.route("**/api/jobs/x2", lambda route: route.fulfill(
+            status=500, json={"error": "Database is busy"}
+        ))
+        changed = lambda: [  # noqa: E731
+            (path, body) for method, path, _, body in self.requests if method == "PATCH"
+        ]
+        page.goto(f"{ORIGIN}/#applications?tab=follow")
+        page.get_by_text("3 applications have had no answer for over 45 days").wait_for()
+        page.click("[data-action=close-silent]")
+        page.locator(".box").get_by_text("Close them as never answered?").wait_for()
+        self.assertEqual(changed(), [])
+        page.locator(".box [data-sure]").click()
+        page.locator("#messageText").get_by_text("Moved 1 of 3. Database is busy").wait_for()
+        ghosted = '{"application_status":"ghosted"}'
+        self.assertEqual(changed(), [("/api/jobs/x1", ghosted)])
+
+        page.unroute("**/api/jobs/x2")
+        self.answers["/api/jobs/x2"] = {}
+        page.click("[data-action=close-silent]")
+        page.locator(".box:visible [data-sure]").click()
+        page.locator("#messageText").get_by_text("Moved 3 to Closed.").wait_for()
+        self.assertEqual(
+            changed()[1:], [(f"/api/jobs/{name}", ghosted) for name in ("x1", "x2", "x3")]
+        )
+
     def test_dates_do_not_move_when_an_application_is_saved(self) -> None:
         page = self.browser.new_page(timezone_id="Asia/Kolkata")
         self.addCleanup(page.close)
@@ -454,11 +694,11 @@ class DashboardPageTests(unittest.TestCase):
         self.assertEqual(page.input_value("#detailInterview"), "2026-01-06T10:00")
         page.wait_for_function("() => fullJobs.get('b1')?.job")
         page.fill("#detailNotes", "Called")
+        page.fill("#detailInterview", "2026-01-06T11:00")
         page.locator("#applicationForm button").click()
         page.locator("#messageText").get_by_text("Saved.").wait_for()
         self.assertEqual(self.sent("PATCH", "/api/jobs/b1"), {
-            "notes": "Called", "next_follow_up_at": "2026-01-05T09:30",
-            "interview_at": "2026-01-06T10:00",
+            "notes": "Called", "interview_at": "2026-01-06T05:30:00.000Z",
         })
 
     def test_deleting_asks_in_the_page(self) -> None:
@@ -565,6 +805,24 @@ class DashboardPageTests(unittest.TestCase):
         page.evaluate("refresh(true)")
         self.assertEqual(chosen.get_attribute("data-id"), "d1")
         self.assertEqual(page.locator(".job-row").count(), 3)
+        # Only what the server said is kept for the next visit.
+        self.assertEqual(page.evaluate("kept.get(todayPath()).items.length"), 2)
+
+    def test_an_opened_posting_leaves_once_it_is_decided_elsewhere(self) -> None:
+        page = self.page
+        self.jobs = [job(name, job_url="https://jobs.test/x") for name in ("a1", "b1")]
+        chosen = page.locator(".job-row[aria-current=true]")
+        page.goto(f"{ORIGIN}/#inbox?job=b1")
+        page.wait_for_function("() => !loading")
+        page.evaluate("$('jobPane').addEventListener('click', e => e.preventDefault())")
+        page.click("#openJob")
+        self.answers["/api/today"] = {"items": self.jobs[:1], "total": 1}
+        page.evaluate("refresh(true)")
+        self.assertEqual(chosen.get_attribute("data-id"), "b1")
+        self.jobs[1]["triage_status"] = "save"
+        page.evaluate("refresh(true)")
+        self.assertEqual(chosen.get_attribute("data-id"), "a1")
+        self.assertEqual(page.locator(".job-row").count(), 1)
 
     def test_plain_address_opens_the_last_one(self) -> None:
         page = self.page
@@ -808,6 +1066,36 @@ class DashboardPageTests(unittest.TestCase):
             "/api/jobs/a1": 1, "/api/jobs/b1": 1, "/api/jobs/c1": 0,
         }.items():
             self.assertEqual(self.asked(path), times, path)
+
+    def test_a_failed_shared_request_is_tried_again_at_once(self) -> None:
+        page = self.page
+        page.route(
+            "**/api/inbox-count", lambda route: route.fulfill(status=500, json={}), times=1
+        )
+        page.goto(f"{ORIGIN}/#market")
+        page.wait_for_function("() => !loading && !askedAt['/api/inbox-count']")
+        page.evaluate("refresh(true)")
+        expect(page.locator("#side [data-inbox-count]")).to_have_text("7")
+
+    def test_a_late_description_leaves_other_views_alone(self) -> None:
+        page, self.jobs = self.page, MANY
+        page.goto(f"{ORIGIN}/#jobs")
+        page.wait_for_function("() => !loading")
+        page.evaluate("$('main').scrollTop = 300")
+        self.hold = {"/api/jobs/a1", "/api/jobs"}
+        page.click("#side [data-view=inbox]")
+        self.wait_held("/api/jobs/a1")
+        page.click("#side [data-view=jobs]")
+        self.wait_held("/api/jobs")
+        # Scrolled while the list is still being asked for.
+        page.evaluate("$('main').scrollTop = 500")
+        late = next(r for r in self.held if urlsplit(r.request.url).path == "/api/jobs/a1")
+        self.held.remove(late)
+        self.fulfill(late)
+        page.wait_for_function("() => fullJobs.get('a1')?.job")
+        page.wait_for_timeout(50)
+        self.assertEqual(page.evaluate("$('main').scrollTop"), 500)
+        self.release()
 
     def test_phone_opens_the_job_in_the_address_and_goes_back_to_the_list(self) -> None:
         page, self.jobs = self.page, MANY[:5]

@@ -42,7 +42,9 @@ def metrics() -> dict[str, Any]:
                FROM applications a JOIN seen_jobs s ON s.job_id=a.job_id"""
         ).fetchall()
         events = connection.execute(
-            "SELECT job_id,new_status,occurred_at FROM application_events WHERE new_status IS NOT NULL"
+            """SELECT job_id,COALESCE(new_status,event_type),occurred_at
+               FROM application_events
+               WHERE new_status IS NOT NULL OR event_type='replied'"""
         ).fetchall()
         triage_total, triage_done = connection.execute(
             """SELECT COUNT(*),SUM(t.job_id IS NOT NULL) FROM market_jobs m
@@ -64,8 +66,8 @@ def metrics() -> dict[str, Any]:
                 recent_screen_jobs.add(str(job_id))
         except ValueError:
             pass
-    # A rejection is a reply too.
-    reply_stages = screen_stages | {"rejected"}
+    # A rejection is a reply too, and so is a message without a new stage.
+    reply_stages = screen_stages | {"rejected", "replied"}
     applications: list[dict[str, Any]] = []
     for job_id, applied_at, status, channel, resume_version, site, first_seen in rows:
         values = reached.setdefault(str(job_id), set())

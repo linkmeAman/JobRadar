@@ -407,12 +407,15 @@ def jobs(
                    a.channel,a.rejection_reason,a.packet_id,
                    {description_sql if include_description else 'NULL'},
                    {presence_sql},
-                   json_object({current_sql})
+                   json_object({current_sql}), r.last_reply_at
             FROM {from_sql}
             LEFT JOIN market_jobs m ON m.job_id = {market_key}
             LEFT JOIN applications a ON a.job_id = COALESCE(s.job_id,m.job_id)
             LEFT JOIN job_feedback f ON f.job_id = COALESCE(s.job_id,m.job_id)
             LEFT JOIN job_triage t ON t.job_id = COALESCE(s.job_id,m.job_id)
+            LEFT JOIN (SELECT job_id, MAX(occurred_at) AS last_reply_at
+                       FROM application_events WHERE event_type = 'replied'
+                       GROUP BY job_id) r ON r.job_id = a.job_id
             {where_sql}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
@@ -456,6 +459,7 @@ def jobs(
             "application_status": row[10],
             "applied_at": row[9],
             "last_contact": row[11],
+            "last_reply_at": row[30],
             "feedback_label": row[12],
             "notes": row[13],
             "next_follow_up_at": row[14],
@@ -1420,6 +1424,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             if body.get("contacted") is True:
                 application_tracker.mark_contacted(job_id)
                 response["contacted"] = True
+            if body.get("replied") is True:
+                application_tracker.mark_contacted(job_id, replied=True)
+                response["replied"] = True
             detail_keys = {
                 "notes",
                 "next_follow_up_at",
@@ -1434,7 +1441,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 change = application_tracker.update_details(job_id, **details)
                 response["application_status"] = change.status
             if len(response) == 1:
-                raise ValueError("provide active, application_status, or contacted")
+                raise ValueError("provide active, application_status, contacted, or replied")
             _audit("job_updated", job_id, body)
             self._json(response)
         except ValueError as exc:

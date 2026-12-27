@@ -9,6 +9,8 @@ changes should also be recorded in normal version-control history.
   README, and the new labels of the Sources view.
 - Documented `limit` on `GET /api/unfinished`, `follow_up` in the outreach draft,
   `replies` in the funnel, and `label` and `searchable` on market skills.
+- Documented `replied` on `PATCH /api/jobs/{job_id}`, `last_reply_at` in job lists, and
+  how a planned application becomes a sent one.
 
 ## 2026-12-28 — From alert to recorded application
 

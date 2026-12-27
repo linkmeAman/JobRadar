@@ -269,6 +269,7 @@
     dialog > .tabs { flex:none; margin:0; padding:0 12px; }
     .dialog-body { position:relative; flex:1; min-height:0; overflow:auto; padding:20px 24px 32px; overflow-wrap:anywhere; }
     .dialog-foot { padding:12px 24px; border-top:1px solid var(--line); }
+    .dialog-foot > .buttons { margin:0; }
     .dialog-foot small { display:block; margin-bottom:8px; }
     .dialog-foot .spacer { margin-left:auto; }
     .detail-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:20px; padding:14px 16px; border:1px solid var(--line); border-radius:10px; background:var(--page); }
@@ -597,7 +598,7 @@
   </dialog>
 
   <script>
-    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, failed: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, opened: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, todo: { items: [], total: 0 }, applicationsTotal: 0, start: null, settled: false, jobTotal: 0, page: 1, pages: 1, pageSize: 25, tab: '', job: null, packet: null, part: '' };
+    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, failed: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, todo: { items: [], total: 0 }, applicationsTotal: 0, start: null, settled: false, jobTotal: 0, page: 1, pages: 1, pageSize: 25, tab: '', job: null, packet: null, part: '' };
     const statusWords = { planned:'Planned', submitted:'Applied', recruiter_screen:'Recruiter call', assessment:'Test task', technical_interview:'Technical interview', hiring_manager:'Manager interview', final_interview:'Final interview', offer:'Offer', rejected:'Rejected', withdrawn:'You withdrew', ghosted:'No answer' };
     const $ = id => document.getElementById(id);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
@@ -620,7 +621,10 @@
     const interviewing = ['recruiter_screen','assessment','technical_interview','hiring_manager','final_interview'];
     // A follow-up date set by hand replaces the 7 days of silence.
     const followUpAt = job => { const last = new Date(job.last_contact || job.applied_at).getTime(), set = new Date(job.next_follow_up_at || 0).getTime(); return set > last ? set : last + 7 * day; };
-    const due = job => ['planned','submitted',...interviewing].includes(job.application_status) && followUpAt(job) <= Date.now();
+    const due = job => ['submitted',...interviewing].includes(job.application_status) && followUpAt(job) <= Date.now();
+    const known = id => fullJobs.get(id)?.job || [...state.applications, ...state.jobs].find(job => job.job_id === id) || {};
+    const laterDate = id => new Date(known(id).next_follow_up_at || 0) > new Date();
+    const reminder = id => `You are reminded to follow up ${laterDate(id) ? `on ${new Date(known(id).next_follow_up_at).toLocaleDateString([], { dateStyle:'medium' })}` : 'after 7 days'}.`;
     const relative = new Intl.RelativeTimeFormat('en', { numeric:'auto' });
     const dayText = value => relative.format(Math.trunc((new Date(value) - Date.now()) / day), 'day');
     let messageTimer, tokenDeclinedAt = 0;
@@ -960,9 +964,9 @@
     }
     // `main` marks what a phone shows before More.
     function jobButtons(job, inbox) {
-      const id = esc(job.job_id), key = letter => inbox ? `<kbd>${letter}</kbd>` : '', undone = !job.application_status;
+      const id = esc(job.job_id), key = letter => inbox ? `<kbd>${letter}</kbd>` : '', undone = !job.application_status || job.application_status === 'planned';
       const button = (action, label, letter, extra = '') => `<button data-action="${action}" data-id="${id}" ${extra}>${label}${letter ? key(letter) : ''}</button>`;
-      return `<div class="has-box"><div class="buttons">${hasUrl(job) ? `<a class="button primary main" ${inbox ? 'id="openJob"' : ''} href="${esc(job.job_url)}" target="_blank" rel="noopener">Open posting${key('o')}</a>` : ''}${job.packet_id ? button('open-packet', 'View application', '', `data-packet="${esc(job.packet_id)}"`) : undone ? button('triage-apply', 'Prepare application', 'p') : ''}${undone ? `${button('inbox-applied', 'I applied', 'a', 'class="main"')}${['save','network_first'].includes(job.triage_status) ? '' : button('triage-save', 'Save', 's')}${button('inbox-skip', 'Skip', 'x')}` : button('follow-up', 'Write follow-up', '', 'class="main"')}${button('outreach', 'Message hiring team', 'm')}${inbox ? '' : '<button class="more main" data-action="more" aria-expanded="false">More</button>'}</div></div>`;
+      return `<div class="has-box"><div class="buttons">${hasUrl(job) ? `<a class="button primary main" ${inbox ? 'id="openJob"' : ''} href="${esc(job.job_url)}" target="_blank" rel="noopener">Open posting${key('o')}</a>` : ''}${job.packet_id ? button('open-packet', 'View application', '', `data-packet="${esc(job.packet_id)}"`) : undone ? button('triage-apply', 'Prepare application', 'p') : ''}${undone ? `${button('inbox-applied', 'I applied', 'a', 'class="main"')}${job.application_status ? '' : `${['save','network_first'].includes(job.triage_status) ? '' : button('triage-save', 'Save', 's')}${button('inbox-skip', 'Skip', 'x')}`}` : button('follow-up', 'Write follow-up', '', 'class="main"')}${button('outreach', 'Message hiring team', 'm')}${inbox ? '' : '<button class="more main" data-action="more" aria-expanded="false">More</button>'}</div></div>`;
     }
     const textHtml = job => proseHtml(job.description) || '<p class="muted">This source did not provide a description. Open the posting to read it.</p>';
     const plainText = html => new DOMParser().parseFromString(html, 'text/html').body.textContent;
@@ -1015,7 +1019,7 @@
       if (!full) {
         show(waitRows, true);
         try { full = await loadJob(job.job_id); } catch { show('<p class="muted">The description could not be loaded. <button data-action="refresh">Try again</button></p>'); return; }
-        if (!host.isConnected) return;
+        if (!host.isConnected || state.view !== 'inbox') return;
       }
       show(textHtml(full));
       applyPlace();
@@ -1036,8 +1040,8 @@
     async function decide(id, path, options, done) {
       try {
         await api(`/api/jobs/${encodeURIComponent(id)}${path}`, options);
-        fullJobs.delete(id); forgetJob(id); closeBox();
-        if (state.packet) closePanel();
+        fullJobs.delete(id); forgetJob(id);
+        if (!movedOn(id)) { closeBox(); if (state.packet) closePanel(); }
         message(done);
         if (state.view === 'inbox') renderInbox(); else if (state.job === id) showPanel();
         await refresh();
@@ -1050,15 +1054,15 @@
       state.today = without(before); state.todayTotal -= before.length - state.today.length;
       if (state.view === 'inbox') pickJob(before);
     }
-    const undecided = job => !job.application_status && !job.triage_status;
+    const undecided = job => !job.application_status && job.triage_status === 'unreviewed' && job.is_active;
     // The job in the address stays in the Inbox when newer jobs push it off the list; "I applied" must still mean that job.
     async function withOpenJob(answer) {
       const id = state.job, listed = state.today.find(job => job.job_id === id);
       if (!id || answer.items.some(job => job.job_id === id)) return answer;
-      const job = listed && id === state.opened ? listed : await loadJob(id, true).then(full => undecided(full) ? listed || full : null, () => null);
+      const job = await loadJob(id, true).then(full => undecided(full) ? listed || full : null, () => null);
       return job ? { ...answer, items:[job, ...answer.items], total:Math.max(answer.total ?? 0, answer.items.length + 1) } : answer;
     }
-    const applied = (id, channel = 'cold') => decide(id, '/submitted', { method:'POST', body:JSON.stringify({ channel }) }, 'Marked as applied. You are reminded to follow up after 7 days.');
+    const applied = (id, channel = 'cold') => decide(id, '/submitted', { method:'POST', body:JSON.stringify({ channel }) }, `Marked as applied. ${reminder(id)}`);
     const skip = (id, reason) => decide(id, '/triage', { method:'PATCH', body:JSON.stringify({ decision:'reject', reason }) }, reason === 'company' ? 'Skipped. Jobs from this company will rank lower.' : 'Skipped.');
     // ---- Small questions, shown next to the button that asks them ----
     function openBox(button, html) {
@@ -1088,7 +1092,7 @@
     }
     const ask = (button, question, action, answers) => openBox(button, `<p>${question}</p><div class="buttons">${Object.entries(answers).map(([value, label]) => `<button data-action="${action}" data-value="${value}" data-id="${esc(button.dataset.id)}">${label}</button>`).join('')}</div>`);
     const channels = { cold:'On my own', referral:'Through someone I know', recruiter_outreach:'A recruiter wrote to me', hiring_manager_outreach:'The hiring manager wrote to me', agency:'Through an agency', other:'Another way' };
-    const replies = { recruiter_screen:'Interview or call', contacted:'They asked something', rejected:'Rejected' };
+    const replies = { recruiter_screen:'Interview or call', replied:'They asked something', rejected:'Rejected' };
     async function copyText(text) { try { await navigator.clipboard.writeText(text); message('Copied. Add your name before you send it.'); } catch { message('Copying was blocked. Select the text and copy it.', true); } }
     // The message to the hiring team, or the follow-up once you have applied. You send it yourself.
     async function writeNote(button) {
@@ -1137,7 +1141,7 @@
     }
     // ---- Applications ----
     const hints = {
-      finish:'Saved or prepared, but not sent yet.', follow:'No contact for 7 days or more. A short message helps.', waiting:'Sent. Nothing to do yet.',
+      finish:'Saved or prepared, but not sent yet.', follow:'No contact for 7 days, or the date you set has come. A short message helps.', waiting:'Sent. Nothing to do yet.',
       interviews:'Talks in progress, and offers.', closed:'Rejected, withdrawn or never answered.', results:'What your applications led to.',
     };
     const nothing = {
@@ -1145,23 +1149,23 @@
       waiting:'No application is waiting. Choose “I applied” on a job and it appears here.', interviews:'No interviews yet.', closed:'Nothing is closed.',
     };
     function applicationLists() {
-      const rows = state.applications, known = new Set(rows.map(job => job.job_id));
-      const queue = state.queue.filter(item => item.status !== 'submitted' && !known.has(item.job_id)), todo = state.todo.items;
+      const rows = state.applications, has = values => rows.filter(job => values.includes(job.application_status)), planned = has(['planned']);
+      const sent = new Set(rows.filter(job => !planned.includes(job)).map(job => job.job_id)), todo = [...state.todo.items, ...planned];
+      const queue = state.queue.filter(item => item.status !== 'submitted' && !sent.has(item.job_id));
       const only = queue.filter(item => !todo.some(job => job.job_id === item.job_id));
-      const has = values => rows.filter(job => values.includes(job.application_status));
       const rank = job => !job.queue ? 1 : ['needs_review','failed','cancelled'].includes(job.queue.status) ? 0 : 2;
       const latest = (a, b) => new Date(b.last_contact || b.applied_at) - new Date(a.last_contact || a.applied_at);
       return {
         finish:[...todo.map(job => ({ ...job, queue:queue.find(item => item.job_id === job.job_id) })), ...only.map(item => ({ ...item, packet_id:item.job_id, queue:item }))].sort((a, b) => rank(a) - rank(b)),
         follow:rows.filter(due).sort((a, b) => followUpAt(b) - followUpAt(a)),
-        waiting:has(['planned','submitted']).filter(job => !due(job)).sort(latest),
+        waiting:has(['submitted']).filter(job => !due(job)).sort(latest),
         interviews:has([...interviewing, 'offer']).sort(latest),
         closed:has(['rejected','withdrawn','ghosted']).sort(latest),
-        hidden:Math.max(0, state.todo.total - todo.length),
+        hidden:Math.max(0, state.todo.total - state.todo.items.length),
       };
     }
     // Nobody answers after this long, so these only hide the ones worth a message.
-    const silent = job => ['planned','submitted'].includes(job.application_status) && Date.now() - followUpAt(job) > 38 * day;
+    const silent = job => job.application_status === 'submitted' && !job.last_reply_at && Date.now() - new Date(job.last_contact || job.applied_at) > 45 * day;
     const silentHtml = count => count ? `<li class="has-box"><div class="app-row"><p>${count === 1 ? 'One application has' : `${count} applications have`} had no answer for over 45 days.</p><div class="buttons"><button data-action="close-silent">Move ${count === 1 ? 'it' : 'them'} to Closed</button></div></div></li>` : '';
     async function closeSilent() {
       const old = applicationLists().follow.filter(silent);
@@ -1189,13 +1193,16 @@
         return applicationRow(job, submission_started_at ? 'This may already have been sent. Check your mail and the posting first.' : `${status === 'cancelled' ? 'Sending was stopped.' : 'Job Radar could not send this.'}${reason} Try again, or apply yourself.`, [['retry-queue','Try again'], done], [view, 'posting']);
       }
       if (status) return applicationRow(job, 'Approved. Job Radar sends this for you.', [view], [done, 'posting']);
+      if (job.application_status) return applicationRow(job, 'Planned, not sent yet', [job.packet_id ? view : 'posting', done], [job.packet_id ? 'posting' : ['triage-apply','Prepare application'], ['ask-stage','Change stage']]);
       return job.packet_id ? applicationRow(job, 'Prepared. Check it, then apply.', [view, done], ['posting', remove]) : applicationRow(job, 'Saved. Open the posting and apply.', ['posting', done], [['triage-apply','Prepare application'], remove]);
     }
     function trackedRow(job) {
-      const status = job.application_status, asked = due(job), contact = job.last_contact && new Date(job.last_contact) - new Date(job.applied_at) > day ? `last contact ${dayText(job.last_contact)}` : '';
+      const status = job.application_status, asked = due(job), wrote = job.last_reply_at;
+      const contact = new Date(job.last_contact) > (wrote ? new Date(wrote) : new Date(job.applied_at).getTime() + day) ? `, last contact ${dayText(job.last_contact)}` : '';
+      const news = wrote ? `. They wrote ${dayText(wrote)}${contact}` : contact;
       const follow = ['follow-up','Write follow-up'], stage = ['ask-stage','Change stage'], reply = ['ask-reply','Got a reply'], view = job.packet_id && ['open-packet','View application'];
-      if (['planned','submitted'].includes(status)) return applicationRow(job, status === 'planned' ? 'Planned, not sent yet' : `Applied ${dayText(job.applied_at)}, ${contact || 'no reply'}${asked ? '' : `. Follow up ${dayText(followUpAt(job))}`}`, asked ? [follow, reply] : [reply], [...(asked ? [] : [follow]), stage, view, 'posting']);
-      if (interviewing.includes(status)) return applicationRow(job, `${statusWords[status]}${job.interview_at ? ` on ${new Date(job.interview_at).toLocaleString([], { dateStyle:'medium', timeStyle:'short' })}` : ''}, ${contact || `applied ${dayText(job.applied_at)}`}`, asked ? [follow, stage] : [stage], [...(asked ? [] : [follow]), view, 'posting']);
+      if (status === 'submitted') return applicationRow(job, `Applied ${dayText(job.applied_at)}${news || ', no reply'}${asked ? '' : `. Follow up ${dayText(followUpAt(job))}`}`, asked ? [follow, reply] : [reply], [...(asked ? [] : [follow]), stage, view, 'posting']);
+      if (interviewing.includes(status)) return applicationRow(job, `${statusWords[status]}${job.interview_at ? ` on ${new Date(job.interview_at).toLocaleString([], { dateStyle:'medium', timeStyle:'short' })}` : ''}${news || `, applied ${dayText(job.applied_at)}`}`, asked ? [follow, stage] : [stage], [...(asked ? [] : [follow]), view, 'posting']);
       return applicationRow(job, `${{ ghosted:'Never answered, closed' }[status] || statusWords[status] || 'Applied'} ${dayText(job.last_contact || job.applied_at)}`, [], [stage, view, 'posting']);
     }
     function resultsHtml() {
@@ -1276,7 +1283,7 @@
       for (const [path, use] of Object.entries(shared)) {
         if (!needed[path] || Date.now() - (askedAt[path] || 0) < 60000) continue;
         askedAt[path] = Date.now();
-        api(path).then(answer => { keep(path, answer); quiet = true; try { use(answer); } finally { quiet = false; } }).catch(() => {});
+        api(path).then(answer => { keep(path, answer); quiet = true; try { use(answer); } finally { quiet = false; } }).catch(() => { delete askedAt[path]; });
       }
     }
     let loading = null;
@@ -1288,9 +1295,11 @@
       const ask = async (name, path) => {
         try {
           let answer = await api(path, { signal });
-          if (name === 'today' && !signal.aborted) answer = await withOpenJob(answer);
           if (signal.aborted) return;
-          keep(path, answer); take(name, path, answer, true);
+          keep(path, answer);
+          if (name === 'today') answer = await withOpenJob(answer);
+          if (signal.aborted) return;
+          take(name, path, answer, true);
         } catch (error) {
           if (signal.aborted) return;
           state.failed[name] = path;
@@ -1310,16 +1319,24 @@
     }
     const autoRefresh = () => { if (!loading) refresh(true); };
     async function runScraper() { $('runButton').disabled = true; try { await api('/api/triggers', { method:'POST' }); openTab('history', 'runs'); message('Search started. It takes a few minutes; new jobs appear in the Inbox.'); } catch (error) { message(error.message, true); } finally { $('runButton').disabled = false; } }
-    async function updateJob(id, payload, done) {
+    // `form` is what was saved, for the button that saves it.
+    async function updateJob(id, payload, done, form = null) {
+      const sent = form && typed(form);
       try {
         await api(`/api/jobs/${encodeURIComponent(id)}`, { method:'PATCH', body:JSON.stringify(payload) });
-        fullJobs.delete(id); edited = false; closeBox(); message(done);
+        fullJobs.delete(id);
+        const newer = form?.isConnected && typed(form) !== sent;
+        if (form?.isConnected && !newer) edited = false;
+        if (!movedOn(id)) closeBox();
+        message(newer ? typedLater : done);
         if (state.view !== 'inbox' && state.job === id) showPanel();
         await refresh();
-        return true;
+        return !newer;
       } catch (error) { message(error.message, true); return false; }
     }
-    const setStage = (id, value) => updateJob(id, value === 'contacted' ? { contacted:true } : { application_status:value }, value === 'contacted' ? 'Noted. You are reminded again after 7 days.' : `Moved to “${statusWords[value]}”.`);
+    // A stage, or 'contacted' (you wrote) and 'replied' (they wrote); those two use up a follow-up date that has passed.
+    const setStage = (id, value) => statusWords[value] ? updateJob(id, { application_status:value }, `Moved to “${statusWords[value]}”.`)
+      : updateJob(id, { [value]:true, ...(known(id).next_follow_up_at && !laterDate(id) ? { next_follow_up_at:null } : {}) }, `Noted. ${reminder(id)}`);
     async function retryApplication(id) { try { await api(`/api/jobs/${encodeURIComponent(id)}/application-queue/retry`,{method:'POST',body:'{}'}); message('Job Radar tries to send it again.'); await refresh(); } catch(error) { message(error.message,true); } }
     function resumeSummary(packet) {
       const { coverage, warnings = [] } = packet.resume_checks || {};
@@ -1331,7 +1348,11 @@
     const localDate = value => { if (!value) return ''; const date = new Date(value); return new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
     const panelTabs = { overview:'Overview', description:'Description', application:'Application' };
     // edited: something typed in the panel is not saved. panelFrom, panelShown: where focus returns to. closing: our own step back is on its way.
-    let edited = false, afterAsk = null, panelFrom = '', panelShown = null, closing = false;
+    let edited = false, afterAsk = null, panelFrom = '', panelShown = null, closing = '';
+    // Another job is in the panel by now, so an answer about this one must leave the panel alone.
+    const movedOn = id => $('detailsDialog').open && panelShown !== id;
+    const typed = host => JSON.stringify([...host.querySelectorAll('input, select, textarea')].map(field => field.type === 'radio' ? field.checked : field.value));
+    const typedLater = 'Saved. What you typed since then is not saved yet.', stillSaving = 'Still saving. Try again in a moment.';
     function panelHead(title, sub, id = null) {
       const dialog = $('detailsDialog');
       dialog.classList.toggle('wide', Boolean(state.packet));
@@ -1349,17 +1370,23 @@
       return $('panelNext').dataset.id;
     }
     function showDetails(job) {
-      // Typed notes stay when the rest of the same job arrives.
-      if (edited && panelShown === job.job_id) return;
-      const other = panelShown !== job.job_id, id = esc(job.job_id), whole = job.description !== undefined, { work, years, extra } = jobFacts(job), tracked = job.application_status, hours = ageHours(job);
+      const other = panelShown !== job.job_id, keep = edited && !other && $('applicationForm'), id = esc(job.job_id), whole = job.description !== undefined, { work, years, extra } = jobFacts(job), tracked = job.application_status, hours = ageHours(job);
       const place = [job.city, job.state, job.country].filter(Boolean).join(', ') || (job.is_remote ? 'Remote' : 'Location not listed');
       panelHead(job.title || 'Untitled role', `${esc(job.company || 'Unknown company')} · ${esc(place)}<br>${job.date_posted ? 'Posted' : 'Found'} ${hours < 1 ? 'less than an hour ago' : hours < 48 ? relative.format(-Math.floor(hours), 'hour') : relative.format(-Math.floor(hours / 24), 'day')} ${stateChip(job)}`, job.job_id);
       put($('detailsBar'), jobButtons(job));
       const fact = (label, value) => `<div><span class="muted">${label}</span><strong>${esc(value)}</strong></div>`;
       const reasons = [...reasonsList(job), ...opportunityReasonsList(job)].map(reason => `<span class="chip">${esc(plainWords(reason))}</span>`).join(' ');
       const overview = `${job.is_active === false ? `<div class="callout info">This job is hidden from your lists.<button data-action="activate" data-id="${id}">Show it again</button></div>` : ''}<div class="detail-grid">${fact('Work', work || 'Not said')}${fact('Salary', moneyText(job) || 'Not listed')}${fact('Experience', years || 'Not said')}${fact('Source', [sourceName(job.site), ...extra].join(' · '))}</div>${whole ? whyHtml(job) : waitRows}${warnHtml(job)}<details class="checks" id="panelScore"><summary>How this was scored</summary><p>Fit ${esc(job.match_score ?? '–')} · Chance ${esc(job.opportunity_score ?? '–')}</p><div class="chips">${reasons || 'No reasons were kept.'}</div></details>`;
-      const form = `<form id="applicationForm"><label><span>Stage</span><select id="detailStatus" data-was="${esc(tracked)}">${Object.entries(statusWords).map(([value, label]) => `<option value="${value}" ${value === tracked ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="muted">Applied on ${esc(new Date(job.applied_at).toLocaleDateString([], { dateStyle:'medium' }))}${job.resume_version ? `<br>Resume: ${esc(job.resume_version)}` : ''}</p><label><span>Follow up on</span><input id="detailFollowUp" type="datetime-local" value="${esc(localDate(job.next_follow_up_at))}"></label><label><span>Interview</span><input id="detailInterview" type="datetime-local" value="${esc(localDate(job.interview_at))}"></label><label class="full"><span>Notes</span><textarea id="detailNotes" rows="6">${esc(job.notes || '')}</textarea></label><div class="full"><button>Save</button></div></form>`;
-      put($('detailsBody'), `<div data-part="overview" role="tabpanel" aria-labelledby="tab-overview">${overview}</div><div data-part="description" role="tabpanel" aria-labelledby="tab-description" class="prose">${whole ? textHtml(job) : waitRows}</div>${tracked ? `<div data-part="application" role="tabpanel" aria-labelledby="tab-application">${form}</div>` : job.packet_id ? '<div data-part="application" role="tabpanel" aria-labelledby="tab-application"><p>The application is prepared, but not sent yet. Choose “View application” to check it, then apply.</p></div>' : ''}`);
+      const form = `<form id="applicationForm"><label><span>Stage</span><select id="detailStatus">${Object.entries(statusWords).map(([value, label]) => `<option value="${value}" ${value === tracked ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="muted">${tracked === 'planned' ? 'Not sent yet' : `Applied on ${esc(new Date(job.applied_at).toLocaleDateString([], { dateStyle:'medium' }))}`}${job.resume_version ? `<br>Resume: ${esc(job.resume_version)}` : ''}</p><label><span>Follow up on</span><input id="detailFollowUp" type="datetime-local" value="${esc(localDate(job.next_follow_up_at))}"></label><label><span>Interview</span><input id="detailInterview" type="datetime-local" value="${esc(localDate(job.interview_at))}"></label><label class="full"><span>Notes</span><textarea id="detailNotes" rows="6">${esc(job.notes || '')}</textarea></label><div class="full"><button>Save</button></div></form>`;
+      const html = `<div data-part="overview" role="tabpanel" aria-labelledby="tab-overview">${overview}</div><div data-part="description" role="tabpanel" aria-labelledby="tab-description" class="prose">${whole ? textHtml(job) : waitRows}</div>${tracked ? `<div data-part="application" role="tabpanel" aria-labelledby="tab-application">${form}</div>` : job.packet_id ? '<div data-part="application" role="tabpanel" aria-labelledby="tab-application"><p>The application is prepared, but not sent yet. Choose “View application” to check it, then apply.</p></div>' : ''}`;
+      if (!keep) put($('detailsBody'), html);
+      else {
+        // What was typed stays; everything else is brought up to date around it.
+        const fresh = Object.assign(document.createElement('template'), { innerHTML:html }).content;
+        for (const part of ['overview','description']) $('detailsBody').querySelector(`[data-part=${part}]`).replaceWith(fresh.querySelector(`[data-part=${part}]`));
+        for (const field of fresh.querySelectorAll('form [id]')) if (!changed(field.id) && $(field.id) !== document.activeElement) $(field.id).replaceWith(field);
+        $('detailsBody').lastHtml = null;
+      }
       drawPanelTab();
       if (other) $('detailsBody').scrollTop = 0;
     }
@@ -1370,7 +1397,18 @@
       drawTabs($('detailsTabs'), names, now, 'part'); showPart($('detailsBody'), now);
     }
     function setPart(name) { state.part = name === 'overview' ? '' : name; writeAddress('replaceState'); drawPanelTab(); $('detailsBody').scrollTop = 0; }
-    const saveApplication = id => updateJob(id, { ...($('detailStatus').value === $('detailStatus').dataset.was ? {} : { application_status:$('detailStatus').value }), notes:$('detailNotes').value, next_follow_up_at:$('detailFollowUp').value || null, interview_at:$('detailInterview').value || null }, 'Saved.');
+    const changed = id => $(id).value !== ($(id).options ? defaultPick(id) : $(id).defaultValue);
+    async function saveApplication(id) {
+      const form = $('applicationForm'), button = form.querySelector('button'), time = name => $(name).value ? new Date($(name).value).toISOString() : null;
+      if (button.disabled) { message(stillSaving); return false; }
+      button.disabled = true;
+      try {
+        return await updateJob(id, {
+          notes:$('detailNotes').value, ...(changed('detailStatus') ? { application_status:$('detailStatus').value } : {}),
+          ...(changed('detailFollowUp') ? { next_follow_up_at:time('detailFollowUp') } : {}), ...(changed('detailInterview') ? { interview_at:time('detailInterview') } : {}),
+        }, 'Saved.', form);
+      } finally { button.disabled = false; }
+    }
 
     // ---- Prepare an application ----
     const packetWords = { draft:'Not sent yet', approved:'Approved', queued:'Approved, waiting to be sent', submitted:'Sent' };
@@ -1392,7 +1430,7 @@
       // Typed text can differ from the last drawing, so always draw again.
       $('detailsBody').lastHtml = null;
       put($('detailsBody'), `<div class="prepare"><nav class="steps" aria-label="Steps">${['Resume','Introduction','Check the requirements'].map((name, index) => `<button data-action="step" data-step="${index}">${index + 1} ${name}</button>`).join('')}</nav><div>${notice}<section><h3>1. Resume</h3><p class="muted">This file goes to the employer.</p>${resume}</section><section><h3><label for="packetIntroduction">2. Introduction</label></h3><p class="muted">Sent as the cover letter. 3 or 4 sentences are enough. <span id="packetIntroductionCount"></span></p><textarea id="packetIntroduction" class="wide" rows="6" maxlength="2000" ${editable ? '' : 'disabled'}>${esc(packet.introduction || '')}</textarea></section><section><h3>3. Check the requirements</h3><p class="muted">Does your resume really show it? Answer Yes only when it does. <strong id="needCount"></strong></p>${items.length ? `<ul class="needs">${items.map(item => requirementHtml(item, editable)).join('')}</ul>` : '<p>No known skills were found in this post.</p>'}<p class="muted">Before you send: check the place and the work permit, and read the posting once more.</p></section></div></div>`);
-      put($('detailsFoot'), `${editable && !blocked ? '<small class="muted" id="approveNote"></small>' : ''}<div class="buttons">${editable ? `<button data-action="save-packet" data-packet="${id}">Save</button>` : ''}${hasUrl(packet) ? `<a class="button" href="${esc(packet.job_url)}" target="_blank" rel="noopener">Open posting</a>` : ''}<span class="spacer"></span>${editable && !blocked ? `<button id="approveButton" data-action="approve-packet" data-packet="${id}">Approve and queue</button>` : ''}${packet.status === 'submitted' ? '' : `<button class="primary" data-action="ask-channel" data-id="${job}">I applied</button>`}</div>`);
+      put($('detailsFoot'), `${editable && !blocked ? '<small class="muted" id="approveNote"></small>' : ''}<fieldset class="buttons">${editable ? `<button data-action="save-packet" data-packet="${id}">Save</button>` : ''}${hasUrl(packet) ? `<a class="button" href="${esc(packet.job_url)}" target="_blank" rel="noopener">Open posting</a>` : ''}<span class="spacer"></span>${editable && !blocked ? `<button id="approveButton" data-action="approve-packet" data-packet="${id}">Approve and queue</button>` : ''}${packet.status === 'submitted' ? '' : `<button class="primary" data-action="ask-channel" data-id="${job}">I applied</button>`}</fieldset>`);
       countPacket(); markStep();
     }
     function countPacket() {
@@ -1410,33 +1448,47 @@
       body.querySelectorAll('.steps button').forEach((button, index) => { if (index === Math.max(0, now)) button.setAttribute('aria-current', 'step'); else button.removeAttribute('aria-current'); });
     }
     const packetBody = () => ({ introduction:$('packetIntroduction').value, items:[...$('detailsBody').querySelectorAll('[data-packet-item]')].map(row => { const answer = row.querySelector('input:checked')?.value; return { item_id:Number(row.dataset.packetItem), evidence_status:{ no:'missing', related:'related' }[answer] || 'supported', evidence_excerpt:row.querySelector('textarea').value, confirmed:answer === 'yes' }; }) });
+    // The saved packet, or null when nothing more may be done with it.
     async function savePacket(id, quietly = false) {
       const body = packetBody(), empty = body.items.find(item => item.confirmed && !item.evidence_excerpt.trim());
       if (empty) { $(`proof-${empty.item_id}`).open = true; $(`proofText-${empty.item_id}`).focus(); message('Write where your resume shows this skill, or answer No.', true); return null; }
+      const form = $('detailsBody').firstElementChild, buttons = $('detailsFoot').querySelector('fieldset'), sent = typed(form);
+      if (buttons.disabled) { message(stillSaving); return null; }
+      buttons.disabled = true;
       try {
         const packet = await api(`/api/application-packets/${encodeURIComponent(id)}`, { method:'PATCH', body:JSON.stringify(body) });
+        if (state.packet !== id || !form.isConnected) { message(quietly ? 'Saved. Nothing else was done, because you left the application.' : 'Saved.'); return null; }
+        if (typed(form) !== sent) { message(typedLater); return null; }
         dropEdits(); showPacket(packet);
         if (!quietly) message('Saved.');
         return packet;
-      } catch (error) { message(error.message, true); return null; }
+      } catch (error) { message(error.message, true); return null; } finally { buttons.disabled = false; }
+    }
+    // For steps after which the text can no longer be changed.
+    async function locked(work) {
+      const form = $('detailsBody').firstElementChild, buttons = $('detailsFoot').querySelector('fieldset');
+      form.inert = buttons.disabled = true;
+      try { await work(form); } catch (error) { message(error.message, true); } finally { form.inert = buttons.disabled = false; }
     }
     async function approvePacket(id) {
       const saved = await savePacket(id, true);
       if (!saved) return;
       if (saved.approval_problems?.length) { $('detailsBody').scrollTop = 0; message('Not approved yet. The list at the top says what is missing.', true); return; }
-      try {
+      await locked(async form => {
         const packet = await api(`/api/application-packets/${encodeURIComponent(id)}/approve`, { method:'POST', body:'{}' });
-        openPanel({ packet:packet.packet_id }, packet);
+        if (state.packet === id && form.isConnected) openPanel({ packet:packet.packet_id }, packet);
         message(packet.notice || 'Approved. Job Radar sends it for you.');
         await refresh();
-      } catch (error) { message(error.message, true); }
+      });
     }
     async function prepare(button) {
+      const from = location.hash;
       button.disabled = true; message('Preparing the application…');
       try {
         const { application_packet:packet } = await api(`/api/jobs/${encodeURIComponent(button.dataset.id)}/triage`, { method:'PATCH', body:JSON.stringify({ decision:'apply', reason:null }) });
-        state.opened = null; fullJobs.delete(button.dataset.id); message('');
-        openPanel({ packet:packet.packet_id }, packet);
+        fullJobs.delete(button.dataset.id);
+        // Never over something else that was opened meanwhile.
+        if (location.hash === from) { message(''); leave(() => openPanel({ packet:packet.packet_id }, packet)); } else message('Prepared. It waits under Applications, To finish.');
         await refresh();
       } catch (error) { message(error.message, true); } finally { button.disabled = false; }
     }
@@ -1445,7 +1497,7 @@
     function dropEdits() { edited = false; delete places.draft; $('detailsAsk').hidden = true; }
     // Goes on at once, or asks first when something is not saved.
     function leave(then) { if (!edited) { then(); return; } afterAsk = then; $('detailsAsk').hidden = false; $('detailsAsk').querySelector('button').focus(); }
-    function stay() { $('detailsAsk').hidden = true; $('detailsTitle').focus(); }
+    function stay() { afterAsk = null; $('detailsAsk').hidden = true; $('detailsTitle').focus(); }
     // openPanel({ job:id }) or openPanel({ packet:id }); `ready` is its data when the page already has it. In the Inbox a job is a selected row.
     function openPanel({ job = null, packet = null }, ready = null) {
       const inbox = state.view === 'inbox', { open } = $('detailsDialog');
@@ -1461,14 +1513,15 @@
       dropEdits();
       state.packet = null; state.part = ''; if (state.view !== 'inbox') state.job = null;
       if ($('detailsDialog').open) $('detailsDialog').close();
-      if (history.state?.panel) { closing = true; history.back(); } else writeAddress('replaceState');
+      if (history.state?.panel) { closing = history.state.visit ? 'visit' : 'list'; history.back(); } else writeAddress('replaceState');
     }
     async function showPanel(ready = null) {
       const dialog = $('detailsDialog'), { packet } = state, job = state.view === 'inbox' ? null : state.job;
       const wanted = () => state.packet === packet && (packet || (state.view !== 'inbox' && state.job === job));
       if (!packet && !job) { if (dialog.open) dialog.close(); return; }
-      const known = ready || (!packet && (fullJobs.get(job)?.job || [...state.jobs, ...state.applications].find(item => item.job_id === job)));
-      if (known) (packet ? showPacket : showDetails)(known); else if (!edited) { panelHead('Loading…', ''); put($('detailsBody'), waitRows); }
+      const same = !packet && panelShown === job && $('detailsBody').querySelector('[data-part]');
+      const listed = ready || (!packet && (fullJobs.get(job)?.job || (!same && [...state.jobs, ...state.applications].find(item => item.job_id === job))));
+      if (listed) (packet ? showPacket : showDetails)(listed); else if (!same && !edited) { panelHead('Loading…', ''); put($('detailsBody'), waitRows); }
       if (!dialog.open) dialog.showModal();
       if (ready) return;
       try {
@@ -1478,7 +1531,7 @@
         // An imported job asks for its packet by job id.
         if (data.packet_id !== packet) { state.packet = data.packet_id; writeAddress('replaceState'); }
         showPacket(data);
-      } catch (error) { if (wanted()) { closePanel(); message(error.message, true); } }
+      } catch (error) { if (wanted()) { if (!same) closePanel(); message(error.message, true); } }
     }
     let pressedOutside = false;
     $('detailsDialog').addEventListener('pointerdown', event => { pressedOutside = event.target === $('detailsDialog'); });
@@ -1500,7 +1553,7 @@
     async function updateDocument(id,payload) { try { await api(`/api/documents/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(payload)}); message('Saved. It counts from the next search.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function addKeyword(id) { const input=$(`new-keyword-${id}`); if(!input||!input.value.trim())return; try { await api(`/api/documents/${encodeURIComponent(id)}/keywords`,{method:'POST',body:JSON.stringify({keyword:input.value,enabled:true})}); delete state.documentDrafts[input.id]; message('Keyword added.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function saveKeyword(doc,id) { const input=$(`keyword-${id}`); if(!input.value.trim()){ message('A keyword cannot be empty; use × to delete it',true); input.value=input.defaultValue; return; } try { await api(`/api/documents/${encodeURIComponent(doc)}/keywords/${id}`,{method:'PATCH',body:JSON.stringify({keyword:input.value,enabled:$(`enabled-${id}`).checked})}); delete state.documentDrafts[`keyword-${id}`]; message('Keyword saved. It counts from the next search.'); await refresh(); } catch(error) { message(error.message,true); } }
-    async function rebuildPacket(jobId) { try { const packet = await api(`/api/jobs/${encodeURIComponent(jobId)}/application-packet`, { method:'POST', body:'{}' }); openPanel({ packet:packet.packet_id }, packet); message('Built again from your current resume.'); } catch (error) { message(error.message, true); } }
+    async function rebuildPacket(jobId) { const form = $('detailsBody').firstElementChild; try { const packet = await api(`/api/jobs/${encodeURIComponent(jobId)}/application-packet`, { method:'POST', body:'{}' }); if (form.isConnected && state.packet) openPanel({ packet:packet.packet_id }, packet); message('Built again from your current resume.'); } catch (error) { message(error.message, true); } }
     async function retryDocument(doc) { try { await api(`/api/documents/${encodeURIComponent(doc)}/retry`,{method:'POST',body:'{}'}); message('Reading the file again. Ticked keywords and your own are kept.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function deleteKeyword(doc,id) { try { await api(`/api/documents/${encodeURIComponent(doc)}/keywords/${id}`,{method:'DELETE'}); delete state.documentDrafts[`keyword-${id}`]; message('Keyword deleted.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function deleteDocument(id) { try { await api(`/api/documents/${encodeURIComponent(id)}`,{method:'DELETE'}); Object.keys(state.documentDrafts).filter(key=>key.startsWith(`new-keyword-${id}`)).forEach(key=>delete state.documentDrafts[key]); message('File deleted.'); await refresh(); } catch(error) { message(error.message,true); } }
@@ -1681,9 +1734,10 @@
     $('skipLink').addEventListener('click', event => { event.preventDefault(); $('main').focus(); });
     $('closeMessage').addEventListener('click', () => message(''));
     addEventListener('popstate', () => {
-      if (closing) { closing = false; writeAddress('replaceState'); return; }
-      // Back with unsaved changes stays here and asks.
-      if (edited && $('detailsDialog').open) { history.pushState({ panel:true }, '', addressFor(here())); leave(closePanel); return; }
+      const back = closing; closing = '';
+      if (back === 'list') { writeAddress('replaceState'); return; }
+      // Back with unsaved changes stays here and asks; the page before is then the one that was wanted.
+      if (!back && edited && $('detailsDialog').open) { history.pushState({ panel:true, visit:true }, '', addressFor(here())); leave(closePanel); return; }
       const wasReading = document.body.classList.contains('reading'); openAddress(); if (wasReading && !document.body.classList.contains('reading')) { const row = document.querySelector('.job-row[aria-current=true]'); row?.focus(); row?.scrollIntoView({ block:'nearest' }); }
     });
     $('runButton').addEventListener('click',runScraper); $('refreshButton').addEventListener('click',()=>{delete askedAt['/health'];refresh();}); $('uploadForm').addEventListener('submit',uploadDocument);
@@ -1700,8 +1754,8 @@
       'panel-close':() => leave(closePanel),
       'panel-step':({ id }) => leave(() => openPanel({ job:id })),
       'panel-job':({ id }) => leave(() => openPanel({ job:id })),
-      'ask-save':async () => { if (await (state.packet ? savePacket(state.packet) : saveApplication(state.job))) { $('detailsAsk').hidden = true; afterAsk(); } },
-      'ask-drop':() => { dropEdits(); afterAsk(); },
+      'ask-save':async () => { const next = afterAsk; if (await (state.packet ? savePacket(state.packet) : saveApplication(state.job)) && !edited && afterAsk === next) { stay(); next(); } },
+      'ask-drop':() => { const next = afterAsk; dropEdits(); stay(); next(); },
       'ask-stay':stay,
       'box-close':() => closeBox(),
       'clear-filters':clearFilters,
@@ -1710,12 +1764,12 @@
       'dismiss-upload':({ index }) => { state.sending.splice(Number(index), 1); renderImports(); },
       'inbox-applied':({ id }) => applied(id),
       'ask-channel':(data, button) => ask(button, 'How did you apply?', 'channel', channels),
-      channel:async ({ id, value }) => { if (!edited || await savePacket(state.packet, true)) applied(id, value); },
+      channel:async ({ id, value }) => { if (!edited || await savePacket(state.packet, true)) locked(() => applied(id, value)); },
       'inbox-skip':(data, button) => ask(button, 'Why skip it?', 'skip-reason', skipReasons),
       'skip-reason':({ id, value }) => skip(id, value),
       'triage-save':({ id }) => decide(id, '/triage', { method:'PATCH', body:JSON.stringify({ decision:'save' }) }, 'Saved. It waits under Applications, To finish.'),
       'triage-apply':(data, button) => prepare(button),
-      'open-packet':({ packet }) => openPanel({ packet }),
+      'open-packet':({ packet }) => leave(() => openPanel({ packet })),
       'unfinished-remove':({ id }) => updateJob(id, { active:false }, 'Removed. You find it under All jobs, Hidden.'),
       activate:({ id }) => updateJob(id, { active:true }, 'The job is back in your lists.'),
       outreach:(data, button) => writeNote(button),
@@ -1742,7 +1796,7 @@
       'toggle-rule':({ id }, button, rule) => changeRule(id, { method:'PATCH', body:JSON.stringify({ enabled:!rule.enabled }) }, rule.enabled ? 'Rule paused.' : 'Rule is on.'),
     };
     document.addEventListener('click', event => {
-      if (event.target.closest('#openJob')) { state.opened = state.job = state.selected; writeAddress('replaceState'); }
+      if (event.target.closest('#openJob')) { state.job = state.selected; writeAddress('replaceState'); }
       const row = event.target.closest('a, button, input, textarea, select, label, .menu, .box') ? null : event.target.closest('.open-row');
       const button = row && !String(getSelection()) ? row.querySelector('[data-action=details]') : event.target.closest('button[data-action]');
       if (button) {

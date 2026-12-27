@@ -235,7 +235,7 @@ breakdowns.
   `preferred`, then `mentioned`. Each skill has a display `label`, and `searchable`
   says whether the job filters know it.
 - `GET /api/applications/funnel` returns stage and cohort metrics. `replies`
-  counts applications that reached any interview stage or were rejected.
+  counts applications with a recorded reply, any interview stage, or a rejection.
 - `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
 - `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
 - `POST /api/application-packets/{packet_id}/approve` is the only review-mode
@@ -421,7 +421,11 @@ Rules:
   interview/hiring-manager/final/offer/rejected/withdrawn/ghosted stages;
 - legacy `applied`, `screening`, and `interview` inputs map to canonical stages;
 - stage changes require an existing application;
-- `contacted` acts only when exactly `true`;
+- `contacted` (you wrote) and `replied` (the company wrote) act only when exactly
+  `true`. Both restart the follow-up clock; only `replied` counts as a reply in the
+  funnel and sets `last_reply_at` in the job lists;
+- `applied` or `POST /api/jobs/{job_id}/submitted` turns a `planned` application into
+  a sent one; any other application keeps its first date;
 - detail updates require an existing application;
 - unknown body keys are ignored, but at least one recognized action is needed;
 - successful mutations append a `web` actor row to `audit_log`.
