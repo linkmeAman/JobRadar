@@ -1467,6 +1467,7 @@
     // For steps after which the text can no longer be changed.
     async function locked(work) {
       const form = $('detailsBody').firstElementChild, buttons = $('detailsFoot').querySelector('fieldset');
+      if (buttons.disabled) { message(stillSaving); return; }
       form.inert = buttons.disabled = true;
       try { await work(form); } catch (error) { message(error.message, true); } finally { form.inert = buttons.disabled = false; }
     }
@@ -1553,7 +1554,7 @@
     async function updateDocument(id,payload) { try { await api(`/api/documents/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(payload)}); message('Saved. It counts from the next search.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function addKeyword(id) { const input=$(`new-keyword-${id}`); if(!input||!input.value.trim())return; try { await api(`/api/documents/${encodeURIComponent(id)}/keywords`,{method:'POST',body:JSON.stringify({keyword:input.value,enabled:true})}); delete state.documentDrafts[input.id]; message('Keyword added.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function saveKeyword(doc,id) { const input=$(`keyword-${id}`); if(!input.value.trim()){ message('A keyword cannot be empty; use × to delete it',true); input.value=input.defaultValue; return; } try { await api(`/api/documents/${encodeURIComponent(doc)}/keywords/${id}`,{method:'PATCH',body:JSON.stringify({keyword:input.value,enabled:$(`enabled-${id}`).checked})}); delete state.documentDrafts[`keyword-${id}`]; message('Keyword saved. It counts from the next search.'); await refresh(); } catch(error) { message(error.message,true); } }
-    async function rebuildPacket(jobId) { const form = $('detailsBody').firstElementChild; try { const packet = await api(`/api/jobs/${encodeURIComponent(jobId)}/application-packet`, { method:'POST', body:'{}' }); if (form.isConnected && state.packet) openPanel({ packet:packet.packet_id }, packet); message('Built again from your current resume.'); } catch (error) { message(error.message, true); } }
+    const rebuildPacket = jobId => locked(async form => { const packet = await api(`/api/jobs/${encodeURIComponent(jobId)}/application-packet`, { method:'POST', body:'{}' }); if (form.isConnected && state.packet) openPanel({ packet:packet.packet_id }, packet); message('Built again from your current resume.'); });
     async function retryDocument(doc) { try { await api(`/api/documents/${encodeURIComponent(doc)}/retry`,{method:'POST',body:'{}'}); message('Reading the file again. Ticked keywords and your own are kept.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function deleteKeyword(doc,id) { try { await api(`/api/documents/${encodeURIComponent(doc)}/keywords/${id}`,{method:'DELETE'}); delete state.documentDrafts[`keyword-${id}`]; message('Keyword deleted.'); await refresh(); } catch(error) { message(error.message,true); } }
     async function deleteDocument(id) { try { await api(`/api/documents/${encodeURIComponent(id)}`,{method:'DELETE'}); Object.keys(state.documentDrafts).filter(key=>key.startsWith(`new-keyword-${id}`)).forEach(key=>delete state.documentDrafts[key]); message('File deleted.'); await refresh(); } catch(error) { message(error.message,true); } }

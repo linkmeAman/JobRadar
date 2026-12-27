@@ -65,3 +65,6 @@ class FunnelTests(unittest.TestCase):
         self.assertTrue(change.created)
         self.assertEqual(funnel.metrics()["by_channel"][0]["value"], "referral")
         self.assertFalse(application_tracker.mark_applied(self.job_id).created)
+        application_tracker.set_status(self.job_id, "planned")
+        application_tracker.mark_applied(self.job_id)
+        self.assertEqual(funnel.metrics()["by_channel"][0]["value"], "referral")

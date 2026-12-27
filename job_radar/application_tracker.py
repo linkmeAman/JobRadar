@@ -100,7 +100,10 @@ def mark_applied(
                 ON CONFLICT(job_id) DO UPDATE SET
                     applied_at = excluded.applied_at, status = excluded.status,
                     last_contact = excluded.last_contact,
-                    updated_at = excluded.updated_at, channel = excluded.channel,
+                    updated_at = excluded.updated_at,
+                    channel = CASE WHEN excluded.channel = 'cold'
+                        THEN COALESCE(applications.channel, 'cold')
+                        ELSE excluded.channel END,
                     submitted_at = excluded.submitted_at
                 WHERE applications.status = 'planned'
                 """,

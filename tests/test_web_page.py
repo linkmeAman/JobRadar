@@ -474,6 +474,25 @@ class DashboardPageTests(unittest.TestCase):
         page.get_by_text("Approved, waiting to be sent").wait_for()
         self.assertEqual(self.asked(f"{path}/approve"), 1)
 
+    def test_build_again_locks_the_screen_and_shows_the_new_text(self) -> None:
+        page = self.page
+        self.answers["/api/unfinished"] = {
+            "items": [job("b2", packet_id="p1")], "total": 1,
+        }
+        path = f"/api/jobs/{PACKET['job_id']}/application-packet"
+        self.answers[path] = {**PACKET, "introduction": "Built again"}
+        page.goto(f"{ORIGIN}/#applications?tab=finish")
+        page.click("[data-packet=p1]")
+        page.click("[data-action=rebuild-packet]")
+        self.hold = {path}
+        page.click("[data-action=rebuild-packet][data-sure]")
+        self.wait_held(path)
+        save = page.locator("[data-action=save-packet]")
+        expect(save).to_be_disabled()
+        self.release()
+        expect(page.locator("#packetIntroduction")).to_have_value("Built again")
+        expect(save).to_be_enabled()
+
     def test_back_without_saving_goes_where_the_person_wanted(self) -> None:
         page = self.page
         old = "2026-01-02T10:00:00+00:00"
