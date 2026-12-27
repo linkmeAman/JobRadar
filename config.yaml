@@ -65,6 +65,24 @@ resume:
     - "resumes/resume.pdf"
   cache_path: "data/resume_profile.json"
 
+resume_tailoring:
+  # Build a per-job resume from verified facts when a packet is prepared.
+  # Tailoring only selects and orders lines marked `verified: true`; it never
+  # rewrites them or adds skills. Start from docs/resume-facts.example.yaml,
+  # check it with `python -m job_radar.resume_builder --lint`, then enable.
+  # Set JOB_RADAR_RESUME_FACTS_PATH in .env for a private location.
+  enabled: true
+  facts_path: "resumes/facts.yaml"
+  output_path: "data/tailored-resumes"
+  page_size: "A4"
+  max_pages: 2
+  min_bullets_per_role: 2
+  max_bullets_per_role: 4
+  max_projects: 2
+  max_skills: 14
+  # A job keyword may appear at most this many times across the resume.
+  max_keyword_mentions: 3
+
 matching:
   minimum_score: 6
   max_alerts_per_run: 10
@@ -137,9 +155,10 @@ applications:
   reminder_interval_hours: 24
   max_reminders_per_message: 10
   autonomous:
-    # Eligible jobs are durably queued. Final submission is performed only by
-    # the separately configured private webhook worker.
+    # Automatic eligibility queueing is disabled by review_required mode. An
+    # approved packet may be consumed by the browser worker below.
     enabled: true
+    backend: playwright
     minimum_match_score: 9
     minimum_opportunity_score: 60
     max_queued_per_run: 3
@@ -154,6 +173,26 @@ applications:
     max_attempts: 4
     retry_base_minutes: 15
     lease_minutes: 30
+  playwright:
+    # Greenhouse public application forms are the first supported browser
+    # workflow. Keep the host allowlist narrow and stop on unknown fields.
+    headless: true
+    browser: chromium
+    timeout_ms: 30000
+    evidence_path: data/application-evidence
+    allowed_hosts:
+      - boards.greenhouse.io
+      - job-boards.greenhouse.io
+    selectors:
+      first_name: "#first_name"
+      last_name: "#last_name"
+      email: "#email"
+      phone: "#phone"
+      resume: "input[type='file']"
+      cover_letter: "#cover_letter_text"
+      submit: "#submit_app"
+    confirmation_selector: "#application_confirmation"
+    confirmation_url_fragments: [confirmation]
 
 semantic:
   # Optional second-stage scoring for borderline jobs. When enabled, only a

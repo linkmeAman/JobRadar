@@ -36,8 +36,28 @@ from `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` after `.env` is loaded.
 | `cache_path` | path | `data/resume_profile.json` | Derived profile cache. |
 
 Every configured PDF must exist. A changed file hash or profile format version
-rebuilds the cache. Skill extraction uses a fixed vocabulary in
-`resume_profile.py`; it is not a general resume parser.
+rebuilds the cache. Skill extraction uses the shared taxonomy in
+`job_radar/skills.py`; it is not a general resume parser.
+
+### `resume_tailoring`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Build a per-job resume from verified facts when a packet is prepared. |
+| `facts_path` | path | `resumes/facts.yaml` | Private verified-facts file; `JOB_RADAR_RESUME_FACTS_PATH` overrides it. |
+| `output_path` | path | `data/tailored-resumes` | Owner-only, content-addressed tailored PDFs and check reports. |
+| `page_size` | `A4` or `Letter` | `A4` | PDF page size. |
+| `max_pages` | int | `2` | More pages is a blocking check failure. |
+| `min_bullets_per_role` / `max_bullets_per_role` | int | `2` / `4` | Verified bullets kept per role. |
+| `max_projects` | int | `2` | Most relevant projects kept. |
+| `max_skills` | int | `14` | Skills listed, job-required ones first. |
+| `max_keyword_mentions` | int | `3` | Times one job keyword may appear before extra bullets are skipped. |
+
+Start from `docs/resume-facts.example.yaml`. Only items with `verified: true`
+are used. Check the file with `.venv/bin/python -m job_radar.resume_builder
+--lint`, and preview one job with `--job <job_id>`. When enabled and the facts
+file is missing or invalid, preparing a packet fails with that reason instead of
+silently falling back to the static resume.
 
 ### `scraping`
 
@@ -188,10 +208,30 @@ approved packets may still be consumed by the worker in `review_required` mode.
 | `minimum_opportunity_score` | `60` | Minimum 0-100 quality score. |
 | `max_queued_per_run` | `3` | Maximum new automatic queue entries per scrape. |
 | `allowed_sources` | empty | Exact source allowlist; empty permits all sources. |
-| `webhook_timeout_seconds` | `60` | Private submission backend timeout. |
+| `backend` | `playwright` | `playwright` for the allowlisted Greenhouse browser workflow or `webhook` for the legacy private backend. |
+| `webhook_timeout_seconds` | `60` | Private webhook backend timeout. |
 | `max_attempts` | `4` | Attempts before a retryable item becomes failed. |
 | `retry_base_minutes` | `15` | Exponential retry base interval. |
 | `lease_minutes` | `30` | Processing lease before abandoned work is reclaimed. |
+
+`applications.playwright` controls the first browser workflow. It does not
+enable automatic eligibility queueing while `submission_mode` remains
+`review_required`; an explicitly approved packet may still be processed by the
+worker. The default exact host allowlist is `boards.greenhouse.io` and
+`job-boards.greenhouse.io`. Selectors and the confirmation selector are
+configurable, but unknown visible required form fields are never guessed or
+auto-filled.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `headless` | `true` | Run Chromium without a visible window. |
+| `browser` | `chromium` | Playwright browser type. |
+| `timeout_ms` | `30000` | Navigation and form-action timeout. |
+| `evidence_path` | `data/application-evidence` | Owner-only screenshot/trace root. |
+| `allowed_hosts` | Greenhouse public hosts | Exact HTTPS hosts eligible for browser submission. |
+| `selectors` | Greenhouse selectors | Standard field and submit-control selectors. |
+| `confirmation_selector` | `#application_confirmation` | Positive DOM confirmation signal. |
+| `confirmation_url_fragments` | `[confirmation]` | Additional positive URL fragments. |
 
 ### `monitoring`
 
@@ -235,6 +275,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_DATABASE_PATH` | `data/jobs.db` | SQLite consumers. Read when their modules are imported. |
 | `JOB_RADAR_LOCK_PATH` | `data/job-radar.lock` | Single-instance lock. |
 | `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
+| `JOB_RADAR_RESUME_FACTS_PATH` | none | Private override for `resume_tailoring.facts_path`. |
 | `JOB_RADAR_DOCUMENTS_PATH` | `data/documents` | Writable source-file storage for UI-managed documents. |
 | `JOB_RADAR_TESSERACT_CMD` | auto-detected | Optional Tesseract executable path for scanned document OCR. |
 | `JOB_RADAR_UI_TOKEN` | empty | Bearer token for UI API routes; required for non-loopback binds. |
@@ -244,8 +285,14 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_BACKUP_PATH` | `data/backups` | Docker scheduler backup destination. |
 | `JOB_RADAR_BACKUP_RETENTION_DAYS` | `14` | Docker backup retention. |
 | `JOB_RADAR_SQLITE_WAL` | `1` | Set to `0` to skip requesting SQLite WAL mode. |
-| `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Private application backend. Empty items become `needs_review`. |
+| `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Legacy private backend; used only when `backend: webhook`. |
 | `JOB_RADAR_APPLICATION_WEBHOOK_SECRET` | empty | Optional HMAC-SHA256 signing secret. |
+| `JOB_RADAR_APPLICATION_FULL_NAME` | empty | Required candidate name for Playwright; keep in `.env`. |
+| `JOB_RADAR_APPLICATION_EMAIL` | empty | Required candidate email for Playwright; keep in `.env`. |
+| `JOB_RADAR_APPLICATION_PHONE` | empty | Optional phone value when the form exposes it. |
+| `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the first existing `resume.paths` entry. |
+| `JOB_RADAR_APPLICATION_STORAGE_STATE` | empty | Optional private Playwright storage state. |
+| `JOB_RADAR_APPLICATION_EVIDENCE_PATH` | config value | Optional private artifact-root override. |
 | `JOB_RADAR_APPLICATION_POLL_SECONDS` | `30` | Application worker idle poll interval. |
 | `GOOGLE_CSE_KEY` / `GOOGLE_CSE_ID` | empty | Optional Google Programmable Search credentials for reliable ATS discovery. |
 

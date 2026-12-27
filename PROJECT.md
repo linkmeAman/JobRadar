@@ -35,8 +35,10 @@ flowchart LR
     db --> market[market trends and Today queue]
     market --> telegram[daily digest and urgent alerts]
     db --> outbox[application outbox]
-    outbox --> worker[signed webhook worker]
-    worker --> apps[application status]
+    outbox --> gate[approved packet gate]
+    gate --> browser[Playwright Greenhouse backend]
+    browser --> verify[confirmation verifier and evidence]
+    verify --> apps[application status]
     telegram --> apps[Application status and reminders]
     main --> history[scrape_runs and health state]
     main --> backup[nightly SQLite backup]
@@ -51,12 +53,15 @@ sources/                HN, Cutshort, Hirist, ATS, and discovery adapters
 scrape_state.py         provider cooldowns, rotation, and run history
 backup.py               consistent SQLite backup and retention CLI
 resume_profile.py       PDF hashing, extraction, and profile cache
+resume_builder.py       verified-facts tailored resume, PDF, and checks
+skills.py               single shared skill taxonomy
 search_generator.py     resume-derived search generation
 matcher.py              deterministic relevance and eligibility rules
 semantic.py             optional borderline embedding score
 dedupe.py               job identity, delivery state, and feedback
 application_tracker.py  Telegram commands and follow-up reminders
-auto_apply.py            application outbox, retries, leases, webhook dispatch
+auto_apply.py            application outbox, approval gate, retries, leases, dispatch
+playwright_backend.py    Greenhouse browser submission and failure evidence
 application_worker.py    independent asynchronous queue consumer
 market.py                 market storage, local extraction, triage, and trends
 application_packets.py    truthful evidence packets and approval gate

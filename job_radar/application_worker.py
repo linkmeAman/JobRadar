@@ -18,7 +18,9 @@ def run_forever() -> None:
     logging.info("application_worker=started poll_seconds=%d", poll_seconds)
     while True:
         try:
-            settings = load_config().get("applications", {})
+            config = load_config()
+            settings = dict(config.get("applications", {}))
+            settings["resume"] = config.get("resume", {})
             processed = auto_apply.process_one(settings)
             if processed:
                 logging.info(

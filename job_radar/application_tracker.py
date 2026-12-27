@@ -442,7 +442,8 @@ def _callback_reply(data: str) -> str | None:
                 config = main.load_config()
                 resume = config["resume"]
                 application_packets.create_packet(
-                    result["job_id"], resume.get("paths") or resume["path"]
+                    result["job_id"], resume.get("paths") or resume["path"],
+                    tailoring=config.get("resume_tailoring") or {},
                 )
                 return f"Application packet prepared: {result['job_id'][:12]}"
             return f"Decision saved: {result['job_id'][:12]} {decision}"

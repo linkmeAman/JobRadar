@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 
+from . import skills
 from .dedupe import normalize_company
 
 _ROLE_WEIGHTS = (
@@ -63,19 +64,31 @@ _RELOCATION_PATTERN = re.compile(
 )
 
 
-def _text(row: pd.Series, fields: tuple[str, ...]) -> str:
+def _original_text(row: pd.Series, fields: tuple[str, ...]) -> str:
     values = [row.get(field) for field in fields]
-    return " ".join(str(value) for value in values if pd.notna(value)).lower()
+    return " ".join(str(value) for value in values if pd.notna(value))
+
+
+def _text(row: pd.Series, fields: tuple[str, ...]) -> str:
+    return _original_text(row, fields).lower()
 
 
 def _has_term(text: str, term: str) -> bool:
+    """Match one term against ORIGINAL-case text.
+
+    Taxonomy terms and their aliases use the shared skill pattern, so everyday
+    words ("go-live", "go above and beyond") never count as technologies.
+    Other terms match case-insensitively on word boundaries.
+    """
     normalized = str(term).strip().lower()
     if not normalized:
         return False
-    aliases = ("go", "golang") if normalized == "go" else (normalized,)
-    return any(
-        re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text) is not None
-        for alias in aliases
+    canonical = skills.canonical_term(normalized)
+    if canonical is not None:
+        return skills.term_pattern(canonical).search(text) is not None
+    return (
+        re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", text, re.IGNORECASE)
+        is not None
     )
 
 
@@ -225,8 +238,8 @@ def _score(
     seniority_penalty_terms: list[str],
     feedback: dict[str, Any] | None = None,
 ) -> tuple[int, list[str]]:
-    title = _text(row, ("title",))
-    details = _text(row, ("title", "description"))
+    title = _original_text(row, ("title",))
+    details = _original_text(row, ("title", "description"))
     score = 0
     reasons: list[str] = []
 

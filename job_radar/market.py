@@ -13,59 +13,27 @@ import pandas as pd
 
 from . import dedupe, storage
 
-EXTRACTOR_VERSION = 1
+# The shared taxonomy lives in skills; re-export it for existing callers.
+from .skills import DISPLAY_NAMES as DISPLAY_NAMES
+from .skills import TAXONOMY as TAXONOMY
+from .skills import display_name as display_name
+from .skills import term_pattern as term_pattern
+
+EXTRACTOR_VERSION = 3
 TRIAGE_DECISIONS = {"apply", "network_first", "save", "reject", "ineligible"}
 TRIAGE_REASONS = {
     "seniority", "location", "compensation", "stack", "company",
     "poor_description", "duplicate", "experience", "work_authorization", "other",
 }
 
-# Canonical term -> (category, aliases). Keep the list explicit and versioned.
-TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
-    "python": ("language", ("python",)),
-    "go": ("language", ("go", "golang")),
-    "javascript": ("language", ("javascript",)),
-    "typescript": ("language", ("typescript",)),
-    "java": ("language", ("java",)),
-    "fastapi": ("framework", ("fastapi",)),
-    "django": ("framework", ("django",)),
-    "flask": ("framework", ("flask",)),
-    "react": ("framework", ("react", "react.js", "reactjs")),
-    "postgresql": ("database", ("postgresql", "postgres")),
-    "mysql": ("database", ("mysql",)),
-    "mongodb": ("database", ("mongodb",)),
-    "redis": ("database", ("redis",)),
-    "sql": ("database", ("sql",)),
-    "aws": ("cloud", ("aws", "amazon web services")),
-    "azure": ("cloud", ("azure",)),
-    "gcp": ("cloud", ("gcp", "google cloud platform")),
-    "docker": ("infrastructure", ("docker", "containers")),
-    "kubernetes": ("infrastructure", ("kubernetes", "k8s")),
-    "terraform": ("infrastructure", ("terraform",)),
-    "linux": ("infrastructure", ("linux",)),
-    "ci/cd": ("infrastructure", ("ci/cd", "continuous integration")),
-    "kafka": ("messaging", ("kafka", "apache kafka")),
-    "rabbitmq": ("messaging", ("rabbitmq",)),
-    "grpc": ("architecture", ("grpc",)),
-    "graphql": ("architecture", ("graphql",)),
-    "rest api": ("architecture", ("rest api", "restful api", "restful services")),
-    "microservices": ("architecture", ("microservices", "micro-services")),
-    "distributed systems": ("architecture", ("distributed systems",)),
-    "system design": ("architecture", ("system design",)),
-    "api design": ("architecture", ("api design",)),
-    "pytest": ("testing", ("pytest",)),
-    "unit testing": ("testing", ("unit testing", "unit tests")),
-    "observability": ("observability", ("observability",)),
-    "prometheus": ("observability", ("prometheus",)),
-    "grafana": ("observability", ("grafana",)),
-    "oauth": ("security", ("oauth", "oauth2")),
-    "jwt": ("security", ("jwt", "json web token")),
-    "llm": ("ai", ("llm", "large language model")),
-    "machine learning": ("ai", ("machine learning",)),
-}
-
 _REQUIRED = re.compile(r"\b(required|must|need(?:ed)?|minimum|proficien(?:t|cy)|strong)\b", re.I)
 _PREFERRED = re.compile(r"\b(preferred|nice[ -]to[ -]have|bonus|ideally|plus)\b", re.I)
+_REQUIRED_HEADING = re.compile(
+    r"\b(requirements?|qualifications|what you(?:'ll)? (?:need|bring))\b", re.I
+)
+_HEADING = re.compile(r"^[^\n.]{1,60}:[ \t]*$", re.M)
+_CLAUSE_BOUNDARY = re.compile(r"[.!?;](?=\s)|\n")
+_KIND_RANK = {"required": 0, "preferred": 1, "mentioned": 2}
 
 _MARKET_ROLES = (
     ("backend", "backend engineer"),
@@ -96,8 +64,24 @@ def _json_value(value: Any) -> Any:
     return str(value)
 
 
-def _pattern(alias: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])", re.I)
+def _requirement_kind(text: str, start: int, end: int) -> tuple[str, float]:
+    """Classify from the matching clause only, then from its section heading."""
+    boundaries = [item.end() for item in _CLAUSE_BOUNDARY.finditer(text, 0, start)]
+    left = boundaries[-1] if boundaries else 0
+    right_match = _CLAUSE_BOUNDARY.search(text, end)
+    clause = text[left: right_match.start() if right_match else len(text)]
+    if _PREFERRED.search(clause):
+        return "preferred", 0.9
+    if _REQUIRED.search(clause):
+        return "required", 0.9
+    headings = list(_HEADING.finditer(text, 0, start))
+    if headings:
+        heading = headings[-1].group(0)
+        if _PREFERRED.search(heading):
+            return "preferred", 0.8
+        if _REQUIRED.search(heading) or _REQUIRED_HEADING.search(heading):
+            return "required", 0.8
+    return "mentioned", 0.65
 
 
 def _excerpt(text: str, start: int, end: int, limit: int = 240) -> str:
@@ -113,19 +97,18 @@ def extract_requirements(description: str | None) -> list[dict[str, Any]]:
     if len(text) < 80:
         return []
     found: list[dict[str, Any]] = []
-    for term, (category, aliases) in TAXONOMY.items():
-        matches = [match for alias in aliases for match in _pattern(alias).finditer(text)]
-        if not matches:
+    for term, (category, _aliases) in TAXONOMY.items():
+        ranked = [
+            (_requirement_kind(text, match.start(), match.end()), match)
+            for match in term_pattern(term).finditer(text)
+        ]
+        if not ranked:
             continue
-        match = min(matches, key=lambda item: item.start())
+        # The strongest mention wins; ties keep the earliest occurrence.
+        (kind, confidence), match = min(
+            ranked, key=lambda pair: _KIND_RANK[pair[0][0]]
+        )
         excerpt = _excerpt(text, match.start(), match.end())
-        context = text[max(0, match.start() - 100): min(len(text), match.end() + 100)]
-        if _PREFERRED.search(context):
-            kind, confidence = "preferred", 0.9
-        elif _REQUIRED.search(context):
-            kind, confidence = "required", 0.9
-        else:
-            kind, confidence = "mentioned", 0.65
         found.append({
             "normalized_term": term,
             "category": category,

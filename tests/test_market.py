@@ -55,6 +55,48 @@ class MarketTests(unittest.TestCase):
         self.assertNotIn("gcp", terms)
         self.assertTrue(all(item["extractor_version"] == market.EXTRACTOR_VERSION for item in requirements))
 
+    def test_requirement_type_stays_within_its_clause_and_section(self) -> None:
+        requirements = market.extract_requirements(
+            "You will go above and beyond and react quickly to customers. "
+            "Experience with Python is a plus. Built in Go.\n"
+            "Requirements:\n- Kubernetes\n- Golang services\n"
+            "Nice to have:\n- Kafka\n- REST APIs\n"
+        )
+        terms = {item["normalized_term"]: item["requirement_type"] for item in requirements}
+
+        self.assertEqual(terms["python"], "preferred")
+        self.assertEqual(terms["go"], "required")
+        self.assertEqual(terms["kubernetes"], "required")
+        self.assertEqual(terms["kafka"], "preferred")
+        self.assertEqual(terms["rest api"], "preferred")
+        self.assertNotIn("react", terms)
+
+    def test_everyday_words_are_not_technology_terms(self) -> None:
+        for text in ("go-live", "Go above", "Pokemon go", "react to alerts", "React to alerts"):
+            with self.subTest(text=text):
+                self.assertIsNone(market.term_pattern("go").search(text))
+                self.assertIsNone(market.term_pattern("react").search(text))
+        self.assertIsNotNone(market.term_pattern("go").search("APIs in Go, Python"))
+        self.assertIsNotNone(market.term_pattern("react").search("Using React and Redux"))
+        self.assertIsNone(market.term_pattern("docker").search("Ran containers"))
+        self.assertEqual(market.display_name("ci/cd"), "CI/CD")
+
+    def test_extraction_uses_the_shared_skill_taxonomy(self) -> None:
+        requirements = market.extract_requirements(
+            "Required: PHP, Next.js and Nginx. "
+            "Nice to have: WebSockets and role-based access control. "
+            "You will own the go-live. " * 2
+        )
+        terms = {item["normalized_term"]: item for item in requirements}
+
+        self.assertEqual(market.EXTRACTOR_VERSION, 3)
+        self.assertEqual(terms["php"]["category"], "language")
+        self.assertEqual(terms["next.js"]["requirement_type"], "required")
+        self.assertEqual(terms["nginx"]["category"], "infrastructure")
+        self.assertEqual(terms["websocket"]["requirement_type"], "preferred")
+        self.assertEqual(terms["rbac"]["category"], "security")
+        self.assertNotIn("go", terms)
+
     def test_persists_all_jobs_sightings_and_company_bounded_today(self) -> None:
         jobs = self._jobs(10)
         dedupe.filter_new(jobs)

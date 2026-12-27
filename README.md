@@ -38,10 +38,13 @@ Radar/
 │   ├── sources/               HN, Cutshort, and Hirist adapters
 │   ├── matcher.py             resume relevance rules
 │   ├── resume_profile.py      PDF extraction and profile cache
+│   ├── resume_builder.py      verified-facts tailored resumes
+│   ├── skills.py              shared skill taxonomy
 │   ├── search_generator.py    resume-derived search terms
 │   ├── dedupe.py              SQLite identity and delivery state
 │   ├── application_tracker.py Telegram commands and reminders
-│   ├── auto_apply.py          durable application outbox and webhook dispatch
+│   ├── auto_apply.py          durable application outbox and backend dispatch
+│   ├── playwright_backend.py  allowlisted Greenhouse workflow and evidence
 │   ├── application_worker.py  asynchronous application consumer
 │   ├── opportunity.py         0-100 opportunity-quality ranking
 │   ├── notifier.py            Telegram Bot API transport
@@ -210,6 +213,26 @@ browser requests at most 250 rows per API page.
 
 ## Resume automation and search generation
 
+### Tailored resume per job
+
+Optional, off by default. With `resume_tailoring.enabled: true`, choosing
+**Apply** builds a one-page or two-page PDF for that job from your private
+verified-facts file and pins it to the packet; after approval the worker
+uploads exactly that file. Tailoring only selects and orders lines you marked
+`verified: true` — it never rewrites them, invents numbers, or adds a skill the
+job wants but your facts do not show. Built-in checks block hype words,
+placeholders, inflated "N years" claims, and text that does not survive PDF
+extraction; they warn about self-ratings, wrong technology casing, skills with
+no supporting bullet, and phrases copied from the job ad.
+
+```bash
+cp docs/resume-facts.example.yaml resumes/facts.yaml   # then edit it
+.venv/bin/python -m job_radar.resume_builder --lint
+.venv/bin/python -m job_radar.resume_builder --job <job_id>   # preview one job
+```
+
+### Search generation
+
 `resume.paths` in `config.yaml` lists the PDF files Job Radar watches. Every run
 hashes those files. If either changes, `data/resume_profile.json` is rebuilt
 automatically with the newly detected roles and skills.
@@ -344,21 +367,28 @@ exclusion.
 
 ## Application tracking and follow-ups
 
-An `Apply` triage decision creates an evidence packet from local resume text and
-reviewed document keywords. Only explicit packet approval can place the job in
+An `Apply` triage decision creates an evidence packet from the text of the one
+resume file that will be uploaded. Every automatic match must be confirmed or
+downgraded before approval, the introduction may only name confirmed skills, and
+search keywords never count as experience. Only explicit packet approval can place the job in
 the durable `application_queue` while `submission_mode` is `review_required`.
-The independent worker claims one item at a time, sends an
-idempotent signed JSON request to a private application backend, retries
-transient failures exponentially, and records every attempt. Only a backend
-response with `status: submitted` marks the job applied. Missing configuration,
-CAPTCHAs, or unanswered screening questions should return `needs_review`.
+The independent worker claims one item at a time, requires the approved packet,
+and uses the configured backend. The first backend drives an allowlisted
+Greenhouse form with Playwright, requires an independent confirmation state,
+and records owner-only screenshots/traces plus a redacted error reference on
+failure. Temporary failures before the final click retry exponentially; an
+uncertain post-click state becomes `needs_review` to avoid duplicates.
 
 Configure the backend only after it has the applicant profile, approved resume,
 and truthful screening answers:
 
 ```dotenv
-JOB_RADAR_APPLICATION_WEBHOOK_URL=https://private.example/apply
-JOB_RADAR_APPLICATION_WEBHOOK_SECRET=replace_with_a_long_secret
+JOB_RADAR_APPLICATION_FULL_NAME=Ada Lovelace
+JOB_RADAR_APPLICATION_EMAIL=ada@example.test
+JOB_RADAR_APPLICATION_RESUME_PATH=/private/path/to/resume.pdf
+# Optional legacy backend:
+# JOB_RADAR_APPLICATION_WEBHOOK_URL=https://private.example/apply
+# JOB_RADAR_APPLICATION_WEBHOOK_SECRET=replace_with_a_long_secret
 ```
 
 Useful manual commands are:

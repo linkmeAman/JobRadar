@@ -36,9 +36,50 @@ class StorageTests(unittest.TestCase):
             self.assertIn("description_snapshot", columns)
             self.assertIn("next_follow_up_at", columns)
             self.assertIn("description", seen_columns)
+            queue_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(application_queue)")
+            }
+            attempt_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(application_attempts)"
+                )
+            }
+            self.assertIn("submission_started_at", queue_columns)
+            self.assertIn("claim_token", queue_columns)
+            self.assertIn("screenshot_path", attempt_columns)
+            self.assertIn("trace_path", attempt_columns)
+            self.assertIn("error_ref", attempt_columns)
         finally:
             connection.close()
         self.assertEqual(storage.integrity_check(self.database), "ok")
+
+    def test_legacy_application_packets_gain_resume_hash_and_keep_rows(self) -> None:
+        connection = sqlite3.connect(self.database)
+        connection.execute(
+            """CREATE TABLE application_packets (
+                packet_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, status TEXT NOT NULL,
+                resume_version TEXT, extractor_version INTEGER NOT NULL,
+                introduction TEXT NOT NULL DEFAULT '', checklist TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                approved_at TEXT, submitted_at TEXT, UNIQUE(job_id))"""
+        )
+        connection.execute(
+            "INSERT INTO application_packets (packet_id, job_id, status, extractor_version,"
+            " created_at, updated_at) VALUES ('p1', 'j1', 'queued', 1, 'now', 'now')"
+        )
+        connection.commit()
+        connection.close()
+
+        connection = storage.connect(self.database)
+        try:
+            row = connection.execute(
+                "SELECT status, resume_hash FROM application_packets WHERE packet_id='p1'"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(row, ("queued", None))
 
     def test_legacy_tables_receive_new_columns(self) -> None:
         connection = sqlite3.connect(self.database)
@@ -60,4 +101,16 @@ class StorageTests(unittest.TestCase):
         self.assertIn("notification_payload", seen)
         self.assertIn("normalized_company", seen)
         self.assertIn("description", seen)
+        connection = storage.connect(self.database)
+        try:
+            self.assertIn(
+                "submission_started_at",
+                {row[1] for row in connection.execute("PRAGMA table_info(application_queue)")},
+            )
+            self.assertIn(
+                "error_ref",
+                {row[1] for row in connection.execute("PRAGMA table_info(application_attempts)")},
+            )
+        finally:
+            connection.close()
         self.assertIn("notes", applications)

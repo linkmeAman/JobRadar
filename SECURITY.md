@@ -28,6 +28,8 @@ Do not commit or broadly share:
 - backups;
 - scraper/UI logs;
 - application notes and document-version fields.
+- Playwright failure screenshots, traces, and storage-state files; these can
+  contain page text, uploaded resumes, cookies, or other applicant data.
 
 Backups contain the same sensitive data as the active database. Store them on
 an encrypted volume, restrict file permissions, and remove copies according to
@@ -87,6 +89,9 @@ Additional hardening in this area:
   `JOB_RADAR_UI_TOKEN`, `JOB_RADAR_APPLICATION_WEBHOOK_SECRET`) before they
   are persisted to `provider_state`, `scrape_runs`, or sent as alerts.
 - Backups are written with owner-only permissions (`0600`) regardless of umask.
+- Browser evidence is written below an owner-only directory, artifact files are
+  `0600`, and only relative paths plus opaque redacted error references enter
+  SQLite. A post-click ambiguity is held for review instead of being retried.
 
 ## Incident response
 

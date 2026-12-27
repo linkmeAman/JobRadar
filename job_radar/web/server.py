@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import logging
@@ -29,6 +30,8 @@ from .. import (
     funnel,
     main,
     market,
+    resume_builder,
+    resume_profile,
     storage,
 )
 
@@ -124,6 +127,33 @@ def _health() -> dict[str, Any]:
 def _rows_as_dicts(cursor: sqlite3.Cursor) -> list[dict[str, Any]]:
     columns = [description[0] for description in cursor.description or []]
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+
+def _packet_resume(packet_id: str) -> tuple[str, bytes]:
+    """Return the exact resume a packet pins, refusing any other file."""
+    packet = application_packets.get_packet(packet_id)
+    stored = str(packet.get("resume_path") or "").strip()
+    if not stored or not packet.get("resume_hash"):
+        raise ValueError("packet is not tied to a resume file; prepare it again")
+    path = Path(stored).expanduser().resolve()
+    config = main.load_config()
+    tailoring = resume_builder.settings_with_defaults(config.get("resume_tailoring"))
+    allowed_root = Path(str(tailoring["output_path"])).expanduser().resolve()
+    resume = config.get("resume") or {}
+    try:
+        configured = resume_profile.application_resume_path(
+            resume.get("paths") or resume.get("path")
+        ).resolve()
+    except RuntimeError:
+        configured = None
+    if not path.is_relative_to(allowed_root) and path != configured:
+        raise ValueError("packet resume is outside the allowed locations")
+    if not path.is_file():
+        raise ValueError("packet resume file is missing; prepare it again")
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != packet["resume_hash"]:
+        raise ValueError("resume file changed after the packet was prepared")
+    return path.name, content
 
 
 def summary() -> dict[str, Any]:
@@ -569,6 +599,18 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _download(self, filename: str, body: bytes, content_type: str) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header(
+            "Content-Disposition", f'attachment; filename="{filename}"'
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _error(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
         self._json({"error": message}, status)
 
@@ -721,6 +763,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                         status=query.get("status", [None])[0],
                     )
                 )
+            elif (
+                parsed.path.startswith("/api/application-packets/")
+                and parsed.path.endswith("/resume")
+            ):
+                if not self._guard():
+                    return
+                packet_id = unquote(parsed.path.split("/")[3])
+                name, content = _packet_resume(packet_id)
+                self._download(name, content, "application/pdf")
             elif parsed.path.startswith("/api/application-packets/"):
                 if not self._guard():
                     return
@@ -766,6 +817,31 @@ class RequestHandler(BaseHTTPRequestHandler):
         parts = [unquote(value) for value in path.strip("/").split("/")]
         if (
             len(parts) == 4
+            and parts[:2] == ["api", "documents"]
+            and parts[3] == "retry"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                document = document_library.retry_document(parts[2])
+            except ValueError as exc:
+                missing = "not found" in str(exc)
+                self._error(
+                    str(exc),
+                    HTTPStatus.NOT_FOUND if missing else HTTPStatus.CONFLICT,
+                )
+                return
+            except sqlite3.Error as exc:
+                self._error(str(exc))
+                return
+            self.server.document_executor.submit(
+                document_library.process_document, parts[2]
+            )
+            _audit("document_retried", None, {"document_id": parts[2]})
+            self._json(document, HTTPStatus.ACCEPTED)
+            return
+        if (
+            len(parts) == 4
             and parts[:2] == ["api", "application-packets"]
             and parts[3] == "approve"
         ):
@@ -791,6 +867,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 packet = application_packets.create_packet(
                     parts[2], resume.get("paths") or resume["path"],
                     resume_version=str((self._body()).get("resume_version") or "") or None,
+                    tailoring=config.get("resume_tailoring") or {},
                 )
                 _audit("application_packet_created", packet["job_id"], {"packet_id": packet["packet_id"]})
                 self._json(packet, HTTPStatus.CREATED)
@@ -918,7 +995,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     config = main.load_config()
                     resume = config["resume"]
                     result["application_packet"] = application_packets.create_packet(
-                        result["job_id"], resume.get("paths") or resume["path"]
+                        result["job_id"], resume.get("paths") or resume["path"],
+                        tailoring=config.get("resume_tailoring") or {},
                     )
                 _audit("job_triaged", result["job_id"], body)
                 self._json(result)

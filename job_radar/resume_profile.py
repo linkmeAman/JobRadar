@@ -4,55 +4,53 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-PROFILE_VERSION = 2
-_SKILLS = (
-    "python",
-    "go",
-    "php",
-    "javascript",
-    "sql",
-    "fastapi",
-    "django",
-    "rest api",
-    "websocket",
-    "mysql",
-    "redis",
-    "aws",
-    "docker",
-    "nginx",
-    "linux",
-    "systemd",
-    "ci/cd",
-    "microservices",
-    "oauth",
-    "jwt",
-    "rbac",
-    "pydantic",
-    "next.js",
-)
+from . import skills as skill_taxonomy
 
-
-def _contains_term(text: str, term: str) -> bool:
-    aliases = ("go", "golang") if term == "go" else (term,)
-    return any(
-        re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text) is not None
-        for alias in aliases
-    )
+PROFILE_VERSION = 4
+APPLICATION_RESUME_ENV = "JOB_RADAR_APPLICATION_RESUME_PATH"
 
 
 def _source_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _normalize_text(text: str) -> str:
-    """Repair a few common PDF text-extraction splits before matching skills."""
-    normalized = text.lower()
-    return normalized.replace("a ws", "aws")
+def file_hash(path: str | Path) -> str:
+    """Return the SHA-256 of one resume file, used to pin what gets uploaded."""
+    return _source_hash(Path(path).expanduser())
+
+
+def application_resume_path(configured: str | list[str] | None) -> Path:
+    """Return the one resume file that applications upload and cite as evidence.
+
+    The environment override wins; otherwise the first existing configured path.
+    """
+    override = os.environ.get(APPLICATION_RESUME_ENV, "").strip()
+    if override:
+        candidates = [override]
+    elif isinstance(configured, str):
+        candidates = [configured]
+    else:
+        candidates = [str(value) for value in configured or []]
+    for value in candidates:
+        path = Path(value).expanduser()
+        if path.is_file():
+            return path
+    raise RuntimeError("an existing application resume file is required")
+
+
+# PDF extraction sometimes splits short acronyms ("A WS" for "AWS").
+_SPLIT_AWS = re.compile(r"(?<![A-Za-z0-9])([Aa]) ([Ww][Ss])(?![A-Za-z0-9])")
+
+
+def _repair_text(text: str) -> str:
+    """Repair common PDF text-extraction splits, preserving the original case."""
+    return _SPLIT_AWS.sub(r"\1\2", text)
 
 
 def _extract_text(path: Path) -> str:
@@ -82,8 +80,9 @@ def _roles_for(skills: list[str], text: str) -> list[str]:
 
 def build_profile(text: str, source_path: Path, source_hash: str) -> dict[str, Any]:
     """Create a focused role and skills profile from extracted resume text."""
-    normalized = _normalize_text(text)
-    skills = [skill for skill in _SKILLS if _contains_term(normalized, skill)]
+    repaired = _repair_text(text)
+    skills = skill_taxonomy.find_terms(repaired)
+    normalized = repaired.lower()
     return {
         "version": PROFILE_VERSION,
         "source_path": str(source_path),

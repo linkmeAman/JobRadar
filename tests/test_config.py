@@ -95,3 +95,6 @@ class ConfigTests(unittest.TestCase):
         self.assertGreaterEqual(
             applications["reminder_interval_hours"], 24
         )
+        self.assertEqual(applications["autonomous"]["backend"], "playwright")
+        self.assertTrue(applications["playwright"]["headless"])
+        self.assertIn("boards.greenhouse.io", applications["playwright"]["allowed_hosts"])

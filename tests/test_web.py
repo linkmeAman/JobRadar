@@ -317,6 +317,51 @@ class WebStateTests(unittest.TestCase):
                 web_server.server_close()
                 thread.join(timeout=2)
 
+    def test_failed_document_can_be_retried_but_others_cannot(self) -> None:
+        document = document_library.create_document("notes.txt", b"Python backend")
+        document_id = document["document_id"]
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            connection.execute(
+                "UPDATE documents SET status='failed', error='broken' WHERE document_id=?",
+                (document_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with patch(
+            "job_radar.web.server.document_library.process_document"
+        ) as process:
+            try:
+                web_server = server.JobRadarServer(("127.0.0.1", 0))
+            except PermissionError:
+                self.skipTest("local TCP sockets are unavailable in this sandbox")
+            thread = Thread(target=web_server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
+
+            def post(path: str) -> int:
+                request = Request(
+                    f"{base_url}{path}", data=b"{}", method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                try:
+                    with urlopen(request) as response:
+                        return response.status
+                except HTTPError as error:
+                    return error.code
+
+            try:
+                self.assertEqual(post(f"/api/documents/{document_id}/retry"), 202)
+                self.assertEqual(post(f"/api/documents/{document_id}/retry"), 409)
+                self.assertEqual(post("/api/documents/unknown/retry"), 404)
+            finally:
+                web_server.shutdown()
+                web_server.server_close()
+                thread.join(timeout=2)
+        process.assert_any_call(document_id)
+        self.assertEqual(document_library.get_document(document_id)["status"], "queued")
+
     def test_health_reports_database_failure(self) -> None:
         with patch(
             "job_radar.web.server._connection",

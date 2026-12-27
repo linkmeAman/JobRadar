@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 12
 
 _TABLES = {
     "seen_jobs": """
@@ -209,6 +209,8 @@ _TABLES = {
             attempts INTEGER NOT NULL DEFAULT 0,
             available_at TEXT NOT NULL,
             claimed_at TEXT,
+            claim_token TEXT,
+            submission_started_at TEXT,
             last_error TEXT,
             external_id TEXT,
             created_at TEXT NOT NULL,
@@ -224,6 +226,9 @@ _TABLES = {
             status TEXT NOT NULL,
             message TEXT,
             external_id TEXT,
+            screenshot_path TEXT,
+            trace_path TEXT,
+            error_ref TEXT,
             created_at TEXT NOT NULL,
             FOREIGN KEY(job_id) REFERENCES seen_jobs(job_id)
         )
@@ -317,6 +322,9 @@ _TABLES = {
                 CHECK(status IN ('draft', 'approved', 'queued', 'submitted',
                                  'cancelled')),
             resume_version TEXT,
+            resume_hash TEXT,
+            resume_path TEXT,
+            resume_checks TEXT,
             extractor_version INTEGER NOT NULL,
             introduction TEXT NOT NULL DEFAULT '',
             checklist TEXT NOT NULL DEFAULT '[]',
@@ -367,6 +375,20 @@ _MISSING_COLUMNS = {
         "rejection_reason": "TEXT",
         "submitted_at": "TEXT",
         "packet_id": "TEXT",
+    },
+    "application_packets": {
+        "resume_hash": "TEXT",
+        "resume_path": "TEXT",
+        "resume_checks": "TEXT",
+    },
+    "application_queue": {
+        "claim_token": "TEXT",
+        "submission_started_at": "TEXT",
+    },
+    "application_attempts": {
+        "screenshot_path": "TEXT",
+        "trace_path": "TEXT",
+        "error_ref": "TEXT",
     },
     "provider_state": {
         "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",

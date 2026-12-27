@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from job_radar import search_generator
+from job_radar import search_generator, skills
 
 
 class SearchGeneratorTests(unittest.TestCase):
@@ -38,6 +38,30 @@ class SearchGeneratorTests(unittest.TestCase):
         self.assertIn("aws docker", rotating[1]["search_term"])
         self.assertEqual(searches[-1]["name"], "indeed")
         self.assertIn("python OR fastapi", searches[-1]["search_term"])
+
+    def test_full_taxonomy_profile_keeps_searches_bounded(self) -> None:
+        profile = {
+            "roles": [
+                "backend engineer", "software engineer", "python backend engineer",
+                "golang backend engineer", "api engineer", "platform engineer",
+            ],
+            "skills": list(skills.TAXONOMY),
+        }
+        searches = search_generator.generate_searches(
+            profile, self.settings, self.configured
+        )
+        rotating = [search for search in searches if not search.get("always_run")]
+
+        self.assertEqual(len(rotating), self.settings["role_limit"])
+        for search in rotating:
+            role_text = search["name"].removeprefix("resume_").replace("_", " ")
+            extra_terms = search["search_term"].removeprefix(role_text).split()
+            self.assertLessEqual(len(extra_terms), 4)
+        self.assertEqual(
+            searches[-1]["search_term"],
+            "backend engineer (python OR golang OR fastapi OR django OR aws)"
+            " fulltime remote",
+        )
 
     def test_disabled_generation_returns_configured_searches(self) -> None:
         searches = search_generator.generate_searches(

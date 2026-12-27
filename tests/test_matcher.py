@@ -24,6 +24,39 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("go", profile["skills"])
         self.assertIn("golang backend engineer", profile["roles"])
 
+    def test_profile_does_not_read_the_verb_go_as_golang(self) -> None:
+        profile = resume_profile.build_profile(
+            "Python engineer. Led go-live and helped teams go above targets.",
+            source_path=Path("resume.pdf"),
+            source_hash="test",
+        )
+        self.assertNotIn("go", profile["skills"])
+        self.assertNotIn("golang backend engineer", profile["roles"])
+
+    def test_application_resume_prefers_override_then_first_existing_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.pdf"
+            second = Path(directory) / "second.pdf"
+            second.write_bytes(b"second")
+            missing = str(Path(directory) / "missing.pdf")
+            with patch.dict("os.environ", {resume_profile.APPLICATION_RESUME_ENV: ""}):
+                self.assertEqual(
+                    resume_profile.application_resume_path([missing, str(second)]),
+                    second,
+                )
+            first.write_bytes(b"first")
+            with patch.dict(
+                "os.environ", {resume_profile.APPLICATION_RESUME_ENV: str(first)}
+            ):
+                self.assertEqual(
+                    resume_profile.application_resume_path([str(second)]), first
+                )
+            with patch.dict("os.environ", {resume_profile.APPLICATION_RESUME_ENV: missing}):
+                with self.assertRaises(RuntimeError):
+                    resume_profile.application_resume_path([str(second)])
+
     def test_profile_normalizes_split_aws_text(self) -> None:
         profile = resume_profile.build_profile(
             "Backend engineer with A WS, Python and Docker.",
@@ -31,6 +64,71 @@ class MatcherTests(unittest.TestCase):
             source_hash="test",
         )
         self.assertIn("aws", profile["skills"])
+        self.assertEqual(profile["version"], resume_profile.PROFILE_VERSION)
+
+    def test_profile_uses_the_shared_taxonomy_on_original_case_text(self) -> None:
+        profile = resume_profile.build_profile(
+            "Built PHP and Next.js apps behind Nginx with systemd units, "
+            "WebSockets, RBAC, Pydantic models and Kubernetes.",
+            source_path=Path("resume.pdf"),
+            source_hash="test",
+        )
+        for term in (
+            "php", "next.js", "nginx", "systemd", "websocket", "rbac",
+            "pydantic", "kubernetes",
+        ):
+            self.assertIn(term, profile["skills"])
+        self.assertNotIn("aws", profile["skills"])
+        self.assertIn("platform engineer", profile["roles"])
+        self.assertEqual(
+            set(profile), {"version", "source_path", "source_hash", "updated_at",
+                           "roles", "skills"},
+        )
+
+    def test_go_live_and_go_above_do_not_score_as_go(self) -> None:
+        profile = {"skills": ["go"]}
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "description": "Own the go-live and go above and beyond.",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Go-live readiness. Pokemon go fans welcome.",
+                },
+                {"title": "Backend Engineer", "description": "Services in Go."},
+                {"title": "Backend Engineer", "description": "Golang services."},
+                {"title": "Go Backend Engineer", "description": "APIs"},
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(jobs, profile, minimum_score=1)
+        scores = evaluated["match_score"].tolist()
+
+        self.assertEqual(scores[0], 8)
+        self.assertEqual(scores[1], 8)
+        self.assertEqual(scores[2], 9)
+        self.assertEqual(scores[3], 9)
+        self.assertEqual(scores[4], 11)
+        self.assertNotIn("go", evaluated.iloc[0]["match_reasons"].split(", "))
+        self.assertIn("go", evaluated.iloc[2]["match_reasons"].split(", "))
+
+    def test_feedback_aliases_use_the_shared_taxonomy(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {"title": "Backend Engineer", "description": "Python and Go"},
+                {"title": "Backend Engineer", "description": "We go above targets"},
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python"]},
+            minimum_score=1,
+            feedback={"preferred_skills": ["golang", "event driven"]},
+        )
+        self.assertIn("feedback +1", evaluated.iloc[0]["match_reasons"])
+        self.assertNotIn("feedback", evaluated.iloc[1]["match_reasons"])
+        self.assertTrue(matcher._has_term("Event-driven, EVENT DRIVEN", "event driven"))
 
     def test_read_only_profile_refresh_does_not_write_cache(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

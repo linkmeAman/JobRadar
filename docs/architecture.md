@@ -26,8 +26,10 @@ flowchart TD
     T --> H[run history and provider health]
     Q --> W[local web reports and application tracking]
     Q --> A[durable application outbox]
-    A --> B[application webhook worker]
-    B --> W
+    A --> B[approved packet gate]
+    B --> C[Playwright Greenhouse backend]
+    C --> D[confirmation verifier and evidence]
+    D --> W
 ```
 
 ## Module responsibilities
@@ -37,7 +39,7 @@ flowchart TD
 | `main.py` | Configuration loading, orchestration, CLI, and run-level error recording. |
 | `run_lock.py` | Cross-platform advisory lock preventing overlapping runs. |
 | `resume_profile.py` | PDF hashing, text extraction, fixed skill detection, and cache refresh. |
-| `document_library.py` | Upload validation, Docling/Tesseract conversion, KeyBERT candidates, and reviewed keyword state. |
+| `document_library.py` | Upload validation, text-layer-first PDF reading, Docling/Tesseract fallback, skill-first filtered KeyBERT candidates, retry, and reviewed keyword state. |
 | `search_generator.py` | Resume-derived JobSpy searches and Indeed query refresh. |
 | `scraper.py` | Per-site JobSpy isolation, search validation, cooldown handling, and status reporting. |
 | `sources/runner.py` | External-source scheduling, isolation, merging, and status reporting. |
@@ -46,10 +48,13 @@ flowchart TD
 | `semantic.py` | Optional OpenAI embedding bonus for borderline, non-excluded jobs. |
 | `dedupe.py` | Job identity, notification persistence, delivery state, and legacy metrics. |
 | `market.py` | All-job persistence, requirement extraction, action priority, Today queue, trends, retention, and digest state. |
+| `skills.py` | The single skill taxonomy: canonical terms, categories, aliases, display spellings, and case-aware matching. |
+| `resume_builder.py` | Per-job tailored resume from verified facts: selection, PDF rendering, overselling and parse checks. |
 | `application_packets.py` | Local resume evidence mapping and approval-gated queue transition. |
 | `funnel.py` | Canonical hiring-stage and cohort conversion analytics. |
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
-| `auto_apply.py` | Idempotent queue policy, leases, retries, attempt history, and signed webhook dispatch. |
+| `auto_apply.py` | Idempotent queue policy, approved-packet gate, leases, retries, attempt history, evidence references, and backend dispatch. |
+| `playwright_backend.py` | Allowlisted Greenhouse form submission, independent confirmation verification, and private failure artifacts. |
 | `application_worker.py` | Independent long-running application queue consumer. |
 | `notifier.py` | Telegram validation, formatting, retries, sends, polling, and callbacks. |
 | `scrape_state.py` | Search rotation, source intervals, cooldowns, health transitions, and run history. |
@@ -75,11 +80,12 @@ flowchart TD
 13. Send up to `matching.max_alerts_per_run` Telegram alerts.
 14. Mark only Telegram-accepted messages as notified.
 15. Complete the `scrape_runs` record and evaluate health alerts.
-16. Release the process lock. The independent worker later claims and submits
-Only explicit packet approval queues jobs in the default review mode; webhook
-acceptance creates a canonical `submitted` application. Every evaluated job is
-stored in `market_jobs` before match selection, while `seen_jobs` remains the
-notification delivery contract.
+16. Release the process lock. The independent worker later claims only queue
+rows linked to an approved packet, submits through the configured backend, and
+requires confirmation before creating the canonical `submitted` application.
+Only explicit packet approval queues jobs in the default review mode. Every
+evaluated job is stored in `market_jobs` before match selection, while
+`seen_jobs` remains the notification delivery contract.
 
 JobSpy offsets are persisted per provider/search and advance after successful
 pages. In `digest_urgent` mode, urgent selection reads the complete pending
@@ -123,14 +129,67 @@ remain eligible for retries until delivered, deactivated, or expired.
 ## Application lifecycle
 
 ```text
-not tracked -> applied -> screening -> interview -> offer
-                       \-> rejected
-                       \-> withdrawn
+draft packet -> approved -> queued -> processing -> submitted
+                                  \-> retry -> failed
+                                  \-> needs_review
+
+submitted -> recruiter_screen -> assessment -> technical_interview
+            -> hiring_manager -> final_interview -> offer
+            \-> rejected | withdrawn
 ```
 
-The allowed stored statuses are `applied`, `screening`, `interview`, `offer`,
-`rejected`, and `withdrawn`. Reminders consider only `applied`, `screening`,
-and `interview` active.
+The packet must have a non-null `approved_at` and be in `approved` or `queued`
+state before the worker invokes a backend.
+
+Packets are evidence, not marketing. Evidence comes only from the application
+resume (`JOB_RADAR_APPLICATION_RESUME_PATH`, else the first existing
+`resume.paths` entry), and the packet stores that file's SHA-256. Automatic
+resume matches start unconfirmed; search keywords are never evidence and appear
+only as `related`. Approval is refused until every matched requirement is
+confirmed or downgraded, the introduction names no skill without confirmed
+evidence, and it contains no template placeholders. Preparing a packet again
+after the resume changes rebuilds a draft, or an approved packet whose queue row
+is not active, as a fresh unconfirmed draft. The Playwright backend uploads the
+file only when its hash still matches the approved packet.
+
+### Tailored resumes
+
+With `resume_tailoring.enabled`, preparing a packet first builds a resume for
+that job from the private verified-facts file. The builder never writes new
+sentences: it uses only lines marked `verified: true`, lists a skill only when a
+verified bullet or summary shows it (or the skill itself is verified), omits
+roles and projects without a verified bullet, orders the listed skills
+so the job's required skills come first, picks the most relevant bullets per
+role, and caps how often any job keyword appears. Job skills missing from the
+facts are reported as "not in your facts" and never added. The PDF is a single
+column, rendered deterministically and stored content-addressed under
+`output_path/<job_id>/<hash>/`, then re-read with `pypdf` to prove the name,
+email, and every listed skill survive text extraction. Fact-file lint blocks
+hype words, placeholders, and "N years" claims longer than the dated
+experience; it warns on self-ratings, wrong technology casing, listed skills
+with no supporting bullet, and eight-word runs copied from the job ad. A facts file
+with no verified bullets is a blocking error. Blocking findings are stored on
+the packet and prevent approval. Packet evidence cites bullets before the
+skills line, and employer-facing text uses a cleaned role title (company,
+links, location, salary, and skill lists removed from listing titles). The packet pins the
+tailored file's path and hash, which is the file the browser backend uploads.
+
+### Skill taxonomy
+
+`job_radar/skills.py` is the single skill taxonomy. Each canonical lowercase
+term maps to a category and its aliases; the module also holds the display
+spellings and the case-sensitive rules for terms that are also English words.
+Market requirement extraction, resume profiling, job ranking, and resume
+tailoring all match terms with `skills.term_pattern` against original-case
+text. Changing the taxonomy changes extraction output and profiles, so bump
+`market.EXTRACTOR_VERSION` (now 3) and `resume_profile.PROFILE_VERSION` (now 4).
+
+Requirement extraction (version 3) reads "required" or "preferred" from the
+clause containing a term, then from its section heading. Terms that are also
+English words (`Go`, `React`) match only in their technical casing and not as
+verbs ("go-live", "react to"). Only a verified confirmation can
+move the queue to `submitted` and synchronize the canonical application.
+Reminders consider only active post-submission stages.
 
 ## Failure boundaries
 
@@ -141,6 +200,14 @@ and `interview` active.
   when that provider has a non-zero historical median.
 - Semantic scoring fails open by default and preserves deterministic scores.
 - Application automation errors are logged and do not stop scraping.
+- The worker records a durable processing attempt before browser work and sets
+  `submission_started_at` immediately before the final submit click. An expired
+  lease after that fence becomes `needs_review`, never an automatic retry.
+- Playwright submits only to an exact configured host allowlist and fails
+  closed on unknown required fields, CAPTCHA/MFA/session issues, selector
+  changes, or an unverified confirmation. Failure screenshots and traces are
+  owner-only artifacts with relative database references and opaque redacted
+  error references.
 - Telegram delivery failures leave jobs pending for a later retry.
 - One filesystem lock protects all scheduler and manual entry points that call
   the main pipeline.

@@ -630,8 +630,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     if args.application_worker_once:
         environment.load_env_file()
+        config = load_config()
+        settings = dict(config.get("applications", {}))
+        settings["resume"] = config.get("resume", {})
         processed_item = auto_apply.process_one(
-            load_config().get("applications", {})
+            settings
         )
         if processed_item is None:
             print("application_worker idle=true")
