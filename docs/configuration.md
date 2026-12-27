@@ -77,6 +77,7 @@ silently falling back to the static resume.
 | `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
 | `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
 | `maximum_required_years` | integer | `5` | Hard exclusion when detected experience exceeds this value. |
+| `years_of_experience` | integer | `0` | Owner's experience; shipped config uses `3`. For a range `a-b years`, use `a` when `a <= years_of_experience`, otherwise `b`. |
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |

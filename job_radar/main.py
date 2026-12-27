@@ -112,6 +112,7 @@ def _matching_options(config: dict[str, Any]) -> dict[str, Any]:
         "other_stack_title_terms": list(
             matching.get("other_stack_title_terms", [])
         ),
+        "years_of_experience": int(matching.get("years_of_experience", 0)),
     }
 
 

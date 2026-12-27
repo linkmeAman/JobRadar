@@ -7,6 +7,8 @@ from pathlib import Path
 
 import yaml
 
+from job_radar import main
+
 
 class ConfigTests(unittest.TestCase):
     @classmethod
@@ -76,6 +78,14 @@ class ConfigTests(unittest.TestCase):
             self.config["monitoring"]["all_provider_failure_alert_runs"], 2
         )
         self.assertFalse(self.config["semantic"]["enabled"])
+
+    def test_matching_uses_the_owners_experience(self) -> None:
+        self.assertEqual(self.config["matching"]["years_of_experience"], 3)
+        self.assertEqual(main._matching_options(self.config)["years_of_experience"], 3)
+
+    def test_matching_experience_defaults_to_zero(self) -> None:
+        options = main._matching_options({"matching": {}})
+        self.assertEqual(options["years_of_experience"], 0)
 
     def test_external_sources_are_low_frequency_and_bounded(self) -> None:
         external = self.config["external_sources"]

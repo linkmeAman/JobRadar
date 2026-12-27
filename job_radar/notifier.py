@@ -173,7 +173,7 @@ def format_job_message(row: pd.Series) -> str:
 
     required_experience = _value(row, "required_experience")
     if _is_present(required_experience):
-        lines.append(f"💼 Experience: up to {required_experience} years")
+        lines.append(f"💼 Experience: {required_experience}+ years")
 
     min_amount = _value(row, "min_amount")
     max_amount = _value(row, "max_amount")

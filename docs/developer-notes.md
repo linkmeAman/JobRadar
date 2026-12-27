@@ -157,8 +157,9 @@ Two Codex reviews ran on 27 December 2026. These points were checked and left:
   is lost, the retry can send it twice. A rare duplicate beats a missed job.
 - **SmartRecruiters and Hirist extra pages.** The first page is the newest.
 
-Still open: a range such as "3-8 years" is judged by its upper number, so it is
-rejected at the limit of 5 (`matcher._required_years`). `job_sightings` holds
+A range such as "3-8 years" is judged by its lower number when that number is
+at most `matching.years_of_experience`, otherwise by its upper number
+(`matcher._required_years`). `job_sightings` holds
 about 125 MB of the 221 MB database; deleting old rows needs the owner's
 agreement.
 

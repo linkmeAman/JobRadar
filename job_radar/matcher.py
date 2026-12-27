@@ -137,16 +137,20 @@ def _title_has_term(title: str, term: str) -> bool:
     )
 
 
-def _required_years(text: str) -> int | None:
+def _required_years(text: str, own_years: int = 0) -> int | None:
+    ranges = list(_EXPERIENCE_RANGE_PATTERN.finditer(text))
     requirements = [
-        int(value)
-        for match in _EXPERIENCE_RANGE_PATTERN.findall(text)
-        for value in match
+        int(match.group(1))
+        if int(match.group(1)) <= own_years
+        else int(match.group(2))
+        for match in ranges
     ]
+    range_tails = {match.start(2) for match in ranges}
     requirements.extend(
         int(match.group(1))
         for match in _EXPERIENCE_SINGLE_PATTERN.finditer(text)
-        if not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
+        if match.start() not in range_tails
+        and not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
     )
     # "Building on 30 years of experience" is the employer's age, not a requirement.
     requirements = [years for years in requirements if years <= 20]
@@ -246,6 +250,7 @@ def _exclusion_reason(
     minimum_salary: float,
     other_stack_title_terms: list[str],
     profile: dict[str, Any],
+    years_of_experience: int = 0,
 ) -> str | None:
     title = _text(row, ("title",))
     title_original = _original_text(row, ("title",))
@@ -285,7 +290,7 @@ def _exclusion_reason(
             "required_experience",
         ),
     )
-    required_years = _required_years(details)
+    required_years = _required_years(details, own_years=years_of_experience)
     if required_years is not None and required_years > maximum_required_years:
         return f"requires {required_years} years"
 
@@ -380,6 +385,7 @@ def evaluate_jobs(
     allow_global_remote: bool = False,
     allow_relocation: bool = False,
     other_stack_title_terms: list[str] | None = None,
+    years_of_experience: int = 0,
 ) -> pd.DataFrame:
     """Explain every scraped row and flag jobs that pass deterministic matching."""
     if df.empty:
@@ -419,7 +425,8 @@ def evaluate_jobs(
                     "max_experience",
                     "required_experience",
                 ),
-            )
+            ),
+            own_years=years_of_experience,
         )
         for _, row in ranked.iterrows()
     ]
@@ -447,6 +454,7 @@ def evaluate_jobs(
             minimum_salary,
             other_stack_title_terms,
             profile,
+            years_of_experience,
         )
         for position, (_, row) in enumerate(ranked.iterrows())
     ]
@@ -497,6 +505,7 @@ def filter_and_rank(
     allow_global_remote: bool = False,
     allow_relocation: bool = False,
     other_stack_title_terms: list[str] | None = None,
+    years_of_experience: int = 0,
 ) -> pd.DataFrame:
     """Keep resume-matched jobs, ordered from strongest to weakest fit."""
     evaluated = evaluate_jobs(
@@ -515,5 +524,6 @@ def filter_and_rank(
         allow_global_remote,
         allow_relocation,
         other_stack_title_terms,
+        years_of_experience,
     )
     return select_matches(evaluated, minimum_score)

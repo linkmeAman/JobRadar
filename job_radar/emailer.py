@@ -39,7 +39,7 @@ def _facts(job: dict[str, Any]) -> list[str]:
     if _text(job, "applicants"):
         facts.append(f"{_text(job, 'applicants')} applicants")
     if _text(job, "required_experience"):
-        facts.append(f"up to {float(job['required_experience']):g} years")
+        facts.append(f"{float(job['required_experience']):g}+ years")
     if _text(job, "max_amount"):
         facts.append(
             f"{_text(job, 'currency')} {_text(job, 'min_amount')}"
