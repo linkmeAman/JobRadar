@@ -76,7 +76,9 @@ def _cautions(row: pd.Series) -> list[str]:
     if any(_ASKS_FEE.search(sentence) for sentence in sentences):
         found.append("asks for a fee or deposit")
     if (
-        any(_CHAT_CONTACT.search(sentence) for sentence in sentences)
+        # An employer's own board always has a form.
+        not str(row.get("site") or "").startswith("ats:")
+        and any(_CHAT_CONTACT.search(sentence) for sentence in sentences)
         and not _OTHER_CONTACT.search(text)
         and not re.search(rf"\b{_CHAT}", str(row.get("company") or ""), re.I)
     ):

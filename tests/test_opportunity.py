@@ -92,6 +92,15 @@ class OpportunityTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(opportunity.warnings(self._reasons(text)), [])
 
+    def test_an_employers_own_board_never_wants_only_chat(self) -> None:
+        jobs = pd.DataFrame([
+            {"title": "Backend Engineer", "site": site,
+             "description": "For questions, contact HR on WhatsApp."}
+            for site in ("ats:greenhouse", "linkedin")
+        ])
+        reasons = opportunity.score_jobs(jobs)["opportunity_reasons"]
+        self.assertEqual([len(opportunity.warnings(item)) for item in reasons], [0, 1])
+
     def test_labels_lower_the_rank_but_never_exclude(self) -> None:
         plain = "Python and FastAPI services for an invented lender. " * 3
         jobs = pd.DataFrame(

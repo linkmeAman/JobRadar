@@ -393,7 +393,7 @@ damaged database can still be reported.
 | Alarm | Raised by | When |
 |---|---|---|
 | Crash | Search | A run ends with an error, even before it is recorded |
-| Stuck | Search | A run is unfinished after 20 minutes awake; it is ended, because its lock blocks later runs |
+| Stuck | Search | A run is unfinished after 20 minutes awake. Its process is ended, because its lock blocks later runs; the dashboard, if it started the run, restarts by itself |
 | Stale | Worker | No search has completed for 2 hours awake |
 | Worker stopped | Search | `data/worker.alive` was last touched 15 minutes or more before the previous run ended |
 | Provider still down | Search | A reported provider has not recovered; repeats daily |
