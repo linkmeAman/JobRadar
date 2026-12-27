@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-28 — The right jobs, sooner
+
+- Documented description retries for stored LinkedIn jobs, reading results in slices of
+  20, the remote flag, experience ranges judged by their lower number, company penalties
+  only for company reasons, two daily digests (`notifications.digest_hours`), one alert
+  per opening, and repost and scam labels.
+
 ## 2026-12-27 — Failures that report themselves
 
 - Documented the alarms, the 20-minute run limit, the daily macOS backup, 30-day
