@@ -6,8 +6,8 @@ import os
 import sqlite3
 from pathlib import Path
 
-# Raise this with every table or column change: current databases skip migrate().
-SCHEMA_VERSION = 14
+# Raise this with every schema or index change: current databases skip migrate().
+SCHEMA_VERSION = 15
 
 _TABLES = {
     "automations": """
@@ -504,6 +504,11 @@ def migrate(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_market_jobs_seen "
         "ON market_jobs(last_seen_at, role_family)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_market_jobs_inbox "
+        "ON market_jobs(country_eligible,julianday(first_seen_at),"
+        "first_seen_at,job_id,site) WHERE matched=1 AND country_eligible=1"
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_job_sightings_observed "

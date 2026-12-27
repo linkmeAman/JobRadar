@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -508,6 +509,7 @@ def today_page(
     newest_first: bool = False,
     max_age_days: int | None = None,
     filters: dict[str, Any] | None = None,
+    include_description: bool = True,
 ) -> dict[str, Any]:
     filters = job_filters.normalize(filters)
     filter_sql, parameters = job_filters.where(filters)
@@ -530,48 +532,81 @@ def today_page(
     )
     connection = _connection()
     try:
+        connection.execute("BEGIN")
         conditions = f"""FROM market_jobs m {delivery_join}
             WHERE {job_filters.INBOX_WHERE} {delivery_filter}
-              AND m.first_seen_at >= ? AND {filter_sql}"""
-        parameters = [cutoff, *parameters]
+              AND {filter_sql}"""
+        if cutoff:
+            conditions += " AND m.first_seen_at >= ?"
+            parameters.append(cutoff)
         total = connection.execute(
             f"SELECT COUNT(*) {conditions}", parameters
         ).fetchone()[0]
+        candidates = connection.execute(
+            f"SELECT m.job_id,m.company {conditions} ORDER BY {order} LIMIT 250",
+            parameters,
+        ).fetchall()
+        selected_ids = []
+        companies: dict[str, int] = {}
+        for job_id, company_name in candidates:
+            company = dedupe.normalize_company(company_name) or job_id
+            if not set(filters) - {"days"} and companies.get(company, 0) >= company_limit:
+                continue
+            selected_ids.append(job_id)
+            companies[company] = companies.get(company, 0) + 1
+            if len(selected_ids) >= limit:
+                break
+        description = "m.description" if include_description else (
+            "COALESCE(trim(m.description,char(9)||char(10)||char(11)||"
+            "char(12)||char(13)||' ') != '',0)"
+        )
         rows = connection.execute(
             f"""
-            SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
+            SELECT m.job_id,m.title,m.company,m.site,m.job_url,{description},
                    m.date_posted,m.is_remote,m.match_score,m.match_reasons,
                    m.action_priority,m.action_reasons,m.role_family,
                    m.required_experience,m.country_eligibility,m.first_seen_at,
                    m.city,m.min_amount,m.max_amount,m.currency,
                    json_extract(m.raw_payload,'$.applicants'),m.opportunity_reasons
-            {conditions}
-            ORDER BY {order}
-            LIMIT 250
+            FROM market_jobs m
+            WHERE m.job_id IN ({','.join('?' * len(selected_ids))})
             """,
-            parameters,
+            selected_ids,
         ).fetchall()
     finally:
         connection.close()
     columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at","city","min_amount","max_amount","currency","applicants","opportunity_reasons"]
+    if not include_description:
+        columns[5] = "has_description"
+    by_id = {row[0]: row for row in rows}
     selected: list[dict[str, Any]] = []
-    companies: dict[str, int] = {}
-    for row in rows:
+    for job_id in selected_ids:
+        row = by_id[job_id]
         item = dict(zip(columns, row))
-        company = dedupe.normalize_company(item.get("company")) or str(item["job_id"])
-        if not set(filters) - {"days"} and companies.get(company, 0) >= company_limit:
-            continue
         item["is_remote"] = bool(item["is_remote"]) if item["is_remote"] is not None else None
+        if not include_description:
+            item["has_description"] = bool(item["has_description"])
         selected.append(item)
-        companies[company] = companies.get(company, 0) + 1
-        if len(selected) >= limit:
-            break
     _add_skills(selected)
     return {"items": selected, "limit": limit, "total": total}
 
 
+def inbox_count() -> int:
+    filter_sql, parameters = job_filters.where({"days": 7})
+    connection = _connection()
+    try:
+        return int(connection.execute(
+            f"""SELECT COUNT(*) FROM market_jobs m
+                WHERE {job_filters.INBOX_WHERE} AND {filter_sql}""", parameters,
+        ).fetchone()[0])
+    finally:
+        connection.close()
+
+
 def _add_skills(jobs: list[dict[str, Any]]) -> None:
     """Give each job the skills its post names, required ones first."""
+    if not jobs:
+        return
     by_id: dict[str, dict[str, Any]] = {job["job_id"]: job for job in jobs}
     for job in jobs:
         job["skills"] = []
@@ -590,7 +625,17 @@ def _add_skills(jobs: list[dict[str, Any]]) -> None:
         by_id[job_id]["skills"].append(display_name(term))
 
 
+_filter_options_cache: tuple[str, float, dict[str, list[dict[str, Any]]]] | None = None
+
+
 def filter_options() -> dict[str, list[dict[str, Any]]]:
+    global _filter_options_cache
+    now = time.monotonic()
+    key = str(dedupe.DATABASE_PATH)
+    if _filter_options_cache is not None:
+        path, expires, result = _filter_options_cache
+        if path == key and now < expires:
+            return result
     cutoff = (_now() - timedelta(days=30)).isoformat()
     connection = _connection()
     try:
@@ -611,7 +656,7 @@ def filter_options() -> dict[str, list[dict[str, Any]]]:
         ).fetchall()
     finally:
         connection.close()
-    return {
+    result = {
         "sources": [
             {"value": source, "count": count,
              "label": "Company boards" if source == "ats" else source}
@@ -622,6 +667,8 @@ def filter_options() -> dict[str, list[dict[str, Any]]]:
             for skill, count in skills
         ],
     }
+    _filter_options_cache = (key, now + 60, result)
+    return result
 
 
 def saved_jobs(limit: int = 10) -> list[dict[str, Any]]:
@@ -941,16 +988,21 @@ def skills(window: int = 30, role: str | None = None) -> dict[str, Any]:
     connection = _connection()
     try:
         rows = connection.execute(
-            f"""SELECT r.normalized_term,r.category,r.requirement_type,COUNT(DISTINCT r.job_id),
+            f"""SELECT r.normalized_term,MIN(r.category),
+                       CASE MIN(CASE r.requirement_type
+                           WHEN 'required' THEN 0 WHEN 'preferred' THEN 1 ELSE 2 END)
+                           WHEN 0 THEN 'required' WHEN 1 THEN 'preferred'
+                           ELSE 'mentioned' END,
+                       COUNT(DISTINCT r.job_id),
                        COUNT(DISTINCT m.normalized_company)
                 FROM job_requirements r JOIN market_jobs m ON m.job_id=r.job_id
                 WHERE {where}
-                GROUP BY r.normalized_term,r.category,r.requirement_type
+                GROUP BY r.normalized_term
                 ORDER BY COUNT(DISTINCT m.normalized_company) DESC,COUNT(DISTINCT r.job_id) DESC,r.normalized_term""", params
         ).fetchall()
     finally:
         connection.close()
-    items = [{"term": row[0], "category": row[1], "requirement_type": row[2], "postings": int(row[3]), "companies": int(row[4]), "posting_frequency": round(int(row[3])/denominator, 4) if denominator else 0.0} for row in rows]
+    items = [{"term": row[0], "label": display_name(row[0]), "searchable": row[0] in TAXONOMY, "category": row[1], "requirement_type": row[2], "postings": int(row[3]), "companies": int(row[4]), "posting_frequency": round(int(row[3])/denominator, 4) if denominator else 0.0} for row in rows]
     return {**stats, "items": items}
 
 

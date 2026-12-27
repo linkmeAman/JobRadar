@@ -78,7 +78,10 @@ def _job_snapshot(connection: sqlite3.Connection, job_id: str) -> dict[str, Any]
 def mark_applied(
     job_id_or_prefix: str, *, now: datetime | None = None, channel: str = "cold"
 ) -> ApplicationChange:
-    """Track an application once and retain its original application time."""
+    """Track an application once and retain its original application time.
+
+    A planned application was not sent before, so it becomes a sent one now.
+    """
     job_id = dedupe.resolve_job_id(job_id_or_prefix)
     normalized_channel = channel.strip().lower()
     if normalized_channel not in VALID_CHANNELS:
@@ -90,10 +93,19 @@ def mark_applied(
         with connection:
             cursor = connection.execute(
                 """
-                INSERT OR IGNORE INTO applications
+                INSERT INTO applications
                     (job_id, applied_at, status, last_contact,
                      description_snapshot, updated_at, channel, submitted_at)
                 VALUES (?, ?, 'submitted', ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    applied_at = excluded.applied_at, status = excluded.status,
+                    last_contact = excluded.last_contact,
+                    updated_at = excluded.updated_at,
+                    channel = CASE WHEN excluded.channel = 'cold'
+                        THEN COALESCE(applications.channel, 'cold')
+                        ELSE excluded.channel END,
+                    submitted_at = excluded.submitted_at
+                WHERE applications.status = 'planned'
                 """,
                 (
                     job_id,
@@ -131,10 +143,11 @@ def mark_applied(
 
 
 def mark_contacted(
-    job_id_or_prefix: str, *, now: datetime | None = None
+    job_id_or_prefix: str, *, now: datetime | None = None, replied: bool = False
 ) -> ApplicationChange:
-    """Record the latest recruiter or company contact time."""
+    """Record the latest contact time and whether the company wrote (``replied``)."""
     job_id = dedupe.resolve_job_id(job_id_or_prefix)
+    timestamp = (now or _now()).isoformat()
     connection = _connect()
     try:
         with connection:
@@ -143,7 +156,7 @@ def mark_contacted(
                 UPDATE applications SET last_contact = ?
                 WHERE job_id = ?
                 """,
-                ((now or _now()).isoformat(), job_id),
+                (timestamp, job_id),
             )
             if cursor.rowcount != 1:
                 raise ValueError(
@@ -157,9 +170,9 @@ def mark_contacted(
                 """
                 INSERT INTO application_events
                     (job_id, event_type, occurred_at)
-                VALUES (?, 'contacted', ?)
+                VALUES (?, ?, ?)
                 """,
-                (job_id, (now or _now()).isoformat()),
+                (job_id, "replied" if replied else "contacted", timestamp),
             )
     finally:
         connection.close()

@@ -38,3 +38,33 @@ class FunnelTests(unittest.TestCase):
         self.assertEqual(result["screen_to_technical_conversion"], 1.0)
         self.assertEqual(result["technical_to_final_conversion"], 0.0)
         self.assertEqual(result["by_channel"][0]["value"], "referral")
+
+    def test_a_rejection_counts_as_a_reply_but_not_as_an_interview(self) -> None:
+        application_tracker.mark_applied(self.job_id)
+        self.assertEqual(funnel.metrics()["replies"], 0)
+        application_tracker.set_status(self.job_id, "rejected")
+        result = funnel.metrics()
+        self.assertEqual((result["replies"], result["screens"]), (1, 0))
+        self.assertEqual(result["by_source"][0]["replies"], 1)
+        self.assertEqual(result["cohorts"][0]["replies"], 1)
+
+    def test_a_message_from_the_company_counts_as_a_reply_but_yours_does_not(self) -> None:
+        application_tracker.mark_applied(self.job_id)
+        application_tracker.mark_contacted(self.job_id)
+        self.assertEqual(funnel.metrics()["replies"], 0)
+        application_tracker.mark_contacted(self.job_id, replied=True)
+        result = funnel.metrics()
+        self.assertEqual((result["replies"], result["screens"]), (1, 0))
+        self.assertEqual(result["by_source"][0]["replies"], 1)
+        self.assertEqual(result["cohorts"][0]["replies"], 1)
+
+    def test_a_planned_application_becomes_a_sent_one(self) -> None:
+        application_tracker.mark_applied(self.job_id)
+        application_tracker.set_status(self.job_id, "planned")
+        change = application_tracker.mark_applied(self.job_id, channel="referral")
+        self.assertTrue(change.created)
+        self.assertEqual(funnel.metrics()["by_channel"][0]["value"], "referral")
+        self.assertFalse(application_tracker.mark_applied(self.job_id).created)
+        application_tracker.set_status(self.job_id, "planned")
+        application_tracker.mark_applied(self.job_id)
+        self.assertEqual(funnel.metrics()["by_channel"][0]["value"], "referral")

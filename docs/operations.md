@@ -86,11 +86,11 @@ must exist before any run, unless a CV uploaded in the UI is in use.
 Dry run makes live source requests. Avoid repeating it rapidly when providers
 are rate-limiting.
 
-In the Sources view, `scraped` is the number of listings returned by providers,
-`new alerts` is the number of new notification identities, `sent jobs` is the
-number of listings successfully delivered (including jobs listed in a digest),
-and `deferred` is the remaining pending notification backlog. A run can scrape
-many listings and still show `new alerts 0` when providers return jobs already
+In the Sources view, tab Search runs, “read” is the number of listings returned by
+providers, “new” is the number of new notification identities, “sent to you” is
+the number of listings successfully delivered (including jobs listed in a
+digest), and “waiting” is the remaining pending notification backlog. A search
+can read many listings and still show “0 new” when providers return jobs already
 known to SQLite. The digests send normal matches at 09:00 and 18:00 IST; only
 fresh, eligible jobs above the urgent threshold are immediate.
 
