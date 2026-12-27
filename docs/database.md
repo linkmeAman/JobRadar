@@ -46,6 +46,7 @@ SQLite's backup API and produces a consistent database image.
 | `discovered_companies` | ATS provider/slug cache and discovery/scrape timestamps. |
 | `documents` | Uploaded-file metadata, processing state/error, content hash, scraping opt-in flag, and when it was chosen as the CV. |
 | `document_keywords` | Extracted or manual phrases, extraction scores, and review-enabled flags. |
+| `job_imports` | Files and texts added as jobs: origin, state, extracted text, read fields, resulting job, and whether an application was prepared. |
 | `schema_version` | Applied compatibility schema version records. |
 
 Most timestamps are stored as UTC ISO-8601 strings. A few SQLite-generated
@@ -147,6 +148,11 @@ Schema version 13 adds nullable `documents.resume_set_at`: when the document was
 chosen as the CV. The CV in use is the processed row with the latest value whose
 file still exists. Null means not chosen, so older rows change nothing and older
 code ignores the column.
+
+Schema version 14 adds the `job_imports` table and changes no existing row. Older
+code ignores it. Jobs added this way have `market_jobs.site = 'manual'`: searches
+and rule changes update their scores but never clear `matched` or
+`country_eligible`, so they stay in the Inbox.
 
 ## Backup
 

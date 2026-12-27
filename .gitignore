@@ -7,6 +7,7 @@ data/*.db-shm
 data/*.db-wal
 data/backups/
 data/documents/
+data/job-imports/
 data/application-evidence/
 data/tailored-resumes/
 data/browser-state/

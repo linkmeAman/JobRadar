@@ -114,6 +114,20 @@ delivery record: a failed email is reported on Telegram and not retried.
 Naukri blocks automated search. Create job alerts on Naukri, LinkedIn, and
 Instahyre themselves; they arrive in the same inbox.
 
+## Adding jobs by hand
+
+Upload a screenshot, PDF, DOCX, MD, or TXT file, or paste the text. You can also
+send the bot a photo, a file, or a text of at least 200 characters from the
+configured chat; it replies once with the result. Telegram files are limited to 20 MB
+and are read by the application worker, which must be running.
+
+Images need Tesseract with English language data. Files stay in `data/job-imports`
+(`JOB_RADAR_IMPORTS_PATH`), readable by the owner only, until you delete the import.
+They can contain personal details, so give them the same access and backup policy as
+`data/documents`. One file is read at a time. Work interrupted by a restart continues
+when the UI starts; a Telegram import must be ten minutes old by then, otherwise use
+**Try again** after ten minutes.
+
 ## Failure alarms
 
 A crashed run, a missing resume PDF, a failing email account, or two awake hours

@@ -40,6 +40,7 @@ flowchart TD
 | `run_lock.py` | Cross-platform advisory lock preventing overlapping runs. |
 | `resume_profile.py` | PDF hashing, text extraction, fixed skill detection, and cache refresh. |
 | `document_library.py` | Upload validation, text-layer-first PDF reading, Docling/Tesseract fallback, skill-first filtered KeyBERT candidates, retry, and reviewed keyword state. |
+| `job_import.py` | Jobs added from an image, document, text, or Telegram message: local reading, field detection, and storage through the normal rating steps. |
 | `search_generator.py` | Resume-derived JobSpy searches and Indeed query refresh. |
 | `scraper.py` | Per-site JobSpy isolation, search validation, cooldown handling, and status reporting. |
 | `sources/runner.py` | External-source scheduling, isolation, merging, and status reporting. |

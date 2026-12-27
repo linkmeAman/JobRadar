@@ -3,6 +3,11 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — Jobs from screenshots, documents, and text
+
+- Documented the job import routes, `JOB_RADAR_IMPORTS_PATH`, sending jobs to the
+  Telegram bot, the `manual` site, and schema version 14 (`job_imports`).
+
 ## 2026-12-27 — An uploaded CV drives everything
 
 - Documented "Use as my CV", its fallback order, the `use_as_cv` upload and patch

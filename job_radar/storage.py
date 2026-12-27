@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 _TABLES = {
     "seen_jobs": """
@@ -197,6 +197,28 @@ _TABLES = {
             UNIQUE(document_id, normalized_keyword),
             FOREIGN KEY(document_id) REFERENCES documents(document_id)
                 ON DELETE CASCADE
+        )
+    """,
+    "job_imports": """
+        CREATE TABLE IF NOT EXISTS job_imports (
+            import_id TEXT PRIMARY KEY,
+            original_name TEXT NOT NULL,
+            stored_name TEXT,
+            origin TEXT NOT NULL CHECK(origin IN ('web', 'telegram')),
+            status TEXT NOT NULL DEFAULT 'queued'
+                CHECK(status IN ('queued', 'processing', 'needs_details',
+                                 'added', 'failed')),
+            error TEXT,
+            caption TEXT NOT NULL DEFAULT '',
+            text TEXT,
+            fields TEXT,
+            job_id TEXT,
+            warning TEXT,
+            note TEXT,
+            prepare INTEGER NOT NULL DEFAULT 0,
+            prepared INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
     """,
     "application_queue": """
