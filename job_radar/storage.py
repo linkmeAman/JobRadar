@@ -469,8 +469,19 @@ def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
     }
 
 
+def _is_current(connection: sqlite3.Connection) -> bool:
+    try:
+        row = connection.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return row[0] is not None and int(row[0]) >= SCHEMA_VERSION
+
+
 def migrate(connection: sqlite3.Connection) -> None:
     """Create current tables and add compatible columns to older databases."""
+    # Migrating takes the write lock, so readers would wait for a busy run.
+    if _is_current(connection):
+        return
     for statement in _TABLES.values():
         connection.execute(statement)
     for table, columns in _MISSING_COLUMNS.items():
@@ -536,14 +547,6 @@ def migrate(connection: sqlite3.Connection) -> None:
     )
 
 
-def _is_current(connection: sqlite3.Connection) -> bool:
-    try:
-        row = connection.execute("SELECT MAX(version) FROM schema_version").fetchone()
-    except sqlite3.OperationalError:
-        return False
-    return row[0] is not None and int(row[0]) >= SCHEMA_VERSION
-
-
 def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open SQLite with safe concurrency defaults and current schema."""
     if read_only:
@@ -563,10 +566,8 @@ def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
                 # ponytail: keep SQLite's native fallback for filesystems that cannot create WAL sidecars.
                 pass
         connection.execute("PRAGMA synchronous = NORMAL")
-        # Migrating takes the write lock, so readers would wait for a busy run.
-        if not _is_current(connection):
-            migrate(connection)
-            connection.commit()
+        migrate(connection)
+        connection.commit()
     return connection
 
 
