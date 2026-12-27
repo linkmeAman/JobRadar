@@ -90,7 +90,7 @@ class MarketTests(unittest.TestCase):
         )
         terms = {item["normalized_term"]: item for item in requirements}
 
-        self.assertEqual(market.EXTRACTOR_VERSION, 3)
+        self.assertEqual(market.EXTRACTOR_VERSION, 4)
         self.assertEqual(terms["php"]["category"], "language")
         self.assertEqual(terms["next.js"]["requirement_type"], "required")
         self.assertEqual(terms["nginx"]["category"], "infrastructure")

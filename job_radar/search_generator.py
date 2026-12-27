@@ -6,6 +6,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from . import skills as skill_taxonomy
+
 _ROLE_SKILLS = {
     "python backend engineer": ("python", "fastapi", "django"),
     "golang backend engineer": ("go", "aws", "microservices"),
@@ -17,7 +19,8 @@ _ROLE_SKILLS = {
 
 
 def _slug(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+    spelled = value.lower().replace("#", "sharp").replace("+", "p")
+    return re.sub(r"[^a-z0-9]+", "_", spelled).strip("_")
 
 
 def _optional_text(value: Any) -> str | None:
@@ -37,6 +40,19 @@ def _variants(settings: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return variants or [settings]
 
 
+def _ordered_roles(profile: Mapping[str, Any], primary: Sequence[str]) -> list[str]:
+    """Put the CV's own titles first, then its other language, then known roles."""
+    roles = [str(role).lower() for role in profile.get("roles", [])]
+    named = [str(role).lower() for role in profile.get("named_roles", [])]
+    languages = [f"{language} backend engineer" for language in primary]
+    return list(dict.fromkeys([
+        *named,
+        *(role for role in languages if role in roles and role not in _ROLE_SKILLS),
+        *(role for role in _ROLE_SKILLS if role in roles),
+        *roles,
+    ]))
+
+
 def generate_searches(
     profile: Mapping[str, Any],
     settings: Mapping[str, Any],
@@ -46,8 +62,17 @@ def generate_searches(
     if not settings.get("enabled", True):
         return [dict(search) for search in configured_searches]
 
-    profile_roles = [str(role).lower() for role in profile.get("roles", [])]
-    profile_skills = {str(skill).lower() for skill in profile.get("skills", [])}
+    profile_skills = [str(skill).lower() for skill in profile.get("skills", [])]
+    primary = [str(term).lower() for term in profile.get("primary_languages") or []]
+    # Languages the CV barely mentions would narrow a search to the wrong jobs.
+    top_skills = [
+        *primary,
+        *(
+            skill
+            for skill in profile_skills
+            if skill_taxonomy.category(skill) != "language"
+        ),
+    ]
     document_keywords = [
         str(keyword).strip().lower()
         for keyword in profile.get("document_keywords", [])
@@ -64,7 +89,8 @@ def generate_searches(
         if "indeed" in {str(site).lower() for site in sites}:
             strongest = [
                 skill
-                for skill in (
+                for skill in dict.fromkeys((
+                    *primary,
                     "python",
                     "go",
                     "fastapi",
@@ -72,7 +98,7 @@ def generate_searches(
                     "aws",
                     "docker",
                     "microservices",
-                )
+                ))
                 if skill in profile_skills
             ][:5]
             if strongest:
@@ -80,18 +106,18 @@ def generate_searches(
                 search["search_term"] = f"backend ({' OR '.join(terms)})"
         always_run.append(search)
     role_limit = max(1, int(settings.get("role_limit", 4)))
-    selected_roles = [
-        role for role in _ROLE_SKILLS if role in profile_roles
-    ][:role_limit]
+    selected_roles = _ordered_roles(profile, primary)[:role_limit]
     if not selected_roles:
         selected_roles = ["backend engineer", "software engineer"][:role_limit]
 
     results_wanted = int(settings.get("results_wanted", 20))
     hours_old = int(settings.get("hours_old", 6))
     generated: list[dict[str, Any]] = []
+    # The role table assumes Python and Go; another main language goes first.
+    lead = primary[:1] if primary and primary[0] not in {"python", "go"} else []
 
     for role in selected_roles:
-        candidates = _ROLE_SKILLS[role]
+        candidates = dict.fromkeys([*lead, *_ROLE_SKILLS.get(role, top_skills)])
         skills = [
             skill
             for skill in candidates
@@ -99,8 +125,8 @@ def generate_searches(
             and skill not in role
             and not (skill == "go" and "golang" in role)
         ][:3]
-        if not skills:
-            skills = list(candidates[:2])
+        if not skills and role in _ROLE_SKILLS:
+            skills = list(candidates)[:2]
         base_terms = [role, *skills]
         base_text = " ".join(base_terms).lower()
         supplemental: list[str] = []

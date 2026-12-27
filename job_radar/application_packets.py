@@ -256,7 +256,9 @@ def create_packet(
     introduction = _introduction(job[0], job[1], supported)
     checklist = ["Confirm or downgrade every matched requirement", "Confirm the selected resume version", "Verify location and work authorization", "Review the original job listing before submission"]
     version = resume_version or (
-        str(tailored["version"]) if tailored else resume_path.name
+        str(tailored["version"])
+        if tailored
+        else document_library.attachment_name(resume_path)
     )
     connection = _connection()
     try:

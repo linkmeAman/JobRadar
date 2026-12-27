@@ -182,7 +182,9 @@ and History:
   queue, tracked applications, and follow-ups due.
 - **Documents** accepts PDF, DOCX, Markdown, and UTF-8 text uploads. Docling and
   Tesseract extract text, KeyBERT proposes keyword phrases, and review controls
-  decide which terms can affect scraping and matching.
+  decide which terms can affect scraping and matching. A PDF uploaded with “Use
+  as my CV” replaces the configured resume, and the page shows what Job Radar
+  reads from it.
 - **History** shows scraper runs and every manual UI trigger, including errors.
 
 Application details can be saved from the job dialog: notes, follow-up date,
@@ -233,14 +235,16 @@ cp docs/resume-facts.example.yaml resumes/facts.yaml   # then edit it
 
 ### Search generation
 
-`resume.paths` in `config.yaml` lists the PDF files Job Radar watches. Every run
-hashes those files. If either changes, `data/resume_profile.json` is rebuilt
+`resume.paths` in `config.yaml` lists the PDF files Job Radar watches. A CV
+uploaded under **Documents** with “Use as my CV” is used instead. Every run
+hashes the files in use. If they change, `data/resume_profile.json` is rebuilt
 automatically with the newly detected roles and skills.
 
 When `dynamic_searches.enabled` is `true`, up to
 `dynamic_searches.role_limit` rotating LinkedIn/Google queries are generated
-from that current profile. The always-run Indeed query is also refreshed with
-the strongest detected backend skills. Static non-always entries under
+from that current profile. Job titles that the CV names, such as data engineer,
+come first. The always-run Indeed query is also refreshed with the CV's main
+languages and the strongest detected backend skills. Static non-always entries under
 `searches` are fallbacks for `dynamic_searches.enabled: false`.
 
 Reviewed keywords from documents marked “Use for scraping” augment this profile

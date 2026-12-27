@@ -69,7 +69,7 @@ flowchart TD
 2. Acquire `data/job-radar.lock` or `JOB_RADAR_LOCK_PATH`.
 3. Validate semantic configuration and Telegram delivery credentials.
 4. Process the daily application reminder check; the application worker polls authorized Telegram commands on its own loop.
-5. Hash configured resume PDFs and refresh `resume_profile.json` if necessary.
+5. Hash the CV in use (an uploaded one, else the configured PDFs) and refresh `resume_profile.json` if necessary.
 6. Merge enabled document keywords, generate aligned searches, and advance the persisted rotation cursor.
 7. Execute each selected JobSpy site independently.
 8. Execute due external adapters independently.
@@ -142,8 +142,8 @@ The packet must have a non-null `approved_at` and be in `approved` or `queued`
 state before the worker invokes a backend.
 
 Packets are evidence, not marketing. Evidence comes only from the application
-resume (`JOB_RADAR_APPLICATION_RESUME_PATH`, else the first existing
-`resume.paths` entry), and the packet stores that file's SHA-256. Automatic
+resume (`JOB_RADAR_APPLICATION_RESUME_PATH`, else the CV uploaded in the UI, else
+the first existing `resume.paths` entry), and the packet stores that file's SHA-256. Automatic
 resume matches start unconfirmed; search keywords are never evidence and appear
 only as `related`. Approval is refused until every matched requirement is
 confirmed or downgraded, the introduction names no skill without confirmed
@@ -182,9 +182,20 @@ spellings and the case-sensitive rules for terms that are also English words.
 Market requirement extraction, resume profiling, job ranking, and resume
 tailoring all match terms with `skills.term_pattern` against original-case
 text. Changing the taxonomy changes extraction output and profiles, so bump
-`market.EXTRACTOR_VERSION` (now 3) and `resume_profile.PROFILE_VERSION` (now 4).
+`market.EXTRACTOR_VERSION` (now 4) and `resume_profile.PROFILE_VERSION` (now 5).
+Stored requirements keep their old version until the job is seen again; packets
+extract again from the stored description, and older drafts are rebuilt when
+prepared again.
 
-Requirement extraction (version 3) reads "required" or "preferred" from the
+### Resume profile
+
+Besides skills and search roles, the profile holds `primary_languages` (the two
+most mentioned), `named_roles` (listed titles the CV gives to its owner, not
+people it mentions), and `years_of_experience` (a stated number, else whole years
+since the oldest range that ends in "Present"). It is rebuilt when the CV
+changes and once a month, because years grow.
+
+Requirement extraction (version 4) reads "required" or "preferred" from the
 clause containing a term, then from its section heading. Terms that are also
 English words (`Go`, `React`) match only in their technical casing and not as
 verbs ("go-live", "react to"). Only a verified confirmation can

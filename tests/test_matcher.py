@@ -112,7 +112,8 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("platform engineer", profile["roles"])
         self.assertEqual(
             set(profile), {"version", "source_path", "source_hash", "updated_at",
-                           "roles", "skills"},
+                           "roles", "skills", "primary_languages", "named_roles",
+                           "years_of_experience"},
         )
 
     def test_go_live_and_go_above_do_not_score_as_go(self) -> None:

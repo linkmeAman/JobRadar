@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 _TABLES = {
     "seen_jobs": """
@@ -179,7 +179,8 @@ _TABLES = {
             use_for_scraping INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            processed_at TEXT
+            processed_at TEXT,
+            resume_set_at TEXT
         )
     """,
     "document_keywords": """
@@ -381,6 +382,7 @@ _MISSING_COLUMNS = {
         "resume_path": "TEXT",
         "resume_checks": "TEXT",
     },
+    "documents": {"resume_set_at": "TEXT"},
     "application_queue": {
         "claim_token": "TEXT",
         "submission_started_at": "TEXT",

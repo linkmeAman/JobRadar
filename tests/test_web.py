@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pandas as pd
+from fpdf import FPDF
 
 from job_radar import (
     application_packets,
@@ -363,6 +364,8 @@ class WebStateTests(unittest.TestCase):
         self.assertIn("Job description", html)
         self.assertIn("Description saved", html)
         self.assertIn("job.description", html)
+        self.assertIn("What Job Radar reads from your CV", html)
+        self.assertIn('id="useAsCv" type="checkbox" checked', html)
 
     def test_jobs_include_stored_description_for_the_dashboard(self) -> None:
         job = server.jobs()[0]
@@ -443,6 +446,131 @@ class WebStateTests(unittest.TestCase):
                 web_server.shutdown()
                 web_server.server_close()
                 thread.join(timeout=2)
+
+    @staticmethod
+    def _cv_pdf(text: str) -> bytes:
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=10)
+        pdf.multi_cell(0, 5, text)
+        return bytes(pdf.output())
+
+    def test_uploaded_cv_drives_the_profile_and_applications(self) -> None:
+        root = Path(self.temporary_directory.name)
+        configured = root / "configured.pdf"
+        configured.write_bytes(self._cv_pdf("Backend Engineer. Python and Docker. " * 8))
+        config = {
+            "resume": {"paths": [str(configured)], "cache_path": str(root / "p.json")},
+        }
+        cv = self._cv_pdf(
+            "Data Engineer with 4+ years at a company. Java, Java, Airflow, Spark. "
+            + "Built pipelines for reports. " * 8
+        )
+        job = pd.DataFrame([{
+            "title": "Data Engineer", "company": "Acme", "site": "google",
+            "job_url": "https://example.test/cv", "matched": True, "match_score": 9,
+            "description": "Required: Java and Airflow for this data role. " * 3,
+        }])
+        market.persist_evaluated(job, 1)
+        job_id = dedupe.job_id_for(job.iloc[0])
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
+
+        def call(path: str, method: str = "GET", body: dict | None = None):
+            request = Request(
+                f"{base_url}{path}", method=method,
+                data=json.dumps(body).encode() if body is not None else None,
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                return json.loads(response.read())
+
+        def upload(name: str, content: bytes, use_as_cv: str) -> dict:
+            mark = b"--cv-test"
+            request = Request(
+                f"{base_url}/api/documents", method="POST",
+                headers={"Content-Type": "multipart/form-data; boundary=cv-test"},
+                data=(
+                    mark + b"\r\nContent-Disposition: form-data; name=\"document\"; "
+                    b'filename="' + name.encode() + b'"\r\n\r\n' + content + b"\r\n"
+                    + mark + b'\r\nContent-Disposition: form-data; name="use_as_cv"'
+                    b"\r\n\r\n" + use_as_cv.encode() + b"\r\n" + mark + b"--\r\n"
+                ),
+            )
+            with urlopen(request) as response:
+                return json.loads(response.read())
+
+        try:
+            with (
+                patch.object(server.main, "load_config", return_value=config),
+                patch.object(document_library, "_model_candidates", return_value=[]),
+                patch.object(
+                    web_server.document_executor, "submit", ImmediateExecutor().submit
+                ),
+                patch.dict(os.environ, {resume_profile.APPLICATION_RESUME_ENV: ""}),
+            ):
+                before = call("/api/profile")
+                self.assertEqual(before["source"], "configured")
+                self.assertEqual(before["file_name"], "configured.pdf")
+                self.assertEqual(before["primary_languages"], ["Python"])
+
+                for name, content, choice, message in (
+                    ("cv.txt", b"Python", "true", "must be a PDF"),
+                    ("cv.pdf", cv, "maybe", "use_as_cv must be"),
+                ):
+                    with self.assertRaises(HTTPError) as refused:
+                        upload(name, content, choice)
+                    self.assertEqual(refused.exception.code, 400)
+                    self.assertIn(message, refused.exception.read().decode())
+                    refused.exception.close()
+
+                document_id = upload("Ada CV.pdf", cv, "true")["document_id"]
+                self.assertTrue(call("/api/documents")[0]["is_current_cv"])
+                profile = call("/api/profile")
+                self.assertEqual(set(profile), {
+                    "source", "file_name", "updated_at", "skills", "roles",
+                    "primary_languages", "years_of_experience",
+                })
+                self.assertEqual(profile["source"], "uploaded")
+                self.assertEqual(profile["file_name"], "Ada CV.pdf")
+                self.assertEqual(profile["skills"], ["Java", "Airflow", "Spark"])
+                self.assertEqual(profile["roles"][0], "data engineer")
+                self.assertEqual(profile["years_of_experience"], 4)
+                self.assertNotIn(str(root), json.dumps(profile))
+
+                packet = call(f"/api/jobs/{job_id}/application-packet", "POST", {})
+                self.assertEqual(packet["resume_version"], "Ada CV.pdf")
+                patched = call(
+                    f"/api/documents/{document_id}", "PATCH", {"use_as_cv": False}
+                )
+                self.assertFalse(patched["is_current_cv"])
+                self.assertEqual(call("/api/profile")["source"], "configured")
+                # The packet still pins the CV it was prepared with.
+                with urlopen(
+                    f"{base_url}/api/application-packets/{packet['packet_id']}/resume"
+                ) as response:
+                    self.assertIn(
+                        'filename="Ada CV.pdf"', response.headers["Content-Disposition"]
+                    )
+                    self.assertEqual(response.read(), cv)
+
+                configured.unlink()
+                with self.assertLogs(level="WARNING"):
+                    self.assertIsNone(call("/api/profile")["file_name"])
+                with patch.dict(os.environ, {"JOB_RADAR_UI_TOKEN": "secret"}):
+                    with self.assertRaises(HTTPError) as locked:
+                        call("/api/profile")
+                    self.assertEqual(locked.exception.code, 401)
+                    locked.exception.close()
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
 
     def test_failed_document_can_be_retried_but_others_cannot(self) -> None:
         document = document_library.create_document("notes.txt", b"Python backend")

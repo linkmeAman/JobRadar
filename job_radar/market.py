@@ -19,7 +19,7 @@ from .skills import TAXONOMY as TAXONOMY
 from .skills import display_name as display_name
 from .skills import term_pattern as term_pattern
 
-EXTRACTOR_VERSION = 3
+EXTRACTOR_VERSION = 4
 TRIAGE_DECISIONS = {"apply", "network_first", "save", "reject", "ineligible"}
 TRIAGE_REASONS = {
     "seniority", "location", "compensation", "stack", "company",

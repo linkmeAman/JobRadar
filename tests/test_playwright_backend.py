@@ -11,7 +11,13 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from job_radar import auto_apply, dedupe, market, playwright_backend
+from job_radar import (
+    auto_apply,
+    dedupe,
+    document_library,
+    market,
+    playwright_backend,
+)
 
 
 class FakeLocator:
@@ -39,8 +45,8 @@ class FakeLocator:
     def get_attribute(self, name: str) -> str | None:
         return None
 
-    def set_input_files(self, path: str) -> None:
-        self.page.uploaded = path
+    def set_input_files(self, files: str | dict) -> None:
+        self.page.uploaded = files
 
     def click(self, timeout: int = 0) -> None:
         self.page.clicked = True
@@ -59,7 +65,7 @@ class FakePage:
         self.clicked = False
         self.body_text = "Backend Engineer at Acme"
         self.filled: dict[str, str] = {}
-        self.uploaded: str | None = None
+        self.uploaded: str | dict | None = None
         self.url = "https://boards.greenhouse.io/acme/jobs/123"
 
     def goto(self, url: str, **kwargs) -> None:
@@ -275,6 +281,30 @@ class PlaywrightBackendTests(unittest.TestCase):
             )
         finally:
             connection.close()
+
+    def test_uploaded_cv_is_attached_under_its_original_name(self) -> None:
+        documents = Path(self.temporary_directory.name) / "documents"
+        with patch.object(document_library, "DOCUMENTS_DIR", documents):
+            content = b"%PDF-1.4 offline"
+            uploaded = document_library.create_document("Ada CV.pdf", content)
+            connection = sqlite3.connect(dedupe.DATABASE_PATH)
+            try:
+                connection.execute(
+                    "UPDATE documents SET resume_set_at='now', processed_at='now'"
+                    " WHERE document_id=?", (uploaded["document_id"],),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+            result = self._run(
+                confirmation=True, resume_hash=hashlib.sha256(content).hexdigest()
+            )
+
+        self.assertEqual(result.status, "submitted")
+        self.assertEqual(
+            self.page.uploaded,
+            {"name": "Ada CV.pdf", "mimeType": "application/pdf", "buffer": content},
+        )
 
     def test_unpinned_packet_never_opens_the_browser(self) -> None:
         result = self._run(confirmation=True, resume_hash="")
