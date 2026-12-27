@@ -70,6 +70,11 @@ prove.
 - **Token comparison**: bearer check uses `hmac.compare_digest`; token never logged; Telegram errors are sanitized before raising.
 - **Telegram injection**: messages are sent without `parse_mode`, so scraped content cannot inject Markdown/HTML; callback data contains only bounded job-id prefixes.
 - **Webhook worker**: HMAC-SHA256 signature over the exact body, idempotency key, bounded retries with exponential backoff, lease recovery; target URL comes only from operator env config.
+- **Playwright application worker**: the browser path requires an approved
+  packet, uses an exact HTTPS host allowlist, rejects unknown required fields,
+  verifies an explicit confirmation state, stores only relative owner-only
+  artifact paths plus opaque redacted error references, and fences uncertain
+  post-click attempts from automatic lease retries.
 - **Semantic scoring privacy**: matches documented bounds exactly (roles/skills summary + ≤4,000 chars per candidate, ≤10 jobs/run, disabled by default); API key sent via Authorization header.
 - **Git hygiene**: no secrets, databases, logs, or resumes tracked.
 

@@ -1,0 +1,76 @@
+# Resume facts: the only source the tailored resume may use.
+#
+# Copy to resumes/facts.yaml (git-ignored) or point JOB_RADAR_RESUME_FACTS_PATH
+# at a private file. Tailoring selects and orders these lines per job; it never
+# rewrites them, invents numbers, or adds skills. Only items with
+# `verified: true` are used, so mark each line only after checking it is true
+# and you can explain it in an interview.
+#
+# Check the file any time:  .venv/bin/python -m job_radar.resume_builder --lint
+version: 1
+
+person:
+  name: Ada Lovelace
+  email: ada@example.test
+  phone: "+91 90000 00000"
+  location: Bengaluru, India
+  links:
+    - github.com/ada-example
+    - linkedin.com/in/ada-example
+
+# A plain job title. Avoid self-ratings like "expert" or "rockstar".
+headline: Backend Engineer
+
+# Optional. Any "N years" claim is checked against the dates below.
+summary:
+  text: Backend engineer with 3 years of experience building Python and Go services.
+  verified: true
+
+# Listed in this order, with the job's required skills moved first.
+# Use the conventional spelling (FastAPI, PostgreSQL, CI/CD). A skill appears
+# on the resume only when a verified bullet shows it; to list one without a
+# bullet, verify the skill itself, e.g. `- {name: Linux, verified: true}`.
+skills:
+  - Python
+  - Go
+  - FastAPI
+  - PostgreSQL
+  - Redis
+  - AWS
+  - Docker
+  - CI/CD
+  - {name: Linux, verified: true}
+
+experience:
+  - title: Backend Engineer
+    company: Example Payments
+    location: Bengaluru
+    start: 2022-07
+    end: present
+    bullets:
+      - text: Built FastAPI services in Python for payment reconciliation used by 4 internal teams.
+        verified: true
+      - text: Moved nightly batch jobs to Go workers on AWS, cutting run time from 3 hours to 40 minutes.
+        verified: true
+      - text: Added PostgreSQL indexes and Redis caching to the ledger API.
+        skills: [PostgreSQL, Redis]   # optional tags that help ranking only
+        verified: true
+      - text: Set up CI/CD pipelines with Docker images and automated tests.
+        verified: true
+      - text: Draft line that is not checked yet is never used.
+        verified: false
+
+projects:
+  - name: Job Radar
+    link: github.com/ada-example/job-radar
+    bullets:
+      - text: Wrote a scheduled Python job-discovery service with SQLite storage and a local web UI.
+        verified: true
+
+education:
+  - degree: B.Tech, Computer Science
+    school: Example Institute of Technology
+    start: 2018-08
+    end: 2022-05
+
+certifications: []

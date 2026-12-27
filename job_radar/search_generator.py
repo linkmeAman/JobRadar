@@ -77,9 +77,7 @@ def generate_searches(
             ][:5]
             if strongest:
                 terms = ["golang" if skill == "go" else skill for skill in strongest]
-                search["search_term"] = (
-                    f"backend engineer ({' OR '.join(terms)}) fulltime remote"
-                )
+                search["search_term"] = f"backend ({' OR '.join(terms)})"
         always_run.append(search)
     role_limit = max(1, int(settings.get("role_limit", 4)))
     selected_roles = [

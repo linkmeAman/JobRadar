@@ -7,15 +7,30 @@ from typing import Any
 
 import pandas as pd
 
+from . import skills
 from .dedupe import normalize_company
 
 _ROLE_WEIGHTS = (
     ("backend", 8),
+    ("back end", 8),
+    ("back-end", 8),
     ("platform", 6),
+    ("golang", 6),
+    ("python developer", 6),
+    ("python engineer", 6),
     ("software engineer", 5),
     ("software developer", 5),
+    ("sde", 5),
+    ("software development engineer", 5),
     ("api", 4),
+    ("ai engineer", 4),
+    ("llm", 4),
     ("full stack", 2),
+    ("full-stack", 2),
+    # Accepted titles that must earn their score from skills.
+    ("site reliability", 0),
+    ("sre", 0),
+    ("devops", 0),
 )
 
 _EXPERIENCE_RANGE_PATTERN = re.compile(
@@ -24,8 +39,14 @@ _EXPERIENCE_RANGE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _EXPERIENCE_SINGLE_PATTERN = re.compile(
-    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s*(?:of\s+)?"
-    r"(?:professional\s+|relevant\s+)?(?:experience|exp)\b",
+    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)['’]?\s+(?:of\s+)?"
+    r"(?:[\w+#./&-]+\s+){0,3}?(?:experience|exp)\b",
+    re.IGNORECASE,
+)
+# "Our company has 10 years of experience" describes the employer.
+_EMPLOYER_HISTORY_PATTERN = re.compile(
+    r"\b(?:we|company|team|firm|founders?|organi[sz]ation)(?:\s+(?:has|have|brings?)"
+    r"|['’]ve)\b[^.;\n]{0,40}$",
     re.IGNORECASE,
 )
 _DEFAULT_SENIORITY_TITLE_TERMS = (
@@ -45,11 +66,16 @@ _DEFAULT_SENIORITY_TITLE_TERMS = (
 _COUNTRY_ALIASES = {
     "united states": ("united states", "usa", "u.s.", "us"),
     "united kingdom": ("united kingdom", "uk", "u.k."),
-    "india": ("india",),
+    "india": (
+        "india", "ind", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai",
+        "gurgaon", "gurugram", "noida", "chennai", "delhi", "kolkata", "ahmedabad",
+        "kochi", "jaipur", "indore", "coimbatore", "trivandrum",
+        "thiruvananthapuram", "chandigarh", "thane",
+    ),
     "canada": ("canada",),
     "australia": ("australia",),
 }
-_GLOBAL_REMOTE_TERMS = ("worldwide", "global", "anywhere")
+_GLOBAL_REMOTE_TERMS = ("worldwide", "global", "anywhere", "apac", "asia")
 _REMOTE_REGION_PATTERN = re.compile(
     r"\b(?:united states|u\.s\.|usa|us|united kingdom|u\.k\.|uk|canada|"
     r"india|europe|eu|americas?|apac|emea|worldwide|global|anywhere)\b",
@@ -62,20 +88,39 @@ _RELOCATION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_REFUSAL_BEFORE = re.compile(
+    r"\b(?:no|not|cannot|unable|without|never)\b[^.;\n]*$|n['’]t\b[^.;\n]*$"
+)
+_REFUSAL_AFTER = re.compile(
+    r"[^.;\n]{0,40}?\b(?:not (?:be )?(?:available|provided|offered|supported)|unavailable)\b"
+)
+
+
+def _original_text(row: pd.Series, fields: tuple[str, ...]) -> str:
+    values = [row.get(field) for field in fields]
+    return " ".join(str(value) for value in values if pd.notna(value))
+
 
 def _text(row: pd.Series, fields: tuple[str, ...]) -> str:
-    values = [row.get(field) for field in fields]
-    return " ".join(str(value) for value in values if pd.notna(value)).lower()
+    return _original_text(row, fields).lower()
 
 
 def _has_term(text: str, term: str) -> bool:
+    """Match one term against ORIGINAL-case text.
+
+    Taxonomy terms and their aliases use the shared skill pattern, so everyday
+    words ("go-live", "go above and beyond") never count as technologies.
+    Other terms match case-insensitively on word boundaries.
+    """
     normalized = str(term).strip().lower()
     if not normalized:
         return False
-    aliases = ("go", "golang") if normalized == "go" else (normalized,)
-    return any(
-        re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text) is not None
-        for alias in aliases
+    canonical = skills.canonical_term(normalized)
+    if canonical is not None:
+        return skills.term_pattern(canonical).search(text) is not None
+    return (
+        re.search(rf"(?<!\w){re.escape(normalized)}(?!\w)", text, re.IGNORECASE)
+        is not None
     )
 
 
@@ -92,15 +137,23 @@ def _title_has_term(title: str, term: str) -> bool:
     )
 
 
-def _required_years(text: str) -> int | None:
+def _required_years(text: str, own_years: int = 0) -> int | None:
+    ranges = list(_EXPERIENCE_RANGE_PATTERN.finditer(text))
     requirements = [
-        int(value)
-        for match in _EXPERIENCE_RANGE_PATTERN.findall(text)
-        for value in match
+        int(match.group(1))
+        if int(match.group(1)) <= own_years
+        else int(match.group(2))
+        for match in ranges
     ]
+    range_tails = {match.start(2) for match in ranges}
     requirements.extend(
-        int(value) for value in _EXPERIENCE_SINGLE_PATTERN.findall(text)
+        int(match.group(1))
+        for match in _EXPERIENCE_SINGLE_PATTERN.finditer(text)
+        if match.start() not in range_tails
+        and not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
     )
+    # "Building on 30 years of experience" is the employer's age, not a requirement.
+    requirements = [years for years in requirements if years <= 20]
     return max(requirements) if requirements else None
 
 
@@ -115,11 +168,21 @@ def _country_matches(text: str, countries: list[str]) -> bool:
 
 
 def _relocation_signal(row: pd.Series) -> bool:
-    return bool(
-        _RELOCATION_PATTERN.search(
-            _text(row, ("title", "description", "location"))
-        )
+    text = _text(row, ("title", "description", "location"))
+    return any(
+        not _REFUSAL_BEFORE.search(text[: match.start()][-80:])
+        and not _REFUSAL_AFTER.match(text[match.end() :])
+        for match in _RELOCATION_PATTERN.finditer(text)
     )
+
+
+def _place_label(row: pd.Series) -> str:
+    """Return the best human-readable place label (NaN is not a place)."""
+    for field in ("country", "location"):
+        value = row.get(field)
+        if pd.notna(value) and str(value).strip():
+            return str(value)
+    return ""
 
 
 def _country_eligibility(
@@ -134,16 +197,25 @@ def _country_eligibility(
     remote = pd.notna(is_remote) and bool(is_remote)
     if not remote and allow_global_remote:
         remote = bool(re.search(r"\b(remote|distributed|work from home)\b", location_text))
-    country = row.get("country")
     country_text = _text(row, ("country", "location"))
+    place = _place_label(row)
     allowed = {value.strip().lower() for value in allowed_countries}
     if remote:
         restriction = row.get("remote_restriction")
+        location_label = _original_text(row, ("location",)).strip()
         if (
             (pd.isna(restriction) or not str(restriction).strip())
             and _REMOTE_REGION_PATTERN.search(location_text)
         ):
-            restriction = location_text
+            restriction = location_label or location_text
+        site = str(row.get("site") or "").strip().lower()
+        # LinkedIn's location is where the employer hires, even for remote jobs.
+        if (
+            (pd.isna(restriction) or not str(restriction).strip())
+            and location_text not in {"", "remote"}
+            and site == "linkedin"
+        ):
+            restriction = location_label or location_text
         if pd.notna(restriction) and str(restriction).strip():
             restriction_text = str(restriction).strip()
             normalized_restriction = restriction_text.lower()
@@ -161,10 +233,10 @@ def _country_eligibility(
         return True, "country not listed"
 
     if not allowed or _country_matches(country_text, allowed_countries):
-        return True, str(country or row.get("location"))
+        return True, place
     if allow_relocation and _relocation_signal(row):
-        return True, f"relocation offered: {country or row.get('location')}"
-    return False, str(country or row.get("location"))
+        return True, f"relocation offered: {place}"
+    return False, place
 
 
 def _exclusion_reason(
@@ -176,14 +248,35 @@ def _exclusion_reason(
     company_blacklist: list[str],
     company_allowlist: list[str],
     minimum_salary: float,
+    other_stack_title_terms: list[str],
+    profile: dict[str, Any],
+    years_of_experience: int = 0,
 ) -> str | None:
     title = _text(row, ("title",))
+    title_original = _original_text(row, ("title",))
     for term in excluded_seniority_title_terms:
         if _title_has_term(title, term):
             return f"seniority title: {term}"
     for term in excluded_title_terms:
         if _title_has_term(title, term):
             return f"excluded title: {term}"
+
+    profile_skills = {str(skill).strip().lower() for skill in profile.get("skills", [])}
+    for term in other_stack_title_terms:
+        if not _title_has_term(title, term):
+            continue
+        # A mixed title stays when the profile actually matches its Python/Go side.
+        if (_has_term(title_original, "python") and "python" in profile_skills) or (
+            _has_term(title_original, "go") and "go" in profile_skills
+        ):
+            continue
+        return f"other stack: {term}"
+
+    target = any(_has_term(title_original, role) for role, _ in _ROLE_WEIGHTS) or any(
+        _has_term(title_original, skill) for skill in profile.get("skills", [])
+    )
+    if not target:
+        return "off-target title"
 
     details = _text(
         row,
@@ -197,12 +290,12 @@ def _exclusion_reason(
             "required_experience",
         ),
     )
-    required_years = _required_years(details)
+    required_years = _required_years(details, own_years=years_of_experience)
     if required_years is not None and required_years > maximum_required_years:
         return f"requires {required_years} years"
 
     if not country_eligible:
-        return f"country not allowed: {row.get('country')}"
+        return f"country not allowed: {_place_label(row)}"
 
     company = normalize_company(row.get("company"))
     blacklist = {normalize_company(value) for value in company_blacklist}
@@ -225,8 +318,8 @@ def _score(
     seniority_penalty_terms: list[str],
     feedback: dict[str, Any] | None = None,
 ) -> tuple[int, list[str]]:
-    title = _text(row, ("title",))
-    details = _text(row, ("title", "description"))
+    title = _original_text(row, ("title",))
+    details = _original_text(row, ("title", "description"))
     score = 0
     reasons: list[str] = []
 
@@ -291,6 +384,8 @@ def evaluate_jobs(
     excluded_seniority_title_terms: list[str] | None = None,
     allow_global_remote: bool = False,
     allow_relocation: bool = False,
+    other_stack_title_terms: list[str] | None = None,
+    years_of_experience: int = 0,
 ) -> pd.DataFrame:
     """Explain every scraped row and flag jobs that pass deterministic matching."""
     if df.empty:
@@ -312,6 +407,7 @@ def evaluate_jobs(
     allowed_countries = allowed_countries or []
     company_blacklist = company_blacklist or []
     company_allowlist = company_allowlist or []
+    other_stack_title_terms = other_stack_title_terms or []
     if excluded_seniority_title_terms is None:
         excluded_seniority_title_terms = list(_DEFAULT_SENIORITY_TITLE_TERMS)
 
@@ -329,7 +425,8 @@ def evaluate_jobs(
                     "max_experience",
                     "required_experience",
                 ),
-            )
+            ),
+            own_years=years_of_experience,
         )
         for _, row in ranked.iterrows()
     ]
@@ -355,6 +452,9 @@ def evaluate_jobs(
             company_blacklist,
             company_allowlist,
             minimum_salary,
+            other_stack_title_terms,
+            profile,
+            years_of_experience,
         )
         for position, (_, row) in enumerate(ranked.iterrows())
     ]
@@ -404,6 +504,8 @@ def filter_and_rank(
     excluded_seniority_title_terms: list[str] | None = None,
     allow_global_remote: bool = False,
     allow_relocation: bool = False,
+    other_stack_title_terms: list[str] | None = None,
+    years_of_experience: int = 0,
 ) -> pd.DataFrame:
     """Keep resume-matched jobs, ordered from strongest to weakest fit."""
     evaluated = evaluate_jobs(
@@ -421,5 +523,7 @@ def filter_and_rank(
         excluded_seniority_title_terms,
         allow_global_remote,
         allow_relocation,
+        other_stack_title_terms,
+        years_of_experience,
     )
     return select_matches(evaluated, minimum_score)

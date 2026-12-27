@@ -8,11 +8,17 @@ from typing import Any
 from urllib.parse import urlencode
 
 import requests
-from scrapling import Fetcher, StealthyFetcher
 
 from .. import scrape_state
 from . import is_within_window
-from .common import frame, slugify, utc_from_milliseconds
+from .common import (
+    bounded_json,
+    bounded_text,
+    collect,
+    frame,
+    slugify,
+    utc_from_milliseconds,
+)
 
 FEED_URL = "https://gladiator.hirist.tech/job/category/"
 _NEXT_DATA = re.compile(
@@ -21,15 +27,10 @@ _NEXT_DATA = re.compile(
 )
 
 
-def _category_id(page_url: str, timeout: int) -> int:
-    """Fetch the category page through StealthyFetcher to bypass Cloudflare Turnstile."""
-    page = StealthyFetcher.fetch(
-        page_url,
-        headless=True,
-        timeout=timeout * 1000,
-    )
-    html = page.html_content or ""
-    match = _NEXT_DATA.search(html)
+def _category_id(page_url: str, session: requests.Session, timeout: int) -> int:
+    response = session.get(page_url, timeout=timeout)
+    response.raise_for_status()
+    match = _NEXT_DATA.search(bounded_text(response))
     if not match:
         scrape_state.record_scraper_health_event(
             "hirist", f"next_data_missing:{page_url}"
@@ -104,44 +105,32 @@ def scrape(
     session: requests.Session,
     timeout: int,
 ) -> Any:
-    """Fetch configured public Hirist backend and AI category feeds.
-
-    Uses StealthyFetcher for the category page (Cloudflare Turnstile) and
-    plain Fetcher for the JSON API.  The ``session`` parameter is accepted
-    for API compatibility but not used internally.
-    """
-    rows: list[dict[str, Any]] = []
-    categories = settings.get("categories") or []
+    """Fetch configured public Hirist backend and AI category feeds."""
     max_results = max(1, int(settings.get("max_results_per_category", 20)))
-    for category in categories:
+
+    def fetch(category: dict[str, Any]) -> list[dict[str, Any]]:
         category_id = category.get("id")
         if category_id is None:
             category_id = _category_id(
-                str(category["page_url"]), timeout
+                str(category["page_url"]), session, timeout
             )
 
-        # The feed API endpoint is a plain JSON service without anti-bot
-        # protection, so we use the lightweight Fetcher instead of
-        # StealthyFetcher.
         params = urlencode({
             "categoryId": int(category_id),
             "size": max_results,
             "page": 0,
         })
-        api_page = Fetcher.get(
-            f"{FEED_URL}?{params}",
-            timeout=timeout,
-        )
-        # Fetcher returns an Adaptor; extract text for JSON parsing.
-        raw_text = api_page.get_all_text(strip=True)
-        try:
-            api_data = json.loads(raw_text) or {}
-        except (json.JSONDecodeError, TypeError):
-            api_data = {}
+        response = session.get(f"{FEED_URL}?{params}", timeout=timeout)
+        response.raise_for_status()
+        api_data = bounded_json(response) or {}
         jobs = list(api_data.get("data") or [])
-        rows.extend(_job_row(job) for job in jobs[:max_results])
+        return [_job_row(job) for job in jobs[:max_results]]
+
+    rows, errors = collect(settings.get("categories") or [], fetch)
     max_age_days = int(settings.get("max_posting_age_days", 14))
     filtered_rows = [
         r for r in rows if is_within_window(r.get("date_posted"), max_age_days)
     ]
-    return frame(filtered_rows)
+    result = frame(filtered_rows)
+    result.attrs["source_errors"] = errors
+    return result

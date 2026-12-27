@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import sys
+import logging
 import tempfile
-import types
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
-
-jobspy_stub = types.ModuleType("jobspy")
-jobspy_stub.scrape_jobs = lambda **_params: pd.DataFrame()
-sys.modules.setdefault("jobspy", jobspy_stub)
+from bs4 import BeautifulSoup
+from jobspy.linkedin import LinkedIn
 
 from job_radar import scrape_state, scraper
 
@@ -133,21 +131,42 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(outcome.provider_status["google"]["status"], "success")
         self.assertFalse(scrape_state.DATABASE_PATH.exists())
 
-    def test_successful_pages_advance_provider_offset(self) -> None:
-        calls: list[int] = []
+    def test_every_run_reads_the_newest_page(self) -> None:
+        calls: list[dict] = []
 
         def fake_scrape_jobs(**params):
-            calls.append(int(params["offset"]))
+            calls.append(params)
             return pd.DataFrame(
-                [{"title": "Backend Engineer", "company": "Acme"}]
+                [{"title": "Backend Engineer", "company": "Acme", "date_posted": None}]
             )
 
-        search = [dict(self.searches[0], site_name=["linkedin"], results_wanted=1)]
+        search = [dict(self.searches[0], site_name=["linkedin"], hours_old=72)]
         with patch("job_radar.scraper.scrape_jobs", side_effect=fake_scrape_jobs):
             scraper.run_all(search)
-            scraper.run_all(search)
+            # Nothing was stored yet, so the next run must look back as far.
+            first = scraper.run_all(search, return_report=True)
+            for site, name in first.completed_searches:
+                scrape_state.record_search_success(site, name)
+            jobs = scraper.run_all(search)
 
-        self.assertEqual(calls, [0, 1])
+        self.assertEqual([call.get("offset", 0) for call in calls], [0, 0, 0])
+        self.assertEqual([call["hours_old"] for call in calls], [72, 72, 2])
+        # LinkedIn's newest cards have no date; the window bounds their age.
+        age = datetime.now(timezone.utc) - pd.to_datetime(jobs.iloc[0]["date_posted"])
+        self.assertAlmostEqual(age.total_seconds() / 3600, 2, delta=0.1)
+
+    def test_logged_block_is_not_reported_as_an_empty_success(self) -> None:
+        def blocked(**_params):
+            logging.getLogger("JobSpy:LinkedIn").error("429 Response - Blocked")
+            return pd.DataFrame()
+
+        search = [dict(self.searches[0], site_name=["linkedin"])]
+        with patch("job_radar.scraper.scrape_jobs", side_effect=blocked):
+            outcome = scraper.run_all(search, return_report=True)
+        self.assertEqual(
+            outcome.provider_status["linkedin"]["status"], "blocked_429"
+        )
+        self.assertIsNotNone(scrape_state.blocked_until("linkedin"))
 
     def test_scheduled_skip_does_not_count_as_provider_failure(self) -> None:
         outcome = scraper.ScrapeOutcome(
@@ -155,3 +174,18 @@ class ScraperTests(unittest.TestCase):
             {"cutshort": {"status": "scheduled_skip"}},
         )
         self.assertFalse(outcome.all_providers_failed)
+
+    def test_linkedin_location_keeps_country_only_and_region_cards(self) -> None:
+        cards = {
+            "United States": "United States",
+            "India": "India",
+            "Greater Boston": "Greater Boston",
+            "Pune, Maharashtra, India": "Pune",
+        }
+        for text, city in cards.items():
+            soup = BeautifulSoup(
+                f'<div><span class="job-search-card__location">{text}</span></div>',
+                "html.parser",
+            )
+            location = LinkedIn()._get_location(soup)
+            self.assertEqual(location.city, city)

@@ -126,7 +126,13 @@ breakdowns.
 
 ### Conversion workflow
 
-- `GET /api/today` returns at most eight company-bounded decisions.
+- `GET /api/today` returns company-bounded decisions not yet triaged or applied
+  to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
+- `GET /api/unfinished` returns the three newest active jobs with a `save`,
+  `apply`, or `network_first` decision (or an undecided draft packet) and no
+  recorded application, plus the `total`. The inbox shows them as "Finish
+  these". Opening or preparing a job never records an application.
+- `GET /api/sources` returns the latest state of each job source.
 - `PATCH /api/jobs/{job_id}/triage` stores a structured decision; `apply`
   creates a draft packet.
 - `GET /api/market/summary` and `GET /api/market/skills` accept `window` and
@@ -135,7 +141,23 @@ breakdowns.
 - `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
 - `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
 - `POST /api/application-packets/{packet_id}/approve` is the only review-mode
-  transition into the application queue.
+  transition into the application queue. It returns `400` with every reason
+  when a matched requirement is unconfirmed, the introduction names a skill
+  without confirmed evidence or contains a placeholder, or the packet is not
+  tied to a resume file, or a tailored-resume check failed. Packet responses
+  include `resume_hash`, `resume_path`, `resume_checks` (`errors`,
+  `warnings`, `coverage`), a cleaned `display_title`, per-item `display_name`,
+  and `approval_problems` (empty when a draft is ready to approve).
+- `GET /api/application-packets/{packet_id}/resume` downloads the exact pinned
+  resume as an attachment. It requires the same bearer authentication as other
+  reads, serves only a file inside `resume_tailoring.output_path` or the
+  configured application resume, and returns `400` if the file is missing or
+  its SHA-256 no longer matches the packet.
+- `GET /api/jobs/{job_id}/outreach` drafts a note to the hiring team: `subject`,
+  `message`, `short_message` (200 characters at most), `contacts` published in
+  the posting, and `people_search_url`. It names only skills found in both the
+  posting and the saved resume profile. Nothing is stored or sent. An unknown
+  job returns `400`.
 - `POST /api/jobs/{job_id}/submitted` records a manual submission and channel.
 
 ### Application queue
@@ -146,15 +168,20 @@ query parameters are `status` and `limit` (maximum 1,000).
 The Applications page displays these rows, supports status filtering, and
 offers Retry only for `needs_review`, `failed`, and `cancelled` items. The Jobs
 page displays action priority and prepares an evidence packet. A submitted
-queue row has a null `last_error`; the backend
-response message remains available in `application_attempts` for auditing.
+queue row has a null `last_error`; the backend response message remains
+available in `application_attempts` for auditing. Browser attempts additionally
+expose relative `screenshot_path`, `trace_path`, and opaque `error_ref` values;
+these references never contain raw page content or credentials.
 
 `POST /api/jobs/{job_id}/application-queue` is retained only for explicit
 `autonomous` mode. Review mode rejects it; packet approval queues instead.
 
 After fixing a review or terminal failure,
 `POST /api/jobs/{job_id}/application-queue/retry` explicitly returns it to the
-queued state. Submitted or currently processing jobs cannot be retried.
+queued state. Submitted or currently processing jobs cannot be retried. A
+post-click confirmation ambiguity is intentionally `needs_review`; verify the
+employer site before retrying so an already-submitted application is not
+duplicated.
 
 ### Document library
 
@@ -181,9 +208,18 @@ Keyword review routes are:
   `enabled`, or both;
 - `DELETE /api/documents/{document_id}/keywords/{keyword_id}`;
 - `DELETE /api/documents/{document_id}` to remove its source file and all
-  keywords.
+  keywords;
+- `POST /api/documents/{document_id}/retry` re-queues a `failed` or `ready`
+  document and extracts again (`202`; `404` unknown id; `409` while queued or
+  processing). Reprocessing replaces only unused extracted suggestions; enabled
+  and manual keywords are kept.
 
-Extracted candidates start disabled. Only enabled keywords belonging to a
+Failed documents store a short, user-facing reason (for example, a scanned PDF
+without OCR installed); technical details go to the UI log only.
+
+Extracted candidates start disabled. Known skills from the shared taxonomy are
+suggested first; other phrases are filtered for filler words, adverbs, numbers,
+and overlap with already-kept terms (at most 25 suggestions). Only enabled keywords belonging to a
 ready document with `use_for_scraping` enabled are loaded into the next scraper
 run. All mutations write audit-log events.
 

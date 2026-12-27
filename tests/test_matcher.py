@@ -8,9 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+import yaml
 
-from job_radar import matcher, resume_profile
-from job_radar.sources.common import infer_remote_restriction
+from job_radar import main, matcher, resume_profile
+from job_radar.sources.common import infer_remote_restriction, remote_restriction
 
 
 class MatcherTests(unittest.TestCase):
@@ -24,6 +25,68 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("go", profile["skills"])
         self.assertIn("golang backend engineer", profile["roles"])
 
+    def test_career_page_locations_decide_eligibility(self) -> None:
+        cases = {
+            ("San Francisco, CA", False): False,
+            ("Bengaluru", False): True,
+            ("Remote - Germany", True): False,
+            ("Remote - India", True): True,
+            ("Remote, APAC", True): True,
+            ("Remote", True): True,
+        }
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "location": location,
+                    "is_remote": remote,
+                    "remote_restriction": remote_restriction(location),
+                }
+                for location, remote in cases
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": []},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_global_remote=True,
+        )
+        self.assertEqual(list(evaluated["country_eligible"]), list(cases.values()))
+
+    def test_profile_does_not_read_the_verb_go_as_golang(self) -> None:
+        profile = resume_profile.build_profile(
+            "Python engineer. Led go-live and helped teams go above targets.",
+            source_path=Path("resume.pdf"),
+            source_hash="test",
+        )
+        self.assertNotIn("go", profile["skills"])
+        self.assertNotIn("golang backend engineer", profile["roles"])
+
+    def test_application_resume_prefers_override_then_first_existing_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.pdf"
+            second = Path(directory) / "second.pdf"
+            second.write_bytes(b"second")
+            missing = str(Path(directory) / "missing.pdf")
+            with patch.dict("os.environ", {resume_profile.APPLICATION_RESUME_ENV: ""}):
+                self.assertEqual(
+                    resume_profile.application_resume_path([missing, str(second)]),
+                    second,
+                )
+            first.write_bytes(b"first")
+            with patch.dict(
+                "os.environ", {resume_profile.APPLICATION_RESUME_ENV: str(first)}
+            ):
+                self.assertEqual(
+                    resume_profile.application_resume_path([str(second)]), first
+                )
+            with patch.dict("os.environ", {resume_profile.APPLICATION_RESUME_ENV: missing}):
+                with self.assertRaises(RuntimeError):
+                    resume_profile.application_resume_path([str(second)])
+
     def test_profile_normalizes_split_aws_text(self) -> None:
         profile = resume_profile.build_profile(
             "Backend engineer with A WS, Python and Docker.",
@@ -31,6 +94,71 @@ class MatcherTests(unittest.TestCase):
             source_hash="test",
         )
         self.assertIn("aws", profile["skills"])
+        self.assertEqual(profile["version"], resume_profile.PROFILE_VERSION)
+
+    def test_profile_uses_the_shared_taxonomy_on_original_case_text(self) -> None:
+        profile = resume_profile.build_profile(
+            "Built PHP and Next.js apps behind Nginx with systemd units, "
+            "WebSockets, RBAC, Pydantic models and Kubernetes.",
+            source_path=Path("resume.pdf"),
+            source_hash="test",
+        )
+        for term in (
+            "php", "next.js", "nginx", "systemd", "websocket", "rbac",
+            "pydantic", "kubernetes",
+        ):
+            self.assertIn(term, profile["skills"])
+        self.assertNotIn("aws", profile["skills"])
+        self.assertIn("platform engineer", profile["roles"])
+        self.assertEqual(
+            set(profile), {"version", "source_path", "source_hash", "updated_at",
+                           "roles", "skills"},
+        )
+
+    def test_go_live_and_go_above_do_not_score_as_go(self) -> None:
+        profile = {"skills": ["go"]}
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "description": "Own the go-live and go above and beyond.",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Go-live readiness. Pokemon go fans welcome.",
+                },
+                {"title": "Backend Engineer", "description": "Services in Go."},
+                {"title": "Backend Engineer", "description": "Golang services."},
+                {"title": "Go Backend Engineer", "description": "APIs"},
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(jobs, profile, minimum_score=1)
+        scores = evaluated["match_score"].tolist()
+
+        self.assertEqual(scores[0], 8)
+        self.assertEqual(scores[1], 8)
+        self.assertEqual(scores[2], 9)
+        self.assertEqual(scores[3], 9)
+        self.assertEqual(scores[4], 11)
+        self.assertNotIn("go", evaluated.iloc[0]["match_reasons"].split(", "))
+        self.assertIn("go", evaluated.iloc[2]["match_reasons"].split(", "))
+
+    def test_feedback_aliases_use_the_shared_taxonomy(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {"title": "Backend Engineer", "description": "Python and Go"},
+                {"title": "Backend Engineer", "description": "We go above targets"},
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python"]},
+            minimum_score=1,
+            feedback={"preferred_skills": ["golang", "event driven"]},
+        )
+        self.assertIn("feedback +1", evaluated.iloc[0]["match_reasons"])
+        self.assertNotIn("feedback", evaluated.iloc[1]["match_reasons"])
+        self.assertTrue(matcher._has_term("Event-driven, EVENT DRIVEN", "event driven"))
 
     def test_read_only_profile_refresh_does_not_write_cache(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -157,6 +285,84 @@ class MatcherTests(unittest.TestCase):
         self.assertFalse(bool(evaluated.loc[0, "matched"]))
         self.assertTrue(bool(evaluated.loc[1, "matched"]))
         self.assertTrue(bool(evaluated.loc[2, "matched"]))
+
+    def test_experience_ranges_use_the_owners_years(self) -> None:
+        for text, own_years, required in (
+            ("3-6 years experience", 3, 3),
+            ("3 to 8 yrs", 3, 3),
+            ("5-8 years", 3, 8),
+            ("3-6 years experience", 2, 6),
+            ("5-8 years", 8, 5),
+            ("3-6 years experience; 2-8 years experience", 3, 3),
+            ("3-6 years experience; 4-5 years experience", 3, 5),
+            ("3-6 years experience; 6 years experience", 3, 6),
+            ("6 years experience; 3-6 years experience", 3, 6),
+        ):
+            with self.subTest(text=text, own_years=own_years):
+                self.assertEqual(
+                    matcher._required_years(text, own_years=own_years), required
+                )
+
+    def test_experience_ranges_default_to_the_upper_number(self) -> None:
+        for text, required in (
+            ("3-6 years experience", 6),
+            ("3 to 8 yrs", 8),
+            ("5-8 years", 8),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(matcher._required_years(text), required)
+                self.assertEqual(matcher._required_years(text, own_years=0), required)
+
+    def test_owner_experience_controls_exclusions_and_ranking(self) -> None:
+        cases = (
+            ("3-6 years experience", 3, True),
+            ("3 to 8 yrs", 3, True),
+            ("5-8 years", 8, False),
+            ("3-6 years experience; 6 years experience", 6, False),
+        )
+        jobs = pd.DataFrame(
+            [
+                {"title": "Backend Engineer", "description": text}
+                for text, _, _ in cases
+            ]
+        )
+        profile = {"skills": ["python"]}
+        evaluated = matcher.evaluate_jobs(
+            jobs, profile, minimum_score=1,
+            maximum_required_years=5, years_of_experience=3,
+        )
+        for position, (text, required, matched) in enumerate(cases):
+            with self.subTest(text=text):
+                row = evaluated.iloc[position]
+                self.assertEqual(row["required_experience"], required)
+                self.assertEqual(bool(row["matched"]), matched)
+                if matched:
+                    self.assertTrue(pd.isna(row["exclusion_reason"]))
+                else:
+                    self.assertEqual(row["exclusion_reason"], f"requires {required} years")
+        ranked = matcher.filter_and_rank(
+            jobs, profile, minimum_score=1,
+            maximum_required_years=5, years_of_experience=3,
+        )
+        self.assertEqual(ranked["description"].tolist(), [case[0] for case in cases[:2]])
+        self.assertEqual(ranked["required_experience"].tolist(), [3, 3])
+        default = matcher.filter_and_rank(
+            jobs, profile, minimum_score=1, maximum_required_years=5,
+        )
+        self.assertTrue(default.empty)
+
+    def test_owner_experience_preserves_history_and_twenty_year_filter(self) -> None:
+        for text, required in (
+            ("Our company has 10 years of experience. Need 3-6 years experience", 3),
+            ("Our company has 10 years of experience", None),
+            ("Building on 30 years of investing experience", None),
+            ("20+ years of software experience", 20),
+            ("21 years of software experience", None),
+            ("20-21 years", None),
+            ("19-20 years", 20),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(matcher._required_years(text, own_years=3), required)
 
     def test_excludes_non_remote_job_outside_allowed_country(self) -> None:
         profile = {"skills": ["python", "fastapi"]}
@@ -318,6 +524,29 @@ class MatcherTests(unittest.TestCase):
         self.assertFalse(bool(row["country_eligible"]))
         self.assertIn("country not allowed", row["exclusion_reason"])
 
+    def test_experience_describes_the_candidate_not_the_employer(self) -> None:
+        for text, years in (
+            ("Our company has 10 years of experience. You need 3 years of experience", 3),
+            ("Requires 8 years of Python experience", 8),
+            ("5+ years of professional software development experience", 5),
+            ("2 yrs exp", 2),
+            ("We have offices in 9 countries", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(matcher._required_years(text), years)
+
+    def test_refused_relocation_is_not_an_offer(self) -> None:
+        for text, offered in (
+            ("No visa sponsorship or relocation assistance is available", False),
+            ("We are unable to provide visa sponsorship", False),
+            ("Relocation is not provided", False),
+            ("Visa sponsorship and relocation provided", True),
+            ("No degree needed. Relocation support available", True),
+        ):
+            with self.subTest(text=text):
+                row = pd.Series({"description": text})
+                self.assertEqual(matcher._relocation_signal(row), offered)
+
     def test_relocation_signal_allows_foreign_hybrid_or_onsite_job(self) -> None:
         jobs = pd.DataFrame(
             [
@@ -394,6 +623,201 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(
             infer_remote_restriction("Remote - UK"), "United Kingdom"
         )
+
+    def test_linkedin_remote_uses_company_location_not_candidate_country(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "site": "linkedin",
+                    "is_remote": True,
+                    "location": "United States",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "site": "linkedin",
+                    "is_remote": True,
+                    "location": "India",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "site": "himalayas",
+                    "is_remote": True,
+                    "location": "United States",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "site": "linkedin",
+                    "is_remote": True,
+                    "location": "",
+                },
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+            allow_global_remote=True,
+        )
+        self.assertFalse(bool(evaluated.loc[0, "country_eligible"]))
+        self.assertIn(
+            "remote restriction: United States",
+            evaluated.loc[0, "country_eligibility"],
+        )
+        self.assertTrue(bool(evaluated.loc[1, "country_eligible"]))
+        # Non-linkedin keeps today's behavior (region pattern still applies).
+        self.assertFalse(bool(evaluated.loc[2, "country_eligible"]))
+        self.assertTrue(bool(evaluated.loc[3, "country_eligible"]))  # empty location
+
+    def test_nan_country_does_not_become_literal_nan(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Backend Engineer",
+                    "description": "Python and FastAPI",
+                    "country": float("nan"),
+                    "location": "Bengaluru, India",
+                    "is_remote": False,
+                }
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=["India"],
+        )
+        row = evaluated.iloc[0]
+        self.assertTrue(bool(row["country_eligible"]))
+        self.assertEqual(row["country_eligibility"], "Bengaluru, India")
+        self.assertNotIn("nan", str(row["exclusion_reason"]))
+
+    def test_other_stack_title_excluded_unless_profile_has_matching_stack(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {"title": "Java Backend Engineer", "description": "Backend APIs"},
+                {"title": "Backend Engineer (Java/Go)", "description": "Backend APIs"},
+                {"title": "C# Developer", "description": "Backend services"},
+                {"title": "C++ Platform Engineer", "description": "Systems"},
+                {"title": ".NET Backend Engineer", "description": "Services"},
+                {"title": "JavaScript Backend Engineer", "description": "Node APIs"},
+                {"title": "Backend Test Engineer", "description": "Python automation"},
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "go", "fastapi"]},
+            minimum_score=1,
+            allowed_countries=[],
+            other_stack_title_terms=[
+                "java", ".net", "c#", "c++", "node", "test", "qa",
+            ],
+        )
+        reasons = list(evaluated["exclusion_reason"])
+        self.assertEqual(reasons[0], "other stack: java")
+        self.assertTrue(pd.isna(reasons[1]))  # Java/Go stays when profile has go
+        self.assertEqual(reasons[2], "other stack: c#")
+        self.assertEqual(reasons[3], "other stack: c++")
+        self.assertEqual(reasons[4], "other stack: .net")
+        self.assertTrue(pd.isna(reasons[5]))  # JavaScript must not match java
+        self.assertEqual(reasons[6], "other stack: test")
+
+    def test_production_title_rules(self) -> None:
+        options = main._matching_options(
+            yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
+        )
+        skills = ["python", "go", "fastapi", "aws", "docker", "sql"]
+        text = "Python, Go, FastAPI, AWS and Docker"
+        expected = {
+            "Python Trainer": False,
+            "Golang Course Instructor": False,
+            "Python Test Engineer": False,
+            "Java Developer": False,
+            "Site Reliability Engineer": True,
+            "Golang Engineer": True,
+            "Python Developer": True,
+        }
+        jobs = pd.DataFrame(
+            [
+                {"title": title, "description": text, "site": "linkedin",
+                 "is_remote": True, "location": "Remote"}
+                for title in expected
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(jobs, {"skills": skills}, **options)
+        self.assertEqual(
+            dict(zip(evaluated["title"], evaluated["matched"].map(bool))), expected
+        )
+
+    def test_employer_age_is_not_an_experience_requirement(self) -> None:
+        self.assertIsNone(
+            matcher._required_years("building on more than 30 years of investing experience")
+        )
+        self.assertEqual(matcher._required_years("20+ years of software experience"), 20)
+
+    def test_python_developer_title_scores_like_golang(self) -> None:
+        jobs = pd.DataFrame([{"title": "Python Developer", "description": ""}])
+        evaluated = matcher.evaluate_jobs(jobs, {"skills": ["python"]}, minimum_score=6)
+        self.assertTrue(bool(evaluated.loc[0, "matched"]))
+
+    def test_off_target_title_not_matched_by_skills_alone(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {
+                    "title": "Technical Trainer",
+                    "description": "Teach Python, FastAPI and AWS to students.",
+                },
+                {
+                    "title": "AI Implementation Specialist",
+                    "description": "Use Python and APIs to implement solutions.",
+                },
+                {
+                    "title": "Application & Integration Developer",
+                    "description": "Build Python FastAPI integrations on AWS.",
+                },
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "fastapi", "aws", "docker"]},
+            minimum_score=1,
+            allowed_countries=[],
+        )
+        self.assertTrue((evaluated["exclusion_reason"] == "off-target title").all())
+        self.assertFalse(evaluated["matched"].any())
+
+    def test_target_role_titles_still_match(self) -> None:
+        jobs = pd.DataFrame(
+            [
+                {"title": "Golang Software Engineer II", "description": "Go APIs"},
+                {"title": "SDE II - Backend", "description": "Python services"},
+                {"title": "Fresher Back End Developer", "description": "Python Django"},
+                {"title": "Applied AI Engineer", "description": "Python LLM APIs"},
+                {
+                    "title": "AI Full-stack developer (Python - React)",
+                    "description": "Python backend",
+                },
+                {
+                    "title": "Python Developer - AI/ML & Agentic AI",
+                    "description": "Python FastAPI",
+                },
+                {"title": "Platform Engineer I", "description": "Docker AWS Linux"},
+            ]
+        )
+        evaluated = matcher.evaluate_jobs(
+            jobs,
+            {"skills": ["python", "go", "fastapi", "django", "docker", "aws", "linux", "llm"]},
+            minimum_score=1,
+            allowed_countries=[],
+            other_stack_title_terms=["java"],
+        )
+        self.assertTrue(evaluated["exclusion_reason"].isna().all())
+        self.assertTrue(evaluated["matched"].all())
 
     def test_company_and_salary_preferences_exclude_jobs(self) -> None:
         jobs = pd.DataFrame(

@@ -103,6 +103,17 @@ def _display(value: Any, fallback: str) -> str:
     return str(value) if _is_present(value) else fallback
 
 
+def place(value: Any) -> str:
+    """Collapse a location and summarize long country lists."""
+    text = " ".join(str(value).split()) if _is_present(value) else ""
+    parts = [part.strip() for part in text.split(",") if part.strip()]
+    if len(parts) > 4:
+        if any(part.casefold() == "india" for part in parts):
+            return f"India + {len(parts) - 1} more places"
+        return f"{parts[0]} + {len(parts) - 1} more places"
+    return text
+
+
 def _source_name(value: Any) -> str:
     source = str(value).strip() if _is_present(value) else "Unknown"
     if source.startswith("ats:"):
@@ -139,7 +150,7 @@ def format_job_message(row: pd.Series) -> str:
         location = "Remote"
     else:
         location_parts = [str(value) for value in (city, state) if _is_present(value)]
-        location = ", ".join(location_parts) or "Location not listed"
+        location = place(", ".join(location_parts)) or "Location not listed"
 
     lines = [f"🆕 {title}", f"🏢 {company} · 📍 {location}"]
 
@@ -162,7 +173,7 @@ def format_job_message(row: pd.Series) -> str:
 
     required_experience = _value(row, "required_experience")
     if _is_present(required_experience):
-        lines.append(f"💼 Experience: up to {required_experience} years")
+        lines.append(f"💼 Experience: {required_experience}+ years")
 
     min_amount = _value(row, "min_amount")
     max_amount = _value(row, "max_amount")

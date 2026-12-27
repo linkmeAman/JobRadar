@@ -35,8 +35,10 @@ flowchart LR
     db --> market[market trends and Today queue]
     market --> telegram[daily digest and urgent alerts]
     db --> outbox[application outbox]
-    outbox --> worker[signed webhook worker]
-    worker --> apps[application status]
+    outbox --> gate[approved packet gate]
+    gate --> browser[Playwright Greenhouse backend]
+    browser --> verify[confirmation verifier and evidence]
+    verify --> apps[application status]
     telegram --> apps[Application status and reminders]
     main --> history[scrape_runs and health state]
     main --> backup[nightly SQLite backup]
@@ -51,18 +53,23 @@ sources/                HN, Cutshort, Hirist, ATS, and discovery adapters
 scrape_state.py         provider cooldowns, rotation, and run history
 backup.py               consistent SQLite backup and retention CLI
 resume_profile.py       PDF hashing, extraction, and profile cache
+resume_builder.py       verified-facts tailored resume, PDF, and checks
+skills.py               single shared skill taxonomy
 search_generator.py     resume-derived search generation
 matcher.py              deterministic relevance and eligibility rules
 semantic.py             optional borderline embedding score
 dedupe.py               job identity, delivery state, and feedback
 application_tracker.py  Telegram commands and follow-up reminders
-auto_apply.py            application outbox, retries, leases, webhook dispatch
+auto_apply.py            application outbox, approval gate, retries, leases, dispatch
+playwright_backend.py    Greenhouse browser submission and failure evidence
 application_worker.py    independent asynchronous queue consumer
 market.py                 market storage, local extraction, triage, and trends
 application_packets.py    truthful evidence packets and approval gate
 funnel.py                 stage conversion and cohort analytics
 opportunity.py           freshness and direct-source opportunity ranking
 notifier.py             Telegram Bot API transport and formatting
+emailer.py              HTML alert email over the user's SMTP account
+enrich.py               full descriptions for promising listings
 run_lock.py             single-instance protection
 scheduler.py            Docker scrape and backup loop
 web/                    localhost report UI and trigger API
@@ -88,10 +95,11 @@ must not combine `hours_old` with both `job_type` and `is_remote`.
 External adapters feed the same DataFrame and matching pipeline using the Scrapling framework:
 
 - HN Who's Hiring: Firebase/Algolia JSON API + Scrapling `Adaptor` for comment text HTML parsing (at most every 12 hours).
-- Cutshort: Scrapling `Fetcher` with DOM selector relocation tracking (at most every 6 hours).
-- Hirist: Scrapling `StealthyFetcher` with headless browser fingerprinting to bypass Cloudflare Turnstile on category pages (at most every 6 hours).
-- ATS APIs: configured and discovered Greenhouse, Lever, Ashby, and SmartRecruiters public boards (at most every 6 hours).
-- ATS discovery: bounded DuckDuckGo HTML site searches for Greenhouse, Lever, and Ashby company slugs (at most every 6 hours).
+- Cutshort: JSON embedded in public search pages (at most hourly).
+- Hirist: public category page and JSON feed over plain HTTP (at most hourly).
+- ATS APIs: 418 shipped company boards plus configured ones, with conditional requests (about every 30 minutes).
+- Himalayas, RemoteOK, Jobicy, We Work Remotely: public remote-job feeds (every 1-2 hours).
+- ATS discovery: DuckDuckGo site searches for company slugs (disabled; answered with a bot check).
 
 Source attempt times, results, errors, adaptive re-locate events (`scraper_health`), and HTTP 429 cooldowns are persisted.
 
@@ -213,8 +221,8 @@ retains the configured number of days. Monitoring tracks each provider's
 failure streak separately from the all-provider outage streak, so a provider
 can trigger a Telegram degradation alert even while other sources succeed.
 
-Provider pagination offsets are persisted per search/provider in `runtime_state`
-and advance after successful pages. Digest delivery selects only pending
+Every search reads the newest page and looks back only to its last success,
+stored per search/provider in `runtime_state`. Digest delivery selects only pending
 `seen_jobs`, marks the daily slot only after Telegram accepts the message, and
 counts delivered listings rather than digest messages.
 

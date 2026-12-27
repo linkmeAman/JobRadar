@@ -81,17 +81,20 @@ class ScrapeStateTests(unittest.TestCase):
         self.assertEqual(second[0]["name"], "one")
         self.assertFalse(scrape_state.DATABASE_PATH.exists())
 
-    def test_search_offsets_persist_per_provider_and_search(self) -> None:
-        self.assertEqual(scrape_state.search_offset("linkedin", "backend"), 0)
-        scrape_state.set_search_offset("linkedin", "backend", 20)
-        self.assertEqual(
-            scrape_state.search_offset("linkedin", "backend"), 20
+    def test_search_window_covers_the_gap_since_last_success(self) -> None:
+        now = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
+        window = scrape_state.search_window_hours
+        self.assertEqual(window("linkedin", "backend", 72, now=now), 72)
+        scrape_state.record_search_success(
+            "linkedin", "backend", now=now - timedelta(minutes=30)
         )
-        self.assertEqual(scrape_state.search_offset("google", "backend"), 0)
-        scrape_state.set_search_offset("linkedin", "backend", 5000)
+        self.assertEqual(window("linkedin", "backend", 72, now=now), 2)
+        later = now + timedelta(hours=9)
+        self.assertEqual(window("linkedin", "backend", 72, now=later), 11)
         self.assertEqual(
-            scrape_state.search_offset("linkedin", "backend"), 1000
+            window("linkedin", "backend", 72, now=now + timedelta(days=9)), 72
         )
+        self.assertEqual(window("indeed", "backend", 72, now=now), 72)
 
     def test_run_history_tracks_counts_and_failure_streak_alert(self) -> None:
         started = datetime(2026, 7, 27, tzinfo=timezone.utc)
@@ -229,6 +232,39 @@ class ScrapeStateTests(unittest.TestCase):
 
         scrape_state.record_success("google", 5, now=start + timedelta(minutes=130))
         self.assertIsNone(scrape_state.blocked_until("google", now=start + timedelta(minutes=131)))
+
+    def test_server_retry_after_extends_the_pause(self) -> None:
+        start = datetime(2026, 7, 27, tzinfo=timezone.utc)
+        for provider, header, expected in (
+            ("a", "86400", timedelta(days=1)),
+            ("b", "Wed, 29 Jul 2026 00:00:00 GMT", timedelta(days=2)),
+            ("c", "60", timedelta(minutes=120)),
+            ("d", "soon", timedelta(minutes=120)),
+        ):
+            with self.subTest(header=header):
+                end = scrape_state.record_blocked(
+                    provider, 120, 720, now=start, retry_after=header
+                )
+                self.assertEqual(end, start + expected)
+
+    def test_empty_runs_do_not_erase_the_healthy_baseline(self) -> None:
+        start = datetime(2026, 7, 27, tzinfo=timezone.utc)
+        for results in (10, 0, 0, 0, 0, 0):
+            scrape_state.complete_run(
+                scrape_state.start_run([{"name": "x"}]),
+                started_at=start,
+                provider_status={"x": {"status": "success", "results": results}},
+                scraped_count=results,
+                matched_count=0,
+                new_count=0,
+                pending_count=0,
+                queued_count=0,
+                deferred_count=0,
+                expired_count=0,
+                sent_count=0,
+                all_providers_failed=False,
+            )
+        self.assertEqual(scrape_state.provider_historical_median("x"), 10.0)
 
     def test_sparse_provider_does_not_trigger_empty_run_circuit_breaker(self) -> None:
         start = datetime(2026, 7, 27, tzinfo=timezone.utc)

@@ -1,7 +1,7 @@
 # Job sources
 
-Job Radar merges JobSpy results and five external adapter groups into one
-common row shape before matching. Every provider and adapter is isolated so a
+Job Radar merges JobSpy results and external adapters into one common row
+shape before matching. Every provider and adapter is isolated so a
 failure cannot discard another source's results.
 
 ## Common output contract
@@ -33,14 +33,19 @@ parsed.
 
 | Source | Mechanism | Default configured cadence | Credentials |
 |---|---|---:|---|
-| LinkedIn, Naukri, Google, Indeed | `python-jobspy`, one call per site/search | Main run cadence | None in this project |
-| HN Who's Hiring | Algolia thread search, HN item API, HTML parsing | 12 hours | None |
-| Cutshort | Public search pages via Scrapling `Fetcher` | 6 hours | None |
-| Hirist | Category lookup via `StealthyFetcher`, structured feed fetch | 6 hours | None |
-| ATS APIs | Greenhouse, Lever, Ashby, SmartRecruiters public APIs | 6 hours | None |
-| ATS discovery | Google CSE when configured, otherwise DuckDuckGo HTML/Lite, then ATS API fetch | 6 hours | Optional Google CSE |
+| LinkedIn, Indeed | `python-jobspy`, one call per site/search | Main run cadence | None in this project |
+| HN Who's Hiring | Algolia thread search, HN item API, HTML parsing | 6 hours | None |
+| Cutshort | JSON embedded in public search pages | 1 hour | None |
+| Hirist | Category page and structured feed over HTTP | 1 hour | None |
+| ATS APIs | Greenhouse, Lever, Ashby, SmartRecruiters public APIs | 0.4 hours | None |
+| Himalayas | Public search API, `country=IN` | 2 hours | None |
+| RemoteOK, Jobicy, We Work Remotely | Public JSON/RSS feeds | 1 hour | None |
+| Mail alerts | Readonly IMAP for eight allowlisted job boards | Disabled; 0.4 hours when enabled | Mail account |
+| ATS discovery | Google CSE when configured, otherwise DuckDuckGo HTML/Lite, then ATS API fetch | Disabled | Optional Google CSE |
 
-The interval is measured from persisted source attempts. `--dry-run` forces
+The interval is measured from the last attempt that returned jobs or part of them;
+a failed source is retried on the next run. When one page of a source fails, the
+others are kept. HTTP 429 pauses a source for at least its `Retry-After`. `--dry-run` forces
 external adapters regardless of interval and does not update their state.
 
 ## JobSpy
@@ -48,8 +53,8 @@ external adapters regardless of interval and does not update their state.
 `searches[]` and generated searches are split by `site_name`. Each site is
 called independently and receives the search fields accepted by JobSpy; local
 metadata such as `name` and `always_run` is removed first. The production
-dynamic-search configuration uses LinkedIn and Naukri to avoid frequent Google
-rate limits. The static Google-backed searches remain available as a fallback
+dynamic-search configuration uses LinkedIn to avoid frequent Google
+rate limits. Naukri is not configured: it answers `recaptcha required`. The static Google-backed searches remain available as a fallback
 when `dynamic_searches.enabled` is disabled; ATS discovery is a separate,
 slower source with its own cadence and optional Google CSE credentials.
 
@@ -61,6 +66,12 @@ Important rules:
   for the invalid Indeed combination described below;
 - Indeed requires `country_indeed`;
 - Indeed cannot combine `hours_old`, `job_type`, and `is_remote` together;
+- every search reads the newest page; `hours_old` shrinks to the time since that
+  search last succeeded (minimum two hours), and grows again after sleep;
+- within a window of 24 hours or less, the window start replaces a missing or
+  older `date_posted`, because JobSpy drops the date of LinkedIn's newest cards;
+- JobSpy logs some refusals and returns nothing; those logged errors are treated
+  as failures, not as empty results;
 - empty results are successful and contribute to empty-run health tracking;
 - an exception containing HTTP 429 creates exponential cooldown state;
 - HTTP 406/reCAPTCHA challenges stop later requests to that provider in the
@@ -78,7 +89,7 @@ reported as a successful empty result.
 Configuration keys:
 
 - `interval_hours`;
-- `max_comments`, limiting top-level thread comments.
+- `max_comments` (500), limiting top-level thread comments, newest first.
 
 The adapter finds the newest exact monthly Who's Hiring thread, reads top-level
 comments, removes HTML, derives a company/title headline, and identifies remote
@@ -92,13 +103,10 @@ heuristic and should be checked when a result appears incorrect.
 Configuration keys:
 
 - `interval_hours`;
-- `pages`, a bounded list of public result URLs;
-- `max_results_per_page`.
+- `pages`, a bounded list of public result URLs.
 
-The adapter uses Scrapling's `Fetcher` and DOM selectors to extract public job
-cards. Selector relocation/health events are persisted in `scraper_health`.
-Changes to the public page can produce a successful zero-result run before
-hard parser errors appear, which is why empty-run health monitoring matters.
+The adapter reads the page's `__NEXT_DATA__` JSON. A page without jobs is a
+failure and records a `scraper_health` event.
 
 ## Hirist
 
@@ -108,15 +116,34 @@ Configuration keys:
 - `categories[]`, each containing `name` and `page_url`;
 - `max_results_per_category`.
 
-The category page is opened with Scrapling's headless `StealthyFetcher` to find
-the category identifier, then the structured feed is fetched and normalized.
-Local installations and Docker images must include the browser/runtime support
-required by `scrapling[fetchers]`.
+The category page supplies the category identifier; the structured feed is then
+fetched and normalized. Neither request needs a browser.
+
+## Remote feeds
+
+`himalayas` accepts `queries[]` and `country`. Himalayas caches searches for up to
+four hours, so a shorter interval gains nothing. `remoteok`, `jobicy`, and
+`weworkremotely` take only `interval_hours`. Region limits are kept in
+`remote_restriction`, so a "remote" job limited to another country is rejected.
+These feeds ask that listings link back to them; the original URL is kept.
 
 ## ATS APIs
 
-Static companies are configured at top-level `ats_companies`. The adapter also
-loads companies previously stored by discovery.
+Companies come from `job_radar/sources/ats_boards.json`, top-level
+`ats_companies`, and any previously stored by discovery. The shipped list was
+selected on 2026-12-27 from the open dataset published by
+[job-board-aggregator](https://github.com/Riley-Dorrington/job-board-aggregator)
+(CC BY-NC 4.0, non-commercial use), with names from
+[ats-job-boards](https://github.com/storesignalhq/ats-job-boards) (CC BY 4.0).
+
+Boards are polled eight at a time with `If-None-Match`. Versions are saved in
+`runtime_state` only after the returned jobs are stored, so an interrupted run
+rereads them. Only engineering titles are kept. The source's result count is the
+number of boards read. It is reported as degraded only when more than a tenth of
+the boards fail.
+
+Greenhouse lists omit descriptions; `enrich.py` reads them for promising jobs, as
+it does for LinkedIn, when `scraping.fetch_descriptions` is on.
 
 Supported providers:
 
@@ -136,6 +163,25 @@ Unknown providers are logged and skipped. Individual companies are isolated;
 a missing board or failed company request does not stop the remaining targets.
 Results older than `max_posting_age_days` are filtered where the provider
 supplies a parseable date.
+
+## Mail alerts
+
+The `mail_alerts` adapter, on since 27 December 2026, reads at most 100 oldest fresh messages from allowlisted LinkedIn, Naukri, Indeed, Instahyre, Cutshort, Hirist, Foundit, and Wellfound senders, using readonly `INBOX`, `BODY.PEEK`, and a 2 MiB per-message limit. It rechecks each parsed sender domain, requires Gmail's own DMARC pass for that domain, accepts only HTTPS job links on the same fixed domain allowlist, and unwraps tracking query values locally without following them. Mailbox UID and UIDVALIDITY state is committed only after returned jobs reach the normal storage boundary, so an interrupted run rereads them.
+
+Three kinds of message are used:
+
+- **Job alerts** (LinkedIn cards and direct links): title, company, and place.
+- **Naukri invites** ("Job | title in city"): the whole description is in the
+  mail, so normal matching decides. The stored link opens the mail in Gmail,
+  because Naukri's own links can sign the owner in.
+- **Replies** (subjects such as "RE:", "shortlisted", "questionnaire", "new
+  message"): Telegram messages list the subjects with Gmail links, six to a
+  message. Message text is never stored or sent. If Telegram fails, the next
+  run sends them all again.
+
+Two replies can be missed: one in a mail over 2 MiB (the run records the
+skipped mail as a source error), and one that arrives while the reader is off
+for longer than `max_posting_age_days`.
 
 ## ATS discovery
 

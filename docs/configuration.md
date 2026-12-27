@@ -36,8 +36,28 @@ from `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` after `.env` is loaded.
 | `cache_path` | path | `data/resume_profile.json` | Derived profile cache. |
 
 Every configured PDF must exist. A changed file hash or profile format version
-rebuilds the cache. Skill extraction uses a fixed vocabulary in
-`resume_profile.py`; it is not a general resume parser.
+rebuilds the cache. Skill extraction uses the shared taxonomy in
+`job_radar/skills.py`; it is not a general resume parser.
+
+### `resume_tailoring`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Build a per-job resume from verified facts when a packet is prepared. |
+| `facts_path` | path | `resumes/facts.yaml` | Private verified-facts file; `JOB_RADAR_RESUME_FACTS_PATH` overrides it. |
+| `output_path` | path | `data/tailored-resumes` | Owner-only, content-addressed tailored PDFs and check reports. |
+| `page_size` | `A4` or `Letter` | `A4` | PDF page size. |
+| `max_pages` | int | `2` | More pages is a blocking check failure. |
+| `min_bullets_per_role` / `max_bullets_per_role` | int | `2` / `4` | Verified bullets kept per role. |
+| `max_projects` | int | `2` | Most relevant projects kept. |
+| `max_skills` | int | `14` | Skills listed, job-required ones first. |
+| `max_keyword_mentions` | int | `3` | Times one job keyword may appear before extra bullets are skipped. |
+
+Start from `docs/resume-facts.example.yaml`. Only items with `verified: true`
+are used. Check the file with `.venv/bin/python -m job_radar.resume_builder
+--lint`, and preview one job with `--job <job_id>`. When enabled and the facts
+file is missing or invalid, preparing a packet fails with that reason instead of
+silently falling back to the static resume.
 
 ### `scraping`
 
@@ -57,6 +77,7 @@ rebuilds the cache. Skill extraction uses a fixed vocabulary in
 | `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
 | `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
 | `maximum_required_years` | integer | `5` | Hard exclusion when detected experience exceeds this value. |
+| `years_of_experience` | integer | `0` | Owner's experience; shipped config uses `3`. For a range `a-b years`, use `a` when `a <= years_of_experience`, otherwise `b`. |
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
@@ -65,7 +86,11 @@ rebuilds the cache. Skill extraction uses a fixed vocabulary in
 | `allow_relocation` | boolean | `false` | Accept foreign on-site or hybrid listings only when the title, location, or description explicitly offers relocation or visa sponsorship. |
 | `excluded_seniority_title_terms` | list | built-in seniority list | Hard title exclusions evaluated first. |
 | `excluded_title_terms` | list | empty | Additional hard, token-aware title exclusions. |
+| `other_stack_title_terms` | list | empty | Hard title exclusions for another stack (`other stack: <term>`). A mixed title is kept when it also names `python` or `go`/`golang` and the resume profile actually has that skill. |
 | `seniority_penalty_terms` | list | empty | First matching term subtracts two points when not already hard-excluded. |
+
+A title with no target role and no resume-profile skill is excluded as
+`off-target title` before skill-only scoring.
 
 Hard exclusions always win, even when deterministic or semantic scores are
 high. See [Architecture](architecture.md) for lifecycle order.
@@ -88,8 +113,8 @@ high. See [Architecture](architecture.md) for lifecycle order.
 
 The production configuration uses two LinkedIn variants: an unbounded global
 remote search and a global hybrid/relocation search. A null `location` leaves
-the provider location unbounded. Naukri remains the India-focused always-run
-feed because its upstream API is India-specific. Job Radar still rejects a
+the provider location unbounded. The `market_intelligence` searches cover India.
+Job Radar still rejects a
 remote job that explicitly restricts work to a country outside
 `matching.allowed_countries`; global discovery is not a claim of work
 authorization.
@@ -121,7 +146,10 @@ Indeed requires `country_indeed`. It must not combine `hours_old` with both
 | `sources.<name>.interval_hours` | number | `6` | Minimum interval between persisted attempts. |
 
 Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `ats_apis`,
-and `discovery`. Source-specific keys are documented in [Sources](sources.md).
+`himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `mail_alerts`, and
+`discovery`. Source-specific keys are documented in [Sources](sources.md).
+
+`mail_alerts` is enabled in the shipped configuration with a 0.4-hour interval and reuses `JOB_RADAR_SMTP_USER` and `JOB_RADAR_SMTP_PASSWORD` for IMAP login. `JOB_RADAR_IMAP_HOST` defaults to `imap.gmail.com`; the connection always uses TLS port 993.
 
 ### `ats_companies[]`
 
@@ -142,7 +170,7 @@ Discovered companies are merged with this list at run time.
 | `enabled` | `false` | Persist all evaluated jobs and run the independent market sample. |
 | `interval_hours` | `6` | Minimum interval between market sampling attempts. |
 | `searches_per_run` | `2` | Rotating backend/platform role searches per due attempt. |
-| `site_name` | `[linkedin, naukri]` | Providers used for independent India sampling. |
+| `site_name` | `[linkedin, naukri]` | Production uses `[linkedin]`. Providers used for independent India sampling. |
 | `retention_days` | `180` | Detailed sighting retention; canonical jobs remain. |
 
 `workflow.daily_capacity` defaults to eight decisions and
@@ -150,8 +178,8 @@ Discovered companies are merged with this list at run time.
 
 `notifications.mode` is `digest_urgent` by default. The daily digest uses
 `digest_hour: 9` and `timezone: Asia/Kolkata`; immediate delivery additionally
-requires a direct source, complete description, country eligibility, a posting
-age of at most 24 hours, and `urgent_priority` (default 75).
+requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 50). At most
+`matching.max_alerts_per_run` are sent per run.
 
 Telegram job cards include fit score, action priority, match reasons, source,
 posting age, and experience when available. Their inline actions are backed by
@@ -160,10 +188,10 @@ the same triage/application state as the local UI. `/help`, `/today`, and
 while `/saved` reads jobs whose triage decision is `save`. Telegram link
 previews are disabled for Job Radar messages to keep cards readable on mobile.
 
-JobSpy provider pages advance independently for each search and provider. The
-next page offset is persisted in `runtime_state`, so repeated LinkedIn runs do
-not keep requesting only the same first result page. Empty pages reset that
-search to the first page for the next successful attempt.
+JobSpy searches always read the newest page. `hours_old` is a ceiling: each search
+looks back only to its last success. `scraping.fetch_descriptions` (default
+`false`, production `true`) reads full text for promising LinkedIn and Greenhouse
+jobs before the final match.
 
 ## Applications, monitoring, backups, and semantic scoring
 
@@ -188,10 +216,30 @@ approved packets may still be consumed by the worker in `review_required` mode.
 | `minimum_opportunity_score` | `60` | Minimum 0-100 quality score. |
 | `max_queued_per_run` | `3` | Maximum new automatic queue entries per scrape. |
 | `allowed_sources` | empty | Exact source allowlist; empty permits all sources. |
-| `webhook_timeout_seconds` | `60` | Private submission backend timeout. |
+| `backend` | `playwright` | `playwright` for the allowlisted Greenhouse browser workflow or `webhook` for the legacy private backend. |
+| `webhook_timeout_seconds` | `60` | Private webhook backend timeout. |
 | `max_attempts` | `4` | Attempts before a retryable item becomes failed. |
 | `retry_base_minutes` | `15` | Exponential retry base interval. |
 | `lease_minutes` | `30` | Processing lease before abandoned work is reclaimed. |
+
+`applications.playwright` controls the first browser workflow. It does not
+enable automatic eligibility queueing while `submission_mode` remains
+`review_required`; an explicitly approved packet may still be processed by the
+worker. The default exact host allowlist is `boards.greenhouse.io` and
+`job-boards.greenhouse.io`. Selectors and the confirmation selector are
+configurable, but unknown visible required form fields are never guessed or
+auto-filled.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `headless` | `true` | Run Chromium without a visible window. |
+| `browser` | `chromium` | Playwright browser type. |
+| `timeout_ms` | `30000` | Navigation and form-action timeout. |
+| `evidence_path` | `data/application-evidence` | Owner-only screenshot/trace root. |
+| `allowed_hosts` | Greenhouse public hosts | Exact HTTPS hosts eligible for browser submission. |
+| `selectors` | Greenhouse selectors | Standard field and submit-control selectors. |
+| `confirmation_selector` | `#application_confirmation` | Positive DOM confirmation signal. |
+| `confirmation_url_fragments` | `[confirmation]` | Additional positive URL fragments. |
 
 ### `monitoring`
 
@@ -235,6 +283,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_DATABASE_PATH` | `data/jobs.db` | SQLite consumers. Read when their modules are imported. |
 | `JOB_RADAR_LOCK_PATH` | `data/job-radar.lock` | Single-instance lock. |
 | `JOB_RADAR_RESUME_PATHS` | none | Comma-separated override for `resume.paths`. |
+| `JOB_RADAR_RESUME_FACTS_PATH` | none | Private override for `resume_tailoring.facts_path`. |
 | `JOB_RADAR_DOCUMENTS_PATH` | `data/documents` | Writable source-file storage for UI-managed documents. |
 | `JOB_RADAR_TESSERACT_CMD` | auto-detected | Optional Tesseract executable path for scanned document OCR. |
 | `JOB_RADAR_UI_TOKEN` | empty | Bearer token for UI API routes; required for non-loopback binds. |
@@ -244,8 +293,17 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_BACKUP_PATH` | `data/backups` | Docker scheduler backup destination. |
 | `JOB_RADAR_BACKUP_RETENTION_DAYS` | `14` | Docker backup retention. |
 | `JOB_RADAR_SQLITE_WAL` | `1` | Set to `0` to skip requesting SQLite WAL mode. |
-| `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Private application backend. Empty items become `needs_review`. |
+| `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Legacy private backend; used only when `backend: webhook`. |
 | `JOB_RADAR_APPLICATION_WEBHOOK_SECRET` | empty | Optional HMAC-SHA256 signing secret. |
+| `JOB_RADAR_APPLICATION_FULL_NAME` | empty | Required candidate name for Playwright; keep in `.env`. |
+| `JOB_RADAR_SMTP_USER` / `JOB_RADAR_SMTP_PASSWORD` | empty | SMTP account for alert email; email is off without both. |
+| `JOB_RADAR_EMAIL_TO` / `JOB_RADAR_SMTP_HOST` | SMTP user / `smtp.gmail.com` | Alert recipient and TLS (port 465) server. |
+| `JOB_RADAR_IMAP_HOST` | `imap.gmail.com` | Readonly job-alert mailbox import over TLS port 993. |
+| `JOB_RADAR_APPLICATION_EMAIL` | empty | Required candidate email for Playwright; keep in `.env`. |
+| `JOB_RADAR_APPLICATION_PHONE` | empty | Optional phone value when the form exposes it. |
+| `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the first existing `resume.paths` entry. |
+| `JOB_RADAR_APPLICATION_STORAGE_STATE` | empty | Optional private Playwright storage state. |
+| `JOB_RADAR_APPLICATION_EVIDENCE_PATH` | config value | Optional private artifact-root override. |
 | `JOB_RADAR_APPLICATION_POLL_SECONDS` | `30` | Application worker idle poll interval. |
 | `GOOGLE_CSE_KEY` / `GOOGLE_CSE_ID` | empty | Optional Google Programmable Search credentials for reliable ATS discovery. |
 

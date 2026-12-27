@@ -28,8 +28,8 @@ SQLite's backup API and produces a consistent database image.
 | `feedback_events` | Append-only feedback history with source, score, reasons, and company snapshot. |
 | `applications` | Current application state, contact time, notes, dates, document versions, and job-description snapshot. |
 | `application_events` | Append-only application creation, contact, status, and detail-change history. |
-| `application_queue` | Durable job outbox with priority, lease, retry, status, and external submission ID. |
-| `application_attempts` | Append-only worker submission attempts and backend responses. |
+| `application_queue` | Durable job outbox with priority, lease, retry, status, external submission ID, and the pre-click `submission_started_at` fence. |
+| `application_attempts` | One durable record per claimed attempt, including safe message, screenshot/trace relative paths, and an opaque redacted error reference. |
 | `market_jobs` | Canonical evaluated listings, eligibility, role family, quality, and action priority. |
 | `job_sightings` | Per-run/search observations retained for 180 days by default. |
 | `job_requirements` | Versioned local skill/requirement extraction with evidence excerpts. |
@@ -51,6 +51,12 @@ SQLite's backup API and produces a consistent database image.
 Most timestamps are stored as UTC ISO-8601 strings. A few SQLite-generated
 timestamps use SQLite's UTC `CURRENT_TIMESTAMP` representation. Consumers must
 accept both forms.
+
+Browser evidence is written under the configured application evidence root with
+owner-only directory/file permissions. Paths stored in `application_attempts`
+are relative to that root; raw page text, cookies, headers, credentials, and
+resume content are not stored in SQLite error fields. Evidence is intentionally
+sensitive and should be retained only as long as needed for troubleshooting.
 
 ## Job identity
 
@@ -118,6 +124,24 @@ Before any destructive or non-additive schema change:
 2. add a forward migration with a repeatable test from a legacy schema;
 3. document compatibility and rollback limitations;
 4. update this table reference and the documentation change log.
+
+Schema version 10 adds only nullable application queue/attempt metadata, so
+existing queue rows remain compatible. Each processing lease has an opaque
+`claim_token`; late workers cannot finalize a row after that token is reclaimed.
+A processing row with a non-null `submission_started_at` is treated as an
+uncertain browser side effect after lease expiry and moves to `needs_review`
+rather than retrying automatically.
+
+Schema version 11 adds nullable `application_packets.resume_hash`: the SHA-256
+of the one resume file the packet cites as evidence and the browser backend may
+upload. Existing packets keep a null hash, cannot be approved until they are
+prepared again, and fail closed to `needs_review` in the browser backend. The
+change is additive; rolling back to older code simply ignores the column.
+
+Schema version 12 adds nullable `application_packets.resume_path` (the pinned
+file, such as a tailored PDF) and `resume_checks` (JSON with blocking `errors`,
+`warnings`, and job-skill `coverage`). Both are additive; older packets read
+them as empty.
 
 ## Backup
 

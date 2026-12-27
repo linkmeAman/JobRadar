@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from job_radar import dedupe, market
 
@@ -55,6 +56,48 @@ class MarketTests(unittest.TestCase):
         self.assertNotIn("gcp", terms)
         self.assertTrue(all(item["extractor_version"] == market.EXTRACTOR_VERSION for item in requirements))
 
+    def test_requirement_type_stays_within_its_clause_and_section(self) -> None:
+        requirements = market.extract_requirements(
+            "You will go above and beyond and react quickly to customers. "
+            "Experience with Python is a plus. Built in Go.\n"
+            "Requirements:\n- Kubernetes\n- Golang services\n"
+            "Nice to have:\n- Kafka\n- REST APIs\n"
+        )
+        terms = {item["normalized_term"]: item["requirement_type"] for item in requirements}
+
+        self.assertEqual(terms["python"], "preferred")
+        self.assertEqual(terms["go"], "required")
+        self.assertEqual(terms["kubernetes"], "required")
+        self.assertEqual(terms["kafka"], "preferred")
+        self.assertEqual(terms["rest api"], "preferred")
+        self.assertNotIn("react", terms)
+
+    def test_everyday_words_are_not_technology_terms(self) -> None:
+        for text in ("go-live", "Go above", "Pokemon go", "react to alerts", "React to alerts"):
+            with self.subTest(text=text):
+                self.assertIsNone(market.term_pattern("go").search(text))
+                self.assertIsNone(market.term_pattern("react").search(text))
+        self.assertIsNotNone(market.term_pattern("go").search("APIs in Go, Python"))
+        self.assertIsNotNone(market.term_pattern("react").search("Using React and Redux"))
+        self.assertIsNone(market.term_pattern("docker").search("Ran containers"))
+        self.assertEqual(market.display_name("ci/cd"), "CI/CD")
+
+    def test_extraction_uses_the_shared_skill_taxonomy(self) -> None:
+        requirements = market.extract_requirements(
+            "Required: PHP, Next.js and Nginx. "
+            "Nice to have: WebSockets and role-based access control. "
+            "You will own the go-live. " * 2
+        )
+        terms = {item["normalized_term"]: item for item in requirements}
+
+        self.assertEqual(market.EXTRACTOR_VERSION, 3)
+        self.assertEqual(terms["php"]["category"], "language")
+        self.assertEqual(terms["next.js"]["requirement_type"], "required")
+        self.assertEqual(terms["nginx"]["category"], "infrastructure")
+        self.assertEqual(terms["websocket"]["requirement_type"], "preferred")
+        self.assertEqual(terms["rbac"]["category"], "security")
+        self.assertNotIn("go", terms)
+
     def test_persists_all_jobs_sightings_and_company_bounded_today(self) -> None:
         jobs = self._jobs(10)
         dedupe.filter_new(jobs)
@@ -100,17 +143,38 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(market.prune_sightings(180, force=True), 1)
         self.assertEqual(market.prune_sightings(180), 0)
 
-    def test_digest_and_urgent_claims_are_restart_safe(self) -> None:
+    def test_new_title_only_linkedin_match_is_alerted_at_the_shipped_threshold(self) -> None:
+        config = yaml.safe_load(
+            (Path(__file__).parents[1] / "config.yaml").read_text(encoding="utf-8")
+        )
+        now = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
+        jobs = market.add_action_scores(
+            pd.DataFrame(
+                [
+                    {
+                        "title": "Backend Engineer",
+                        "site": "linkedin",
+                        "match_score": 8,
+                        "country_eligible": True,
+                        "date_posted": "2026-08-22T02:30:00+00:00",
+                    }
+                ]
+            ),
+            now=now,
+        )
+        urgent = market.urgent_jobs(
+            jobs, config["notifications"]["urgent_priority"], now=now
+        )
+        self.assertEqual(len(urgent), 1)
+
+    def test_digest_is_sent_once_a_day_and_counts_the_rest(self) -> None:
         before = datetime(2026, 8, 22, 3, 29, tzinfo=timezone.utc)
         due = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
         self.assertFalse(market.digest_due(now=before))
         self.assertTrue(market.digest_due(now=due))
         market.mark_digest_sent(now=due)
         self.assertFalse(market.digest_due(now=due))
-        self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
-        self.assertEqual(market.claim_urgent(["one", "two"]), set())
-        market.release_urgent(["one", "two"])
-        self.assertEqual(market.claim_urgent(["one", "two"]), {"one", "two"})
+        self.assertIn("7 more", market.format_digest([], 0, "", more=7))
 
     def test_pending_today_excludes_already_delivered_jobs(self) -> None:
         jobs = self._jobs(1)
@@ -145,8 +209,38 @@ class MarketTests(unittest.TestCase):
     def test_urgent_requires_every_quality_condition(self) -> None:
         jobs = self._jobs()
         self.assertEqual(len(market.urgent_jobs(jobs, 75)), 1)
-        jobs.loc[0, "description"] = None
+        jobs.loc[0, "country_eligible"] = False
         self.assertTrue(market.urgent_jobs(jobs, 75).empty)
+
+    def test_fresh_linkedin_match_alerts_immediately(self) -> None:
+        jobs = self._jobs(1)
+        jobs["site"] = "linkedin"
+        jobs = market.add_action_scores(jobs)
+        self.assertEqual(len(market.urgent_jobs(jobs, 60)), 1)
+        stale = datetime.now(timezone.utc) - timedelta(days=2)
+        jobs["date_posted"] = stale.isoformat()
+        self.assertTrue(market.urgent_jobs(jobs, 60).empty)
+
+    def test_inbox_is_newest_first_and_hides_old_jobs(self) -> None:
+        jobs = self._jobs(2)
+        now = datetime.now(timezone.utc)
+        market.persist_evaluated(jobs.iloc[[0]], 1, now=now - timedelta(days=9))
+        market.persist_evaluated(jobs.iloc[[1]], 2, now=now)
+        self.assertEqual(len(market.today()), 2)
+        recent = market.today(50, newest_first=True, max_age_days=7)
+        self.assertEqual([job["job_url"][-1] for job in recent], ["1"])
+
+    def test_newest_first_follows_posting_time_not_discovery(self) -> None:
+        jobs = self._jobs(2)
+        now = datetime.now(timezone.utc)
+        jobs["date_posted"] = [
+            (now - timedelta(days=3)).isoformat(),
+            (now - timedelta(hours=1)).isoformat(),
+        ]
+        market.persist_evaluated(jobs.iloc[[1]], 1, now=now - timedelta(hours=1))
+        market.persist_evaluated(jobs.iloc[[0]], 2, now=now)
+        found = market.today(50, newest_first=True)
+        self.assertEqual([job["job_url"][-1] for job in found], ["1", "0"])
 
     def test_legacy_backfill_is_idempotent(self) -> None:
         jobs = self._jobs()
@@ -158,3 +252,88 @@ class MarketTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM market_jobs").fetchone()[0], 1)
         finally:
             connection.close()
+
+    def test_nan_description_is_stored_as_null(self) -> None:
+        jobs = self._jobs(1)
+        jobs["description"] = float("nan")
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            row = connection.execute(
+                "SELECT description, description_complete FROM market_jobs"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNone(row[0])
+        self.assertEqual(row[1], 0)
+
+    def test_pending_urgent_limits_company_and_keeps_surplus_pending(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(5)
+        jobs["company"] = "Acme"
+        jobs["date_posted"] = (now - timedelta(hours=1)).isoformat()
+        jobs["action_priority"] = [90, 80, 70, 60, 50]
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1, now=now)
+
+        urgent = market.pending_urgent_jobs(50, company_limit=2, now=now)
+
+        self.assertEqual(len(urgent), 2)
+        self.assertEqual(list(urgent["action_priority"]), [90, 80])
+        self.assertEqual(len(market.pending_urgent_jobs(50, now=now)), 2)
+        self.assertEqual(
+            len(market.pending_urgent_jobs(50, company_limit=4, now=now)), 4
+        )
+
+    def test_pending_urgent_does_not_limit_jobs_without_company(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(4)
+        jobs["company"] = None
+        jobs["date_posted"] = (now - timedelta(hours=1)).isoformat()
+        jobs["action_priority"] = [90, 80, 70, 60]
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1, now=now)
+
+        self.assertEqual(
+            len(market.pending_urgent_jobs(50, company_limit=1, now=now)), 4
+        )
+
+    def test_pending_urgent_counts_recent_company_notifications(self) -> None:
+        now = datetime.now(timezone.utc)
+        jobs = self._jobs(4)
+        jobs["company"] = "Acme"
+        jobs["date_posted"] = (now - timedelta(hours=1)).isoformat()
+        jobs["action_priority"] = [90, 80, 70, 60]
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1, now=now)
+        job_ids = [dedupe.job_id_for(row) for _, row in jobs.iterrows()]
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            with connection:
+                for job_id in job_ids[:2]:
+                    connection.execute(
+                        "UPDATE seen_jobs SET notified_at=? WHERE job_id=?",
+                        ((now - timedelta(hours=1)).isoformat(), job_id),
+                    )
+        finally:
+            connection.close()
+
+        self.assertTrue(market.pending_urgent_jobs(50, company_limit=2, now=now).empty)
+        remaining = market.pending_urgent_jobs(50, company_limit=3, now=now)
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(int(remaining.iloc[0]["action_priority"]), 70)
+
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            with connection:
+                for job_id in job_ids[:2]:
+                    connection.execute(
+                        "UPDATE seen_jobs SET notified_at=? WHERE job_id=?",
+                        ((now - timedelta(hours=25)).isoformat(), job_id),
+                    )
+        finally:
+            connection.close()
+        self.assertEqual(
+            len(market.pending_urgent_jobs(50, company_limit=2, now=now)), 2
+        )

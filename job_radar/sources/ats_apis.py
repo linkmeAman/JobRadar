@@ -2,18 +2,68 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import requests
 
 from . import is_within_window
-from .common import bounded_json, frame, infer_remote_restriction, validate_slug
+from .common import bounded_json, frame, remote_restriction, validate_slug
 
 logger = logging.getLogger(__name__)
+
+BOARDS_PATH = Path(__file__).with_name("ats_boards.json")
+ETAG_KEY = "ats_etags"
+# Lever and Ashby include every description, so large employers exceed the default.
+MAX_BOARD_BYTES = 20 * 1024 * 1024
+_TECH_TITLE = re.compile(
+    r"\b(engineer|developer|programmer|backend|back-end|sde|sre|devops|python|golang)",
+    re.IGNORECASE,
+)
+# Board versions seen by the last run and not yet committed. main commits them
+# only after the jobs are stored, so a crashed run rereads those boards.
+_etags: dict[str, str] = {}
+
+
+def _get_board(
+    url: str, session: requests.Session, timeout: int
+) -> Any:
+    """Return a board's JSON, or None when it is missing or unchanged."""
+    headers = {"If-None-Match": _etags[url]} if url in _etags else {}
+    response = session.get(url, headers=headers, timeout=timeout)
+    if response.status_code == 404:
+        logger.warning("ATS board not found: %s", url)
+        return None
+    if response.status_code == 304:
+        return None
+    response.raise_for_status()
+    data = bounded_json(response, max_bytes=MAX_BOARD_BYTES)
+    # Remember the version only after it parsed, or a bad read would be skipped.
+    etag = getattr(response, "headers", {}).get("ETag")
+    if etag:
+        _etags[url] = etag
+    return data or {}
+
+
+def commit_etags(unfinished_urls: Sequence[str] = ()) -> None:
+    """Persist board versions once the jobs they returned are safely stored.
+
+    A board with an unfinished job is forgotten, so the next run reads it again.
+    """
+    from .. import scrape_state
+
+    for url in list(_etags):
+        if any(job_url.startswith(f"{url}/") for job_url in unfinished_urls):
+            del _etags[url]
+    if _etags:
+        scrape_state.set_runtime_value(ETAG_KEY, json.dumps(_etags))
 
 
 def fetch_greenhouse(
@@ -27,14 +77,11 @@ def fetch_greenhouse(
     if not slug or not slug.strip():
         return []
     normalized_slug = validate_slug(slug)
-    url = f"https://boards-api.greenhouse.io/v1/boards/{normalized_slug}/jobs?content=true"
+    url = f"https://boards-api.greenhouse.io/v1/boards/{normalized_slug}/jobs"
     try:
-        response = session.get(url, timeout=timeout)
-        if response.status_code == 404:
-            logger.warning("Greenhouse board not found for slug=%s", slug)
+        data = _get_board(url, session, timeout)
+        if data is None:
             return []
-        response.raise_for_status()
-        data = bounded_json(response) or {}
     except Exception as exc:
         raise RuntimeError(
             f"Greenhouse fetch failed for slug={normalized_slug}: {exc}"
@@ -45,7 +92,7 @@ def fetch_greenhouse(
     rows: list[dict[str, Any]] = []
 
     for item in jobs_data:
-        date_posted = item.get("updated_at") or item.get("first_published_at")
+        date_posted = item.get("first_published") or item.get("updated_at")
         if not is_within_window(date_posted, max_age_days):
             continue
 
@@ -73,12 +120,14 @@ def fetch_greenhouse(
                 "title": title,
                 "company": company,
                 "city": location_str or None,
+                "location": location_str or None,
                 "state": None,
                 "country": None,
                 "job_url": job_url,
-                "description": content[:12000] if content else title,
+                "description": content[:12000] or None,
+                "detail_url": f"{url}/{int(item['id'])}",
                 "is_remote": is_remote,
-                "remote_restriction": infer_remote_restriction(location_str),
+                "remote_restriction": remote_restriction(location_str),
                 "site": "ats:greenhouse",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -102,12 +151,9 @@ def fetch_lever(
     normalized_slug = validate_slug(slug)
     url = f"https://api.lever.co/v0/postings/{normalized_slug}?mode=json"
     try:
-        response = session.get(url, timeout=timeout)
-        if response.status_code == 404:
-            logger.warning("Lever postings not found for slug=%s", slug)
+        data = _get_board(url, session, timeout)
+        if data is None:
             return []
-        response.raise_for_status()
-        data = bounded_json(response)
         if not isinstance(data, list):
             data = []
     except Exception as exc:
@@ -140,9 +186,14 @@ def fetch_lever(
 
         job_url = str(item.get("hostedUrl", "")).strip()
         categories = item.get("categories") or {}
-        location_str = (
-            categories.get("location") if isinstance(categories, dict) else ""
-        ) or ""
+        if not isinstance(categories, dict):
+            categories = {}
+        location_str = "; ".join(
+            str(value)
+            for value in categories.get("allLocations")
+            or [categories.get("location")]
+            if value
+        )
         workplace_type = str(item.get("workplaceType") or "").lower()
 
         is_remote = workplace_type == "remote" or bool(
@@ -159,12 +210,13 @@ def fetch_lever(
                 "title": title,
                 "company": company,
                 "city": location_str or None,
+                "location": location_str or None,
                 "state": None,
                 "country": None,
                 "job_url": job_url,
                 "description": desc[:12000] if desc else title,
                 "is_remote": is_remote,
-                "remote_restriction": infer_remote_restriction(location_str),
+                "remote_restriction": remote_restriction(location_str),
                 "site": "ats:lever",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -188,12 +240,9 @@ def fetch_ashby(
     normalized_slug = validate_slug(slug)
     url = f"https://api.ashbyhq.com/posting-api/job-board/{normalized_slug}"
     try:
-        response = session.get(url, timeout=timeout)
-        if response.status_code == 404:
-            logger.warning("Ashby board not found for slug=%s", slug)
+        data = _get_board(url, session, timeout)
+        if data is None:
             return []
-        response.raise_for_status()
-        data = bounded_json(response) or {}
     except Exception as exc:
         raise RuntimeError(
             f"Ashby fetch failed for slug={normalized_slug}: {exc}"
@@ -213,12 +262,21 @@ def fetch_ashby(
             continue
 
         job_url = str(item.get("jobUrl", "")).strip()
-        location_str = str(
-            item.get("locationName") or item.get("location") or ""
-        ).strip()
-        is_remote_flag = item.get("isRemote")
+        location_str = "; ".join(
+            str(value)
+            for value in (
+                item.get("locationName") or item.get("location"),
+                *(
+                    place.get("location")
+                    for place in item.get("secondaryLocations") or []
+                ),
+            )
+            if value
+        )
+        # Ashby sets isRemote for hybrid roles too; workplaceType is precise.
+        workplace = str(item.get("workplaceType") or "").lower()
         is_remote = bool(
-            is_remote_flag
+            (workplace == "remote" if workplace else item.get("isRemote"))
             or re.search(r"\bremote\b", location_str, re.IGNORECASE)
             or re.search(r"\bremote\b", title, re.IGNORECASE)
         )
@@ -232,12 +290,13 @@ def fetch_ashby(
                 "title": title,
                 "company": company,
                 "city": location_str or None,
+                "location": location_str or None,
                 "state": None,
                 "country": None,
                 "job_url": job_url,
                 "description": desc[:12000] if desc else title,
                 "is_remote": is_remote,
-                "remote_restriction": infer_remote_restriction(location_str),
+                "remote_restriction": remote_restriction(location_str),
                 "site": "ats:ashby",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -261,14 +320,9 @@ def fetch_smartrecruiters(
     normalized_slug = validate_slug(slug)
     url = f"https://api.smartrecruiters.com/v1/companies/{normalized_slug}/postings"
     try:
-        response = session.get(url, timeout=timeout)
-        if response.status_code == 404:
-            logger.warning(
-                "SmartRecruiters company not found for slug=%s", slug
-            )
+        data = _get_board(url, session, timeout)
+        if data is None:
             return []
-        response.raise_for_status()
-        data = bounded_json(response) or {}
     except Exception as exc:
         raise RuntimeError(
             f"SmartRecruiters fetch failed for slug={normalized_slug}: {exc}"
@@ -323,12 +377,13 @@ def fetch_smartrecruiters(
                 "title": title,
                 "company": company,
                 "city": city,
+                "location": location_text or None,
                 "state": None,
                 "country": country,
                 "job_url": job_url,
                 "description": f"{title} at {company}",
                 "is_remote": is_remote,
-                "remote_restriction": infer_remote_restriction(location_text),
+                "remote_restriction": remote_restriction(location_text),
                 "site": "ats:smartrecruiters",
                 "date_posted": date_posted,
                 "min_amount": None,
@@ -357,51 +412,66 @@ def scrape(
     if configured_companies is None:
         configured_companies = settings.get("companies", [])
     companies = [dict(item) for item in configured_companies]
+    companies += [
+        {"provider": provider, "slug": slug, "name": name}
+        for provider, slug, name in json.loads(BOARDS_PATH.read_text(encoding="utf-8"))
+    ]
     max_age_days = int(settings.get("max_posting_age_days", 14))
 
     try:
         from .. import scrape_state
 
-        discovered = scrape_state.get_discovered_companies()
-        for item in discovered:
-            if not any(
-                c.get("provider") == item.get("provider")
-                and c.get("slug") == item.get("slug")
-                for c in companies
-            ):
-                companies.append(item)
+        companies += scrape_state.get_discovered_companies()
+        _etags.clear()
+        _etags.update(
+            json.loads(scrape_state.get_runtime_value(ETAG_KEY) or "{}")
+        )
     except Exception as exc:
-        logger.warning("Could not load discovered companies from DB: %s", exc)
+        logger.warning("Could not load saved ATS state: %s", exc)
+    unique = {
+        (str(item.get("provider", "")).lower(), str(item.get("slug", "")).lower()): item
+        for item in reversed(companies)
+    }
 
-    rows: list[dict[str, Any]] = []
-    errors: list[str] = []
-    successful_fetches = 0
-    for company in companies:
-        provider = str(company.get("provider", "")).lower()
-        slug = str(company.get("slug", "")).strip()
-        name = company.get("name")
-        fetcher = FETCHERS.get(provider)
-        if not fetcher:
-            logger.warning("Unsupported ATS provider: %s", provider)
-            continue
+    limited: set[str] = set()
+
+    def fetch(item: tuple[tuple[str, str], dict[str, Any]]) -> Any:
+        (provider, slug), company = item
+        if provider in limited:
+            return f"{provider}/{slug}: skipped after a rate limit"
         try:
-            company_jobs = fetcher(
+            return FETCHERS[provider](
                 slug,
                 session=session,
                 timeout=timeout,
                 max_age_days=max_age_days,
-                company_name=name,
+                company_name=company.get("name"),
             )
-            successful_fetches += 1
-            rows.extend(company_jobs)
         except Exception as exc:
-            message = f"{provider}/{slug}: {type(exc).__name__}: {exc}"
-            errors.append(message)
-            logger.warning("ATS company fetch failed: %s", message)
+            logger.warning("ATS company fetch failed: %s/%s: %s", provider, slug, exc)
+            response = getattr(exc.__cause__ or exc, "response", None)
+            if getattr(response, "status_code", None) == 429:
+                limited.add(provider)
+            return f"{provider}/{slug}: {type(exc).__name__}: {exc}"
 
-    if errors and successful_fetches == 0:
-        raise RuntimeError("; ".join(errors))
-    result = frame(rows)
-    if errors:
-        result.attrs["source_errors"] = errors
-    return result
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results = list(
+            executor.map(fetch, [item for item in unique.items() if item[0][0] in FETCHERS])
+        )
+    errors = [result for result in results if isinstance(result, str)]
+    if errors and len(errors) == len(results):
+        raise RuntimeError("; ".join(errors)[:500])
+    rows = [
+        row
+        for result in results
+        if not isinstance(result, str)
+        for row in result
+        if _TECH_TITLE.search(row["title"])
+    ]
+    frame_rows = frame(rows)
+    # A few dead boards among hundreds are normal; many failures are an outage.
+    if len(errors) > max(1, len(results) // 10):
+        frame_rows.attrs["source_errors"] = errors[:20]
+    # Unchanged boards return no rows, so report boards read, not jobs found.
+    frame_rows.attrs["checked"] = len(results) - len(errors)
+    return frame_rows

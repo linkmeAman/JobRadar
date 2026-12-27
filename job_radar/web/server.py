@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import logging
@@ -25,10 +26,14 @@ from .. import (
     auto_apply,
     dedupe,
     document_library,
+    emailer,
     environment,
     funnel,
     main,
     market,
+    outreach,
+    resume_builder,
+    resume_profile,
     storage,
 )
 
@@ -90,6 +95,10 @@ def _health() -> dict[str, Any]:
                 FROM scrape_runs ORDER BY run_id DESC LIMIT 1
                 """
             ).fetchone()
+            completed = connection.execute(
+                """SELECT completed_at FROM scrape_runs WHERE status = 'completed'
+                   ORDER BY run_id DESC LIMIT 1"""
+            ).fetchone()
             degraded = _rows_as_dicts(
                 connection.execute(
                     """
@@ -115,6 +124,8 @@ def _health() -> dict[str, Any]:
                 if last_run
                 else None
             ),
+            "last_completed_at": completed[0] if completed else None,
+            "email_configured": emailer.configured(),
             "degraded_providers": degraded,
         }
     except sqlite3.Error as exc:
@@ -124,6 +135,33 @@ def _health() -> dict[str, Any]:
 def _rows_as_dicts(cursor: sqlite3.Cursor) -> list[dict[str, Any]]:
     columns = [description[0] for description in cursor.description or []]
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+
+def _packet_resume(packet_id: str) -> tuple[str, bytes]:
+    """Return the exact resume a packet pins, refusing any other file."""
+    packet = application_packets.get_packet(packet_id)
+    stored = str(packet.get("resume_path") or "").strip()
+    if not stored or not packet.get("resume_hash"):
+        raise ValueError("packet is not tied to a resume file; prepare it again")
+    path = Path(stored).expanduser().resolve()
+    config = main.load_config()
+    tailoring = resume_builder.settings_with_defaults(config.get("resume_tailoring"))
+    allowed_root = Path(str(tailoring["output_path"])).expanduser().resolve()
+    resume = config.get("resume") or {}
+    try:
+        configured = resume_profile.application_resume_path(
+            resume.get("paths") or resume.get("path")
+        ).resolve()
+    except RuntimeError:
+        configured = None
+    if not path.is_relative_to(allowed_root) and path != configured:
+        raise ValueError("packet resume is outside the allowed locations")
+    if not path.is_file():
+        raise ValueError("packet resume file is missing; prepare it again")
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != packet["resume_hash"]:
+        raise ValueError("resume file changed after the packet was prepared")
+    return path.name, content
 
 
 def summary() -> dict[str, Any]:
@@ -422,7 +460,54 @@ def jobs_page(
     }
 
 
-def runs(limit: int = 10000) -> list[dict[str, Any]]:
+def unfinished(limit: int = 3) -> dict[str, Any]:
+    """Return the newest jobs saved or prepared but never recorded as applied."""
+    connection = _connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT m.job_id, m.title, m.company, m.job_url, t.decision,
+                   p.packet_id, COUNT(*) OVER ()
+            FROM market_jobs m
+            JOIN seen_jobs s ON s.job_id = m.job_id AND s.is_active = 1
+            LEFT JOIN job_triage t ON t.job_id = m.job_id
+            LEFT JOIN application_packets p ON p.job_id = m.job_id
+            LEFT JOIN applications a ON a.job_id = m.job_id
+            WHERE a.job_id IS NULL
+              AND (t.decision IN ('save', 'apply', 'network_first')
+                   OR (t.job_id IS NULL AND p.status = 'draft'))
+            ORDER BY COALESCE(t.updated_at, p.updated_at) DESC, m.job_id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    finally:
+        connection.close()
+    columns = ("job_id", "title", "company", "job_url", "decision", "packet_id")
+    return {
+        "items": [dict(zip(columns, row)) for row in rows],
+        "total": rows[0][-1] if rows else 0,
+    }
+
+
+def sources() -> list[dict[str, Any]]:
+    """Return the latest recorded state of every job source."""
+    connection = _connection()
+    try:
+        return _rows_as_dicts(
+            connection.execute(
+                """
+                SELECT provider, last_status, last_result_count, updated_at,
+                       blocked_until, consecutive_failures, consecutive_empty_runs
+                FROM provider_state ORDER BY updated_at DESC
+                """
+            )
+        )
+    finally:
+        connection.close()
+
+
+def runs(limit: int = 50) -> list[dict[str, Any]]:
     connection = _connection()
     try:
         cursor = connection.execute(
@@ -440,7 +525,7 @@ def runs(limit: int = 10000) -> list[dict[str, Any]]:
         connection.close()
 
 
-def trigger_history(limit: int = 10000) -> list[dict[str, Any]]:
+def trigger_history(limit: int = 50) -> list[dict[str, Any]]:
     connection = _connection()
     try:
         cursor = connection.execute(
@@ -569,6 +654,18 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _download(self, filename: str, body: bytes, content_type: str) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header(
+            "Content-Disposition", f'attachment; filename="{filename}"'
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _error(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
         self._json({"error": message}, status)
 
@@ -583,17 +680,19 @@ class RequestHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        host = self.headers.get("Host", "")
-        if urlsplit(origin).netloc != host:
-            return False
+        return urlsplit(origin).netloc == self.headers.get("Host", "")
+
+    def _known_host(self) -> bool:
         # DNS-rebinding guard: on loopback binds the presented Host must
         # itself be a loopback name; rebinding pages cannot produce one.
         allowed_hosts = getattr(self.server, "allowed_hosts", None)
-        if allowed_hosts is not None and host.lower() not in allowed_hosts:
-            return False
-        return True
+        host = self.headers.get("Host", "").lower()
+        return allowed_hosts is None or host in allowed_hosts
 
     def _guard(self, *, mutating: bool = False) -> bool:
+        if not self._known_host():
+            self._error("unknown host rejected", HTTPStatus.FORBIDDEN)
+            return False
         if not self._authorized():
             self._error("authentication required", HTTPStatus.UNAUTHORIZED)
             return False
@@ -674,7 +773,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/today":
                 if not self._guard():
                     return
-                self._json({"items": market.today(), "limit": 8})
+                query = parse_qs(parsed.query)
+                limit = int(query.get("limit", [8])[0])
+                newest = query.get("sort", ["priority"])[0] == "newest"
+                self._json({
+                    "items": market.today(
+                        limit,
+                        company_limit=5 if newest else 2,
+                        newest_first=newest,
+                        max_age_days=int(query.get("days", [0])[0]) or None,
+                    ),
+                    "limit": limit,
+                })
+            elif parsed.path == "/api/unfinished":
+                if not self._guard():
+                    return
+                self._json(unfinished())
+            elif parsed.path == "/api/sources":
+                if not self._guard():
+                    return
+                self._json(sources())
             elif parsed.path == "/api/market/summary":
                 if not self._guard():
                     return
@@ -721,11 +839,33 @@ class RequestHandler(BaseHTTPRequestHandler):
                         status=query.get("status", [None])[0],
                     )
                 )
+            elif (
+                parsed.path.startswith("/api/application-packets/")
+                and parsed.path.endswith("/resume")
+            ):
+                if not self._guard():
+                    return
+                packet_id = unquote(parsed.path.split("/")[3])
+                name, content = _packet_resume(packet_id)
+                self._download(name, content, "application/pdf")
             elif parsed.path.startswith("/api/application-packets/"):
                 if not self._guard():
                     return
                 packet_id = unquote(parsed.path.rsplit("/", 1)[-1])
                 self._json(application_packets.get_packet(packet_id))
+            elif parsed.path.startswith("/api/jobs/") and parsed.path.endswith(
+                "/outreach"
+            ):
+                if not self._guard():
+                    return
+                self._json(
+                    outreach.draft(
+                        unquote(parsed.path.split("/")[3]),
+                        resume_profile.saved_skills(
+                            main.load_config()["resume"]["cache_path"]
+                        ),
+                    )
+                )
             elif parsed.path == "/health":
                 health = _health()
                 self._json(
@@ -766,6 +906,31 @@ class RequestHandler(BaseHTTPRequestHandler):
         parts = [unquote(value) for value in path.strip("/").split("/")]
         if (
             len(parts) == 4
+            and parts[:2] == ["api", "documents"]
+            and parts[3] == "retry"
+        ):
+            if not self._guard(mutating=True):
+                return
+            try:
+                document = document_library.retry_document(parts[2])
+            except ValueError as exc:
+                missing = "not found" in str(exc)
+                self._error(
+                    str(exc),
+                    HTTPStatus.NOT_FOUND if missing else HTTPStatus.CONFLICT,
+                )
+                return
+            except sqlite3.Error as exc:
+                self._error(str(exc))
+                return
+            self.server.document_executor.submit(
+                document_library.process_document, parts[2]
+            )
+            _audit("document_retried", None, {"document_id": parts[2]})
+            self._json(document, HTTPStatus.ACCEPTED)
+            return
+        if (
+            len(parts) == 4
             and parts[:2] == ["api", "application-packets"]
             and parts[3] == "approve"
         ):
@@ -791,6 +956,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 packet = application_packets.create_packet(
                     parts[2], resume.get("paths") or resume["path"],
                     resume_version=str((self._body()).get("resume_version") or "") or None,
+                    tailoring=config.get("resume_tailoring") or {},
                 )
                 _audit("application_packet_created", packet["job_id"], {"packet_id": packet["packet_id"]})
                 self._json(packet, HTTPStatus.CREATED)
@@ -918,7 +1084,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     config = main.load_config()
                     resume = config["resume"]
                     result["application_packet"] = application_packets.create_packet(
-                        result["job_id"], resume.get("paths") or resume["path"]
+                        result["job_id"], resume.get("paths") or resume["path"],
+                        tailoring=config.get("resume_tailoring") or {},
                     )
                 _audit("job_triaged", result["job_id"], body)
                 self._json(result)

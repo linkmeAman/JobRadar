@@ -16,7 +16,14 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from job_radar import auto_apply, dedupe, document_library
+from job_radar import (
+    application_packets,
+    auto_apply,
+    dedupe,
+    document_library,
+    market,
+    resume_profile,
+)
 from job_radar.web import server
 
 
@@ -84,6 +91,49 @@ class WebStateTests(unittest.TestCase):
         self.assertEqual(trigger_id, history[0]["trigger_id"])
         self.assertEqual(history[0]["status"], "completed")
         self.assertEqual(history[0]["run_id"], 77)
+
+    def test_outreach_draft_endpoint(self) -> None:
+        job = {
+            "title": "Backend Engineer",
+            "company": "Acme",
+            "site": "google",
+            "job_url": "https://example.test/1",
+            "description": "Python experience is required for this backend role. " * 3,
+            "match_score": 9,
+            "matched": True,
+        }
+        market.persist_evaluated(pd.DataFrame([job]), 1)
+        cache = Path(self.temporary_directory.name) / "profile.json"
+        cache.write_text(
+            json.dumps(
+                {"version": resume_profile.PROFILE_VERSION, "skills": ["python"]}
+            ),
+            encoding="utf-8",
+        )
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{web_server.server_address[1]}/api/jobs"
+        job_id = dedupe.job_id_for(pd.Series(job))
+        try:
+            with patch.object(
+                server.main,
+                "load_config",
+                return_value={"resume": {"cache_path": str(cache)}},
+            ):
+                with urlopen(f"{base_url}/{job_id}/outreach") as response:
+                    self.assertIn("Python", json.load(response)["message"])
+                with self.assertRaises(HTTPError) as unknown:
+                    urlopen(f"{base_url}/ffffffff/outreach")
+            self.assertEqual(unknown.exception.code, 400)
+            unknown.exception.close()
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
 
     def test_http_report_and_active_toggle_endpoints(self) -> None:
         try:
@@ -227,6 +277,83 @@ class WebStateTests(unittest.TestCase):
             web_server.server_close()
             thread.join(timeout=2)
 
+    def test_unfinished_lists_undone_decisions_until_applied(self) -> None:
+        rows = market.add_action_scores(pd.DataFrame([
+            {
+                "title": f"Backend Engineer {number}", "company": f"Firm {number}",
+                "site": "ats:lever", "job_url": f"https://example.test/u/{number}",
+                "description": "Required Python and PostgreSQL. " * 5,
+                "country_eligible": True, "matched": True, "match_score": 12,
+            }
+            for number in range(7)
+        ]))
+        dedupe.filter_new(rows)
+        market.persist_evaluated(rows, 1)
+        ids = [dedupe.job_id_for(row) for _, row in rows.iterrows()]
+        saved, prepared, draft_only, rejected, removed, _untouched, oldest = ids
+        market.set_triage(oldest, "network_first")
+        market.set_triage(saved, "save")
+        market.set_triage(prepared, "apply")
+        resume = Path(self.temporary_directory.name) / "resume.md"
+        resume.write_text("Python", encoding="utf-8")
+        with (
+            patch.object(application_packets, "_resume_text", return_value="Python"),
+            patch.object(
+                resume_profile, "application_resume_path", return_value=resume
+            ),
+        ):
+            for job_id in (prepared, draft_only, rejected):
+                application_packets.create_packet(job_id, str(resume))
+        market.set_triage(rejected, "reject", reason="stack")
+        market.set_triage(removed, "save")
+        dedupe.set_active(removed, False)
+
+        try:
+            web_server = server.JobRadarServer(("127.0.0.1", 0))
+        except PermissionError:
+            self.skipTest("local TCP sockets are unavailable in this sandbox")
+        thread = Thread(target=web_server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://{web_server.server_address[0]}:{web_server.server_address[1]}"
+
+        def listed() -> dict:
+            with urlopen(f"{base_url}/api/unfinished") as response:
+                return json.loads(response.read())
+
+        try:
+            page = listed()
+            self.assertEqual(page["total"], 4)
+            self.assertEqual(
+                [item["job_id"] for item in page["items"]],
+                [draft_only, prepared, saved],
+            )
+            self.assertTrue(page["items"][1]["packet_id"])
+            self.assertIsNone(page["items"][2]["packet_id"])
+
+            request = Request(
+                f"{base_url}/api/jobs/{prepared}/submitted",
+                data=b'{"channel": "cold"}',
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                self.assertEqual(response.status, 201)
+            page = listed()
+            self.assertEqual(page["total"], 3)
+            self.assertEqual(
+                [item["job_id"] for item in page["items"]],
+                [draft_only, saved, oldest],
+            )
+
+            os.environ["JOB_RADAR_UI_TOKEN"] = "secret"
+            with self.assertRaises(HTTPError) as context:
+                listed()
+            self.assertEqual(context.exception.code, 401)
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+            thread.join(timeout=2)
+
     def test_static_ui_exposes_opportunity_and_queue_controls(self) -> None:
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn("Application queue", html)
@@ -317,6 +444,51 @@ class WebStateTests(unittest.TestCase):
                 web_server.server_close()
                 thread.join(timeout=2)
 
+    def test_failed_document_can_be_retried_but_others_cannot(self) -> None:
+        document = document_library.create_document("notes.txt", b"Python backend")
+        document_id = document["document_id"]
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            connection.execute(
+                "UPDATE documents SET status='failed', error='broken' WHERE document_id=?",
+                (document_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with patch(
+            "job_radar.web.server.document_library.process_document"
+        ) as process:
+            try:
+                web_server = server.JobRadarServer(("127.0.0.1", 0))
+            except PermissionError:
+                self.skipTest("local TCP sockets are unavailable in this sandbox")
+            thread = Thread(target=web_server.serve_forever, daemon=True)
+            thread.start()
+            base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
+
+            def post(path: str) -> int:
+                request = Request(
+                    f"{base_url}{path}", data=b"{}", method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                try:
+                    with urlopen(request) as response:
+                        return response.status
+                except HTTPError as error:
+                    return error.code
+
+            try:
+                self.assertEqual(post(f"/api/documents/{document_id}/retry"), 202)
+                self.assertEqual(post(f"/api/documents/{document_id}/retry"), 409)
+                self.assertEqual(post("/api/documents/unknown/retry"), 404)
+            finally:
+                web_server.shutdown()
+                web_server.server_close()
+                thread.join(timeout=2)
+        process.assert_any_call(document_id)
+        self.assertEqual(document_library.get_document(document_id)["status"], "queued")
+
     def test_health_reports_database_failure(self) -> None:
         with patch(
             "job_radar.web.server._connection",
@@ -360,6 +532,14 @@ class WebStateTests(unittest.TestCase):
                         "Origin": f"http://rebound.example:{port}",
                         "Content-Type": "application/json",
                     },
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+
+                # Reads carry private data too, and send no Origin.
+                connection.request(
+                    "GET", "/api/summary", headers={"Host": f"rebound.example:{port}"}
                 )
                 response = connection.getresponse()
                 self.assertEqual(response.status, 403)

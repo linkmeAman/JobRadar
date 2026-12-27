@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import smtplib
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,11 +19,14 @@ from . import (
     auto_apply,
     dedupe,
     document_library,
+    emailer,
+    enrich,
     environment,
     market,
     matcher,
     notifier,
     opportunity,
+    outreach,
     resume_profile,
     run_lock,
     scrape_state,
@@ -30,6 +34,7 @@ from . import (
     search_generator,
     semantic,
 )
+from .sources import ats_apis, mail_alerts
 from .sources import runner as source_runner
 
 CONFIG_PATH = Path(os.environ.get("JOB_RADAR_CONFIG_PATH", "config.yaml"))
@@ -104,6 +109,10 @@ def _matching_options(config: dict[str, Any]) -> dict[str, Any]:
         "minimum_salary": float(matching.get("minimum_salary", 0)),
         "allow_global_remote": bool(matching.get("allow_global_remote", False)),
         "allow_relocation": bool(matching.get("allow_relocation", False)),
+        "other_stack_title_terms": list(
+            matching.get("other_stack_title_terms", [])
+        ),
+        "years_of_experience": int(matching.get("years_of_experience", 0)),
     }
 
 
@@ -190,15 +199,15 @@ def run(
     with run_lock.single_instance():
         semantic.validate_settings(config.get("semantic", {}))
         if not dry_run:
-            notifier.validate_delivery_target()
-            commands, reminders = application_tracker.run_automation(
+            try:
+                notifier.validate_delivery_target()
+            except RuntimeError as exc:
+                # Jobs stay pending and are retried; keep collecting them.
+                logging.error("telegram=unavailable error=%s", exc)
+            reminders = application_tracker.run_automation(
                 config.get("applications", {})
             )
-            logging.info(
-                "application_commands=%d stale_applications=%d",
-                commands,
-                reminders,
-            )
+            logging.info("stale_applications=%d", reminders)
 
         resume = config["resume"]
         profile = resume_profile.load_or_refresh(
@@ -206,6 +215,12 @@ def run(
             resume.get("cache_path", "data/resume_profile.json"),
             write_cache=not dry_run,
         )
+        if profile.get("missing_resumes") and not dry_run:
+            _alert_once(
+                "resume",
+                "Resume PDF not found, using the last saved profile: "
+                + ", ".join(profile["missing_resumes"]),
+            )
         profile = _add_document_keywords(profile)
         selected = _selected_searches(config, profile, advance=not dry_run)
         selected.extend(
@@ -307,6 +322,11 @@ def run(
                 if frames
                 else pd.DataFrame()
             )
+            # LinkedIn, Indeed, and remote feeds report only a combined location.
+            if {"city", "location"} <= set(scraped.columns):
+                scraped["city"] = scraped["city"].fillna(scraped["location"])
+            elif "location" in scraped:
+                scraped["city"] = scraped["location"]
             provider_status = {
                 **outcome.provider_status,
                 **external_outcome.provider_status,
@@ -321,6 +341,13 @@ def run(
             evaluated = matcher.evaluate_jobs(
                 scraped, profile, feedback=feedback, **options
             )
+            if config["scraping"].get("fetch_descriptions", False):
+                evaluated = matcher.evaluate_jobs(
+                    enrich.add_descriptions(evaluated, persist_state=not dry_run),
+                    profile,
+                    feedback=feedback,
+                    **options,
+                )
             semantic_settings = config.get("semantic", {})
             if semantic_settings.get("enabled", False):
                 try:
@@ -363,6 +390,23 @@ def run(
 
             new_jobs = dedupe.filter_new(matched)
             counts["new_count"] = len(new_jobs)
+            # Only now are the jobs safe; an earlier crash must search again.
+            for site, search_name in outcome.completed_searches:
+                scrape_state.record_search_success(site, search_name, now=started_at)
+            if external_outcome.provider_status.get("ats_apis", {}).get("status") in {
+                "success", "partial_success"
+            }:
+                ats_apis.commit_etags(enrich.undescribed_urls(evaluated))
+            if external_outcome.provider_status.get("mail_alerts", {}).get("status") in {
+                "success", "partial_success"
+            }:
+                try:
+                    for text in mail_alerts.format_replies():
+                        notifier.send_text(text)
+                    mail_alerts.commit_uids()
+                except RuntimeError as exc:
+                    # Not committed, so the next run reads and sends them again.
+                    logging.error("mail_replies=failed error=%s", exc)
             application_queued_count = len(
                 auto_apply.enqueue_eligible(
                     new_jobs, config.get("applications", {})
@@ -381,22 +425,32 @@ def run(
             if notification_mode == "digest_urgent":
                 urgent = market.pending_urgent_jobs(
                     int(notification_settings.get("urgent_priority", 75)),
-                )
-                claimed = market.claim_urgent(
-                    str(value) for value in urgent.get(
-                        "job_id", pd.Series(dtype="object")
-                    )
-                )
-                urgent = urgent[urgent["job_id"].astype(str).isin(claimed)]
+                    company_limit=int(
+                        config.get("workflow", {}).get("company_limit", 2)
+                    ),
+                ).head(max_alerts)
                 counts["queued_count"] = len(urgent)
                 counts["deferred_count"] = max(0, len(all_pending) - len(urgent))
+                delivered: set[str] = set()
+
+                def urgent_sent(job_id: str) -> None:
+                    delivered.add(job_id)
+                    dedupe.mark_notified(job_id)
+
                 try:
                     counts["sent_count"] = notifier.send_all(
-                        urgent, on_sent=dedupe.mark_notified
+                        urgent, on_sent=urgent_sent
                     )
-                except Exception:
-                    market.release_urgent(claimed)
-                    raise
+                finally:
+                    # A later Telegram failure must not lose the email copies.
+                    _email_jobs(
+                        [
+                            job
+                            for job in urgent.to_dict("records")
+                            if str(job["job_id"]) in delivered
+                        ],
+                        "New match",
+                    )
                 digest_hour = int(notification_settings.get("digest_hour", 9))
                 digest_timezone = str(
                     notification_settings.get("timezone", "Asia/Kolkata")
@@ -404,11 +458,15 @@ def run(
                 if market.digest_due(
                     hour=digest_hour, timezone_name=digest_timezone
                 ):
+                    # Everything waiting, so nothing expires unseen.
                     daily = market.today(
-                        int(config.get("workflow", {}).get("daily_capacity", 8)),
+                        50,
                         int(config.get("workflow", {}).get("company_limit", 2)),
                         pending_only=True,
                     )
+                    shown = daily[
+                        : int(config.get("workflow", {}).get("daily_capacity", 8))
+                    ]
                     followups = len(
                         application_tracker.stale_applications(
                             int(config.get("applications", {}).get("stale_after_days", 7))
@@ -416,11 +474,14 @@ def run(
                     )
                     notifier.send_text(
                         market.format_digest(
-                            daily,
+                            shown,
                             followups,
                             str(notification_settings.get("ui_url", "http://127.0.0.1:8765")),
+                            more=len(daily) - len(shown),
                         )
                     )
+                    if not _email_jobs(daily, "Today's best jobs"):
+                        daily = shown  # The rest were never sent; keep them pending.
                     # Mark the day only after Telegram accepts the digest. A
                     # failed send must remain eligible for the next run.
                     market.mark_digest_sent(timezone_name=digest_timezone)
@@ -492,6 +553,50 @@ def run(
             **counts,
             "application_queued_count": application_queued_count,
         }
+
+
+def _email_jobs(jobs: list[dict[str, Any]], heading: str) -> bool:
+    """Copy delivered alerts to email; Telegram remains the delivery record."""
+    try:
+        skills = resume_profile.saved_skills(
+            load_config()["resume"].get("cache_path", "data/resume_profile.json")
+        )
+        prepared = []
+        for position, job in enumerate(jobs):
+            if position < 10:
+                job = dict(job)
+                try:
+                    job["outreach"] = outreach.draft(str(job["job_id"]), skills)
+                except (ValueError, sqlite3.Error):
+                    pass
+            prepared.append(job)
+        return emailer.send_jobs(prepared, heading)
+    except (OSError, smtplib.SMTPException, ValueError) as exc:
+        logging.error("email=failed error=%s", type(exc).__name__)
+        _alert_once("email", f"Alert email failed: {type(exc).__name__}")
+        return False
+
+
+def _alert_once(key: str, message: str) -> None:
+    """Warn on every available channel, at most once a day per problem."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    state_key = f"operational_alert:{key}"
+    if scrape_state.get_runtime_value(state_key) == today:
+        return
+    text = scrape_state.redact_secrets(message) or ""
+    delivered = False
+    try:
+        notifier.send_health_alert(text)
+        delivered = True
+    except Exception as exc:
+        logging.error("alert_telegram=failed error=%s", type(exc).__name__)
+    if key != "email":
+        try:
+            delivered = emailer.send_text("Job Radar needs attention", text) or delivered
+        except Exception as exc:
+            logging.error("alert_email=failed error=%s", type(exc).__name__)
+    if delivered:
+        scrape_state.set_runtime_value(state_key, today)
 
 
 def _maybe_send_health_alert(
@@ -630,8 +735,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     if args.application_worker_once:
         environment.load_env_file()
+        config = load_config()
+        settings = dict(config.get("applications", {}))
+        settings["resume"] = config.get("resume", {})
         processed_item = auto_apply.process_one(
-            load_config().get("applications", {})
+            settings
         )
         if processed_item is None:
             print("application_worker idle=true")
@@ -653,7 +761,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             saved = dedupe.record_feedback(job_id, label)
         print(f"feedback_saved job_id={saved} label={label}")
         return
-    run(dry_run=args.dry_run or args.explain, explain=args.explain)
+    dry_run = args.dry_run or args.explain
+    try:
+        run(dry_run=dry_run, explain=args.explain)
+    except run_lock.AlreadyRunningError:
+        raise
+    except Exception as exc:
+        if not dry_run:
+            _alert_once("crash", f"Job search crashed: {type(exc).__name__}: {exc}")
+        raise
 
 
 if __name__ == "__main__":

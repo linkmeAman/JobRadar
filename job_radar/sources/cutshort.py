@@ -1,173 +1,87 @@
-"""Cutshort server-rendered public job-page adapter."""
+"""Cutshort public job-page adapter, read from the page's embedded JSON."""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 import requests
-from scrapling import Fetcher
-from scrapling.parser import Adaptor
 
 from .. import scrape_state
 from . import is_within_window
-from .common import frame
+from .common import bounded_text, collect, frame
 
-_JOB_LINK = re.compile(r"^https?://(?:www\.)?cutshort\.io/job/")
-_EXPERIENCE = re.compile(r"(\d+)\s*(?:-|to)\s*(\d+)\s*yrs?", re.IGNORECASE)
-_SALARY = re.compile(
-    r"₹\s*([\d.]+)\s*L\s*-\s*₹?\s*([\d.]+)\s*L",
-    re.IGNORECASE,
+_NEXT_DATA = re.compile(
+    r"""<script[^>]+id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""", re.DOTALL
 )
+_TAGS = re.compile(r"<[^>]+>")
 
 
-def _is_job_link(href: str | None) -> bool:
-    return bool(href and _JOB_LINK.match(str(href)))
+def _page_jobs(html: str) -> list[dict[str, Any]]:
+    match = _NEXT_DATA.search(html)
+    if not match:
+        return []
+    queries = json.loads(match.group(1))["props"]["pageProps"]["dehydratedState"][
+        "queries"
+    ]
+    for query in queries:
+        data = (query.get("state") or {}).get("data") or {}
+        jobs = ((data.get("data") or {}).get("pageData") or {}).get("jobs")
+        if jobs:
+            return jobs
+    return []
 
 
-def _css_first(node: Adaptor, selector: str) -> Adaptor | None:
-    """Return the first CSS match or None (Scrapling has no css_first)."""
-    results = node.css(selector)
-    return results[0] if results else None
-
-
-def _card_for(anchor: Adaptor) -> Adaptor | None:
-    for parent in anchor.iterancestors():
-        if parent.tag != "div":
-            continue
-        text = parent.get_all_text(separator=" ", strip=True)
-        job_links = [
-            link
-            for link in parent.css("a[href]")
-            if _is_job_link(link.attrib.get("href"))
-        ]
-        if (
-            len(job_links) == 1
-            and _EXPERIENCE.search(text)
-            and _css_first(parent, "noscript") is not None
-        ):
-            return parent
-    return None
-
-
-def _description(card: Adaptor) -> str:
-    descriptions: list[str] = []
-    for element in card.css("noscript"):
-        inner_html = element.html_content or ""
-        # html_content includes the outer tag; parse it to get inner text.
-        parsed = Adaptor(inner_html, auto_match=False)
-        value = parsed.get_all_text(separator=" ", strip=True)
-        if value:
-            descriptions.append(value)
-    return max(descriptions, key=len, default="")[:12000]
-
-
-def _location(card: Adaptor) -> str | None:
-    text = card.get_all_text(separator="\n", strip=True)
-    values = [s.strip() for s in text.split("\n") if s.strip()]
-    try:
-        apply_position = values.index("Apply now")
-    except ValueError:
-        return None
-    for value in values[apply_position + 1 : apply_position + 5]:
-        if _EXPERIENCE.search(value):
-            break
-        if value.strip() and not value.strip().isdigit():
-            return value.strip()
-    return None
-
-
-def _job_row(anchor: Adaptor, card: Adaptor) -> dict[str, Any]:
-    title = (anchor.text or "").strip()
-    company_link = _css_first(card, "a[href*='/company/']")
-    company = (
-        (company_link.text or "").strip()
-        if company_link is not None
-        else "Unknown company"
-    )
-    text = card.get_all_text(separator=" ", strip=True)
-    location = _location(card)
-    experience_match = _EXPERIENCE.search(text)
-    minimum_years = (
-        int(experience_match.group(1)) if experience_match else None
-    )
-    description = _description(card)
-    if minimum_years is not None:
-        description = (
-            f"Requires {minimum_years}+ years of experience. {description}"
-        )
-    salary = _SALARY.search(text)
-    is_remote = bool(
-        location and re.search(r"\bremote\b", location, re.IGNORECASE)
-    )
-
+def _job_row(job: dict[str, Any]) -> dict[str, Any]:
+    facts = job.get("jobFactSummary") or {}
+    salary = job.get("salaryRange") or {}
+    minimum_years = (job.get("expRange") or {}).get("min")
+    skills = ", ".join((job.get("allSkillsObj") or {}).values())
+    location = job.get("locationsText") or facts.get("locations")
+    description = _TAGS.sub(" ", str(job.get("sanitizedComment") or ""))
+    if minimum_years:
+        description = f"Requires {minimum_years}+ years of experience. {description}"
     return {
-        "title": title,
-        "company": company,
+        "title": str(job.get("headline") or "Untitled role"),
+        "company": facts.get("companyName") or "Unknown company",
         "city": location,
-        "state": None,
+        "location": location,
         "country": "India",
-        "job_url": str(anchor.attrib.get("href", "")),
-        "description": description,
-        "is_remote": is_remote,
-        "remote_restriction": None,
+        "job_url": str(job.get("publicUrl") or ""),
+        "description": f"{description} Skills: {skills}."[:12000],
+        "is_remote": bool(re.search(r"\bremote\b", str(location), re.IGNORECASE)),
         "site": "cutshort",
-        "date_posted": None,
-        "min_amount": float(salary.group(1)) * 100000 if salary else None,
-        "max_amount": float(salary.group(2)) * 100000 if salary else None,
-        "currency": "INR" if salary else None,
+        "date_posted": facts.get("postedDate"),
+        "min_amount": salary.get("min"),
+        "max_amount": salary.get("max"),
+        "currency": salary.get("currency"),
     }
 
 
-def scrape(
-    settings: dict[str, Any],
-    session: requests.Session,
-    timeout: int,
-) -> Any:
-    """Fetch configured public Cutshort search pages.
+def scrape(settings: dict[str, Any], session: requests.Session, timeout: int) -> Any:
+    """Fetch configured public Cutshort search pages."""
 
-    Uses Scrapling Fetcher for adaptive scraping.  The ``session`` parameter
-    is accepted for API compatibility but not used internally.
-    """
-    rows: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
-    max_results = max(1, int(settings.get("max_results_per_page", 20)))
-    relocate_events = 0
-    for page_url in settings.get("pages") or []:
-        page = Fetcher.get(
-            str(page_url),
-            timeout=timeout,
-        )
-        added = 0
-        for anchor in page.css("a[href]"):
-            href = anchor.attrib.get("href")
-            if not _is_job_link(href):
-                continue
-            job_url = str(href)
-            if job_url in seen_urls:
-                continue
-            card = _card_for(anchor)
-            if card is None:
-                continue
-            seen_urls.add(job_url)
-            rows.append(_job_row(anchor, card))
-            added += 1
-            if added >= max_results:
-                break
-        if added == 0:
-            # Record a health event — Scrapling may have failed to locate
-            # elements adaptively, or the page structure changed significantly.
-            relocate_events += 1
+    def page(page_url: Any) -> list[dict[str, Any]]:
+        response = session.get(str(page_url), timeout=timeout)
+        response.raise_for_status()
+        jobs = _page_jobs(bounded_text(response))
+        if not jobs:
             scrape_state.record_scraper_health_event(
                 "cutshort", f"zero_results:{page_url}"
             )
-            raise RuntimeError(
-                f"Cutshort returned no parseable job cards: {page_url}"
-            )
-    if relocate_events > 0:
-        scrape_state.check_adaptive_degradation("cutshort")
+            raise RuntimeError(f"Cutshort returned no jobs: {page_url}")
+        return [_job_row(job) for job in jobs]
+
+    found, errors = collect(settings.get("pages") or [], page)
+    rows = {row["job_url"]: row for row in found}
     max_age_days = int(settings.get("max_posting_age_days", 14))
-    filtered_rows = [
-        r for r in rows if is_within_window(r.get("date_posted"), max_age_days)
-    ]
-    return frame(filtered_rows)
+    result = frame(
+        [
+            row
+            for row in rows.values()
+            if is_within_window(row["date_posted"], max_age_days)
+        ]
+    )
+    result.attrs["source_errors"] = errors
+    return result

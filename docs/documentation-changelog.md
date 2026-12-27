@@ -3,6 +3,53 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — Better mails and an application plan
+
+- Added `market-research.md`: how other tools work, what raises interview rates,
+  crawler choice, the mail check, and the ordered next steps.
+- Documented `other_stack_title_terms`, `years_of_experience`, India-remote
+  LinkedIn searches, and Telegram commands moving to the application worker.
+
+## 2026-12-27 — Early alerts, email, and more sources
+
+- Documented newest-page searching, description enrichment, 418 company boards,
+  four remote feeds, email alerts, failure alarms, and the inbox dashboard.
+- Removed Naukri searching, DuckDuckGo discovery, and Hirist's browser from the
+  described defaults.
+
+## 2026-10-13 — Packet review UI and evidence-backed skills
+
+- Documented evidence-backed skills (`{name, verified}` entries), the blocking
+  "no verified bullets" check, cleaned role titles, the new packet response
+  fields, the document retry route, and text-layer-first document extraction.
+
+## 2026-10-13 — Tailored resumes and shared skill taxonomy
+
+- Documented `resume_tailoring` configuration, the verified-facts file
+  (`docs/resume-facts.example.yaml`), the `resume_builder` CLI, its checks, and
+  the packet resume download route.
+- Documented schema version 12 (`resume_path`, `resume_checks`), the single
+  taxonomy in `skills.py`, extractor version 3, and profile version 4.
+
+## 2026-10-13 — Truthful application packets
+
+- Documented resume-file pinning (`resume_hash`, schema version 11), unconfirmed
+  automatic matches, and the approval checks that block unbacked skills and
+  placeholders in the introduction.
+- Documented requirement extractor version 2: clause- and heading-scoped
+  required/preferred detection and case-aware `Go`/`React` matching.
+- Documented the recovery path when the resume changes after approval.
+
+## 2026-09-12 — Playwright application workflow
+
+- Documented approved-packet-only worker consumption and the Greenhouse
+  Playwright backend with independent confirmation verification.
+- Documented owner-only failure screenshots/traces, opaque redacted error
+  references, Playwright installation, and the pre-click lease fence that
+  prevents automatic retries after uncertain submission.
+- Updated configuration, database schema version 10, API fields, README, and
+  project architecture references.
+
 ## 2026-08-25 — Security audit hardening
 
 - Added the dated security audit reference (security-audit.md) covering the

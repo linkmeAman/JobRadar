@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
+import re
 import shutil
 import sqlite3
 import uuid
@@ -13,7 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import dedupe, storage
+from . import dedupe, skills, storage
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
@@ -26,8 +30,87 @@ ALLOWED_TYPES = {
     ".md": "text/markdown",
     ".txt": "text/plain",
 }
-_DOCUMENT_CONVERTER: Any | None = None
+# Docling converters keyed by the Tesseract command (None means OCR disabled).
+_DOCUMENT_CONVERTERS: dict[str | None, Any] = {}
 _KEYWORD_MODEL: Any | None = None
+# A PDF text layer with at least this many real words skips Docling and OCR.
+MIN_TEXT_LAYER_WORDS = 30
+MAX_SKILL_KEYWORDS = 20
+MAX_MODEL_KEYWORDS = 10
+MAX_EXTRACTED_KEYWORDS = 25
+SKILL_KEYWORD_SCORE = 1.0
+# Generic resume filler that KeyBERT tends to surface as "key" phrases.
+KEYWORD_FILLER_WORDS = frozenset(
+    {
+        "based",
+        "experience",
+        "faster",
+        "helped",
+        "improved",
+        "including",
+        "internal",
+        "manual",
+        "multiple",
+        "reliably",
+        "responsible",
+        "sped",
+        "teammate",
+        "teammates",
+        "used",
+        "using",
+        "various",
+        "work",
+        "worked",
+        "working",
+        "years",
+    }
+)
+# Real nouns ending in "ly" that the adverb filter must keep.
+_LY_NOUNS = frozenset({"anomaly", "apply", "assembly", "family", "reply", "supply"})
+_REAL_WORD = re.compile(r"[A-Za-z][A-Za-z+#.\-]+")
+_NUMERIC_TOKEN = re.compile(r"[\d.,%+\-/]+")
+
+ERROR_SCANNED_PDF_NO_OCR = (
+    "This PDF has no selectable text and OCR is not installed. Export a "
+    "text-based PDF, or install Tesseract (brew install tesseract) and retry."
+)
+ERROR_NO_TEXT = (
+    "No readable text was found in this document. Upload a text-based file "
+    "and retry."
+)
+ERROR_TESSERACT_SETTING = (
+    "The configured Tesseract path does not work. Fix "
+    "JOB_RADAR_TESSERACT_CMD or remove it, then retry."
+)
+ERROR_CONVERTER_MISSING = (
+    "Document conversion is not installed. Reinstall the project "
+    "requirements, then retry."
+)
+ERROR_GENERIC = (
+    "This document could not be processed. Check that the file opens "
+    "correctly, then retry."
+)
+
+
+ERROR_LEGACY = (
+    "This document failed with an older version of Job Radar. Try again: PDFs "
+    "with selectable text no longer need OCR."
+)
+_FRIENDLY_ERRORS = {
+    ERROR_SCANNED_PDF_NO_OCR, ERROR_NO_TEXT, ERROR_TESSERACT_SETTING,
+    ERROR_CONVERTER_MISSING, ERROR_GENERIC,
+}
+
+
+def _public_error(error: Any) -> str | None:
+    """Return a stored error safe to show, hiding legacy technical messages."""
+    if not error:
+        return None
+    return str(error) if str(error) in _FRIENDLY_ERRORS else ERROR_LEGACY
+
+
+class DocumentProcessingError(RuntimeError):
+    """A processing failure whose message is safe to show to the user."""
 _COMMON_TESSERACT_COMMANDS = (
     "/opt/homebrew/bin/tesseract",
     "/usr/local/bin/tesseract",
@@ -132,17 +215,33 @@ def _tesseract_command() -> str | None:
         if resolved := shutil.which(command):
             return resolved
     if configured:
-        raise RuntimeError(
-            "JOB_RADAR_TESSERACT_CMD does not point to an executable "
-            "Tesseract command"
-        )
+        LOGGER.warning("JOB_RADAR_TESSERACT_CMD is not an executable command")
+        raise DocumentProcessingError(ERROR_TESSERACT_SETTING)
     return None
 
 
-def _convert_document(path: Path) -> str:
-    global _DOCUMENT_CONVERTER
-    if path.suffix.lower() == ".txt":
-        return path.read_text(encoding="utf-8-sig")
+def _word_count(text: str) -> int:
+    return len(_REAL_WORD.findall(text))
+
+
+def _pdf_text_layer(path: Path) -> str:
+    """Return the embedded PDF text layer, or an empty string when unreadable."""
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(path)
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception as exc:  # noqa: BLE001 - fall back to Docling on any error
+        LOGGER.info(
+            "PDF text layer unavailable for %s: %s", path.name, type(exc).__name__
+        )
+        return ""
+
+
+def _docling_converter(tesseract_command: str | None) -> Any:
+    converter = _DOCUMENT_CONVERTERS.get(tesseract_command)
+    if converter is not None:
+        return converter
     try:
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import (
@@ -151,9 +250,9 @@ def _convert_document(path: Path) -> str:
         )
         from docling.document_converter import DocumentConverter, PdfFormatOption
     except ImportError as exc:
-        raise RuntimeError("Docling is required to process uploaded documents") from exc
+        LOGGER.error("Docling is not importable: %s", exc)
+        raise DocumentProcessingError(ERROR_CONVERTER_MISSING) from exc
 
-    tesseract_command = _tesseract_command()
     options = PdfPipelineOptions()
     options.do_ocr = tesseract_command is not None
     if tesseract_command is not None:
@@ -161,57 +260,157 @@ def _convert_document(path: Path) -> str:
             lang=["eng"],
             tesseract_cmd=tesseract_command,
         )
-    if _DOCUMENT_CONVERTER is None:
-        _DOCUMENT_CONVERTER = DocumentConverter(
-            format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=options)
-            }
-        )
+    converter = DocumentConverter(
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+    )
+    _DOCUMENT_CONVERTERS[tesseract_command] = converter
+    return converter
+
+
+def _is_ocr_unavailable(exc: BaseException) -> bool:
+    return bool(re.search(r"tesseract|\bocr\b", str(exc), re.IGNORECASE))
+
+
+def _docling_text(path: Path, tesseract_command: str | None) -> str:
+    result = _docling_converter(tesseract_command).convert(path)
+    return str(result.document.export_to_markdown())
+
+
+def _convert_document(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".txt":
+        return path.read_text(encoding="utf-8-sig")
+    layer_text = ""
+    if suffix == ".pdf":
+        layer_text = _pdf_text_layer(path)
+        if _word_count(layer_text) >= MIN_TEXT_LAYER_WORDS:
+            return layer_text
+
+    tesseract_command = _tesseract_command() if suffix == ".pdf" else None
     try:
-        result = _DOCUMENT_CONVERTER.convert(path)
-    except RuntimeError as exc:
-        if "Tesseract is not available" not in str(exc):
+        text = _docling_text(path, tesseract_command)
+    except DocumentProcessingError:
+        raise
+    except Exception as exc:
+        if not _is_ocr_unavailable(exc):
             raise
-        raise RuntimeError(
-            "Tesseract OCR is unavailable. Install Tesseract or set "
-            "JOB_RADAR_TESSERACT_CMD to its executable path."
-        ) from exc
-    text = str(result.document.export_to_markdown())
-    if path.suffix.lower() == ".pdf" and not text.strip() and not tesseract_command:
-        raise RuntimeError(
-            "No readable PDF text was found and Tesseract OCR is unavailable. "
-            "Install Tesseract, set JOB_RADAR_TESSERACT_CMD, or upload a "
-            "searchable PDF."
+        if tesseract_command is None:
+            raise DocumentProcessingError(ERROR_SCANNED_PDF_NO_OCR) from exc
+        LOGGER.warning(
+            "OCR failed for %s (%s); retrying without OCR",
+            path.name,
+            type(exc).__name__,
         )
-    return text
+        tesseract_command = None
+        text = _docling_text(path, None)
+
+    if text.strip():
+        return text
+    if layer_text.strip():
+        return layer_text
+    if suffix == ".pdf" and tesseract_command is None:
+        raise DocumentProcessingError(ERROR_SCANNED_PDF_NO_OCR)
+    raise DocumentProcessingError(ERROR_NO_TEXT)
 
 
-def _extract_keywords(text: str) -> list[tuple[str, float]]:
+def _phrase_tokens(phrase: str) -> set[str]:
+    tokens = set(phrase.split())
+    for token in tuple(tokens):
+        if canonical := skills.canonical_term(token):
+            tokens.add(canonical)
+    if canonical := skills.canonical_term(phrase):
+        tokens.add(canonical)
+    return tokens
+
+
+def _is_noise_phrase(phrase: str) -> bool:
+    for token in phrase.split():
+        if token in KEYWORD_FILLER_WORDS:
+            return True
+        if token.endswith("ly") and len(token) > 4 and token not in _LY_NOUNS:
+            return True
+        if _NUMERIC_TOKEN.fullmatch(token) or not any(c.isalpha() for c in token):
+            return True
+    return False
+
+
+def _skill_keywords(text: str) -> list[tuple[str, float]]:
+    result: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for term in skills.find_terms(text):
+        try:
+            keyword = normalize_keyword(skills.display_name(term))
+        except ValueError:
+            continue
+        if keyword not in seen:
+            result.append((keyword, SKILL_KEYWORD_SCORE))
+            seen.add(keyword)
+        if len(result) >= MAX_SKILL_KEYWORDS:
+            break
+    return result
+
+
+def _model_candidates(text: str) -> list[tuple[str, float]]:
     global _KEYWORD_MODEL
     try:
         from keybert import KeyBERT
-    except ImportError as exc:
-        raise RuntimeError("KeyBERT is required to extract document keywords") from exc
+    except ImportError:
+        LOGGER.warning("KeyBERT is not importable; using skill keywords only")
+        return []
     if _KEYWORD_MODEL is None:
         _KEYWORD_MODEL = KeyBERT(model="all-MiniLM-L6-v2")
     candidates = _KEYWORD_MODEL.extract_keywords(
         text,
-        keyphrase_ngram_range=(1, 3),
+        keyphrase_ngram_range=(1, 2),
         stop_words="english",
-        top_n=15,
+        use_mmr=True,
+        diversity=0.6,
+        top_n=MAX_MODEL_KEYWORDS * 3,
     )
-    result: list[tuple[str, float]] = []
-    seen: set[str] = set()
-    for value, score in candidates:
-        normalized = normalize_keyword(str(value))
-        if normalized not in seen:
-            result.append((normalized, float(score)))
-            seen.add(normalized)
-    return result
+    return [(str(value), float(score)) for value, score in candidates]
+
+
+def _extract_keywords(text: str) -> list[tuple[str, float]]:
+    """Return reviewed-later keyword candidates: skills first, then KeyBERT.
+
+    KeyBERT phrases are dropped when they contain filler words, "-ly" adverbs,
+    or numbers, or when they share a word (or skill alias) with a phrase that
+    was already kept, which removes overlapping n-grams and near-duplicates.
+    """
+    result = _skill_keywords(text)
+    kept_tokens: set[str] = set()
+    for keyword, _score in result:
+        kept_tokens |= _phrase_tokens(keyword)
+    seen = {keyword for keyword, _score in result}
+    model_count = 0
+    for value, score in _model_candidates(text):
+        if model_count >= MAX_MODEL_KEYWORDS:
+            break
+        try:
+            normalized = normalize_keyword(value)
+        except ValueError:
+            continue
+        tokens = _phrase_tokens(normalized)
+        if normalized in seen or _is_noise_phrase(normalized) or tokens & kept_tokens:
+            continue
+        result.append((normalized, min(score, SKILL_KEYWORD_SCORE - 0.01)))
+        seen.add(normalized)
+        kept_tokens |= tokens
+        model_count += 1
+    return result[:MAX_EXTRACTED_KEYWORDS]
+
+
+def _user_error(exc: BaseException) -> str:
+    if isinstance(exc, DocumentProcessingError):
+        return str(exc)[:500]
+    return ERROR_GENERIC
 
 
 def process_document(document_id: str) -> None:
-    """Convert one queued document and replace its extracted candidates."""
+    """Convert one queued document and replace its unused extracted candidates.
+
+    Keywords the user enabled or added by hand are kept across reprocessing.
+    """
     connection = _connection()
     try:
         row = connection.execute(
@@ -235,7 +434,7 @@ def process_document(document_id: str) -> None:
     try:
         text = _convert_document(DOCUMENTS_DIR / str(row[0]))
         if not text.strip():
-            raise RuntimeError("no readable text was found in the document")
+            raise DocumentProcessingError(ERROR_NO_TEXT)
         keywords = _extract_keywords(text)
         now = _now()
         connection = _connection()
@@ -244,10 +443,20 @@ def process_document(document_id: str) -> None:
                 connection.execute(
                     """
                     DELETE FROM document_keywords
-                    WHERE document_id = ? AND source = 'extracted'
+                    WHERE document_id = ? AND source = 'extracted' AND enabled = 0
                     """,
                     (document_id,),
                 )
+                manual = {
+                    str(item[0])
+                    for item in connection.execute(
+                        """
+                        SELECT normalized_keyword FROM document_keywords
+                        WHERE document_id = ?
+                        """,
+                        (document_id,),
+                    )
+                }
                 connection.executemany(
                     """
                     INSERT INTO document_keywords(
@@ -258,6 +467,7 @@ def process_document(document_id: str) -> None:
                     [
                         (document_id, keyword, keyword, score, now, now)
                         for keyword, score in keywords
+                        if keyword not in manual
                     ],
                 )
                 connection.execute(
@@ -272,6 +482,13 @@ def process_document(document_id: str) -> None:
         finally:
             connection.close()
     except Exception as exc:
+        LOGGER.warning(
+            "document %s processing failed: %s: %s",
+            document_id,
+            type(exc).__name__,
+            exc,
+            exc_info=not isinstance(exc, DocumentProcessingError),
+        )
         connection = _connection()
         try:
             with connection:
@@ -281,10 +498,40 @@ def process_document(document_id: str) -> None:
                     SET status = 'failed', error = ?, updated_at = ?
                     WHERE document_id = ?
                     """,
-                    (f"{type(exc).__name__}: {exc}"[:500], _now(), document_id),
+                    (_user_error(exc), _now(), document_id),
                 )
         finally:
             connection.close()
+
+
+def retry_document(document_id: str) -> dict[str, Any]:
+    """Re-queue a failed or ready document; the caller schedules processing.
+
+    For a ready document this refreshes its suggestions with the current
+    extractor while keeping enabled and manual keywords.
+    """
+    connection = _connection()
+    try:
+        with connection:
+            cursor = connection.execute(
+                """
+                UPDATE documents
+                SET status = 'queued', error = NULL, updated_at = ?
+                WHERE document_id = ? AND status IN ('failed', 'ready')
+                """,
+                (_now(), document_id),
+            )
+            if cursor.rowcount != 1:
+                exists = connection.execute(
+                    "SELECT 1 FROM documents WHERE document_id = ?",
+                    (document_id,),
+                ).fetchone()
+                if not exists:
+                    raise ValueError("document not found")
+                raise ValueError("only failed or ready documents can be reprocessed")
+    finally:
+        connection.close()
+    return get_document(document_id)
 
 
 def _keyword_rows(connection: sqlite3.Connection, document_id: str) -> list[dict[str, Any]]:
@@ -315,7 +562,7 @@ def _document_from_row(
         "content_hash": row[3],
         "size_bytes": row[4],
         "status": row[5],
-        "error": row[6],
+        "error": _public_error(row[6]),
         "use_for_scraping": bool(row[7]),
         "created_at": row[8],
         "updated_at": row[9],

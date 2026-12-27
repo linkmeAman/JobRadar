@@ -6,66 +6,34 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from . import dedupe, storage
 
-EXTRACTOR_VERSION = 1
+# The shared taxonomy lives in skills; re-export it for existing callers.
+from .skills import DISPLAY_NAMES as DISPLAY_NAMES
+from .skills import TAXONOMY as TAXONOMY
+from .skills import display_name as display_name
+from .skills import term_pattern as term_pattern
+
+EXTRACTOR_VERSION = 3
 TRIAGE_DECISIONS = {"apply", "network_first", "save", "reject", "ineligible"}
 TRIAGE_REASONS = {
     "seniority", "location", "compensation", "stack", "company",
     "poor_description", "duplicate", "experience", "work_authorization", "other",
 }
 
-# Canonical term -> (category, aliases). Keep the list explicit and versioned.
-TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
-    "python": ("language", ("python",)),
-    "go": ("language", ("go", "golang")),
-    "javascript": ("language", ("javascript",)),
-    "typescript": ("language", ("typescript",)),
-    "java": ("language", ("java",)),
-    "fastapi": ("framework", ("fastapi",)),
-    "django": ("framework", ("django",)),
-    "flask": ("framework", ("flask",)),
-    "react": ("framework", ("react", "react.js", "reactjs")),
-    "postgresql": ("database", ("postgresql", "postgres")),
-    "mysql": ("database", ("mysql",)),
-    "mongodb": ("database", ("mongodb",)),
-    "redis": ("database", ("redis",)),
-    "sql": ("database", ("sql",)),
-    "aws": ("cloud", ("aws", "amazon web services")),
-    "azure": ("cloud", ("azure",)),
-    "gcp": ("cloud", ("gcp", "google cloud platform")),
-    "docker": ("infrastructure", ("docker", "containers")),
-    "kubernetes": ("infrastructure", ("kubernetes", "k8s")),
-    "terraform": ("infrastructure", ("terraform",)),
-    "linux": ("infrastructure", ("linux",)),
-    "ci/cd": ("infrastructure", ("ci/cd", "continuous integration")),
-    "kafka": ("messaging", ("kafka", "apache kafka")),
-    "rabbitmq": ("messaging", ("rabbitmq",)),
-    "grpc": ("architecture", ("grpc",)),
-    "graphql": ("architecture", ("graphql",)),
-    "rest api": ("architecture", ("rest api", "restful api", "restful services")),
-    "microservices": ("architecture", ("microservices", "micro-services")),
-    "distributed systems": ("architecture", ("distributed systems",)),
-    "system design": ("architecture", ("system design",)),
-    "api design": ("architecture", ("api design",)),
-    "pytest": ("testing", ("pytest",)),
-    "unit testing": ("testing", ("unit testing", "unit tests")),
-    "observability": ("observability", ("observability",)),
-    "prometheus": ("observability", ("prometheus",)),
-    "grafana": ("observability", ("grafana",)),
-    "oauth": ("security", ("oauth", "oauth2")),
-    "jwt": ("security", ("jwt", "json web token")),
-    "llm": ("ai", ("llm", "large language model")),
-    "machine learning": ("ai", ("machine learning",)),
-}
-
 _REQUIRED = re.compile(r"\b(required|must|need(?:ed)?|minimum|proficien(?:t|cy)|strong)\b", re.I)
 _PREFERRED = re.compile(r"\b(preferred|nice[ -]to[ -]have|bonus|ideally|plus)\b", re.I)
+_REQUIRED_HEADING = re.compile(
+    r"\b(requirements?|qualifications|what you(?:'ll)? (?:need|bring))\b", re.I
+)
+_HEADING = re.compile(r"^[^\n.]{1,60}:[ \t]*$", re.M)
+_CLAUSE_BOUNDARY = re.compile(r"[.!?;](?=\s)|\n")
+_KIND_RANK = {"required": 0, "preferred": 1, "mentioned": 2}
 
 _MARKET_ROLES = (
     ("backend", "backend engineer"),
@@ -96,8 +64,24 @@ def _json_value(value: Any) -> Any:
     return str(value)
 
 
-def _pattern(alias: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])", re.I)
+def _requirement_kind(text: str, start: int, end: int) -> tuple[str, float]:
+    """Classify from the matching clause only, then from its section heading."""
+    boundaries = [item.end() for item in _CLAUSE_BOUNDARY.finditer(text, 0, start)]
+    left = boundaries[-1] if boundaries else 0
+    right_match = _CLAUSE_BOUNDARY.search(text, end)
+    clause = text[left: right_match.start() if right_match else len(text)]
+    if _PREFERRED.search(clause):
+        return "preferred", 0.9
+    if _REQUIRED.search(clause):
+        return "required", 0.9
+    headings = list(_HEADING.finditer(text, 0, start))
+    if headings:
+        heading = headings[-1].group(0)
+        if _PREFERRED.search(heading):
+            return "preferred", 0.8
+        if _REQUIRED.search(heading) or _REQUIRED_HEADING.search(heading):
+            return "required", 0.8
+    return "mentioned", 0.65
 
 
 def _excerpt(text: str, start: int, end: int, limit: int = 240) -> str:
@@ -113,19 +97,18 @@ def extract_requirements(description: str | None) -> list[dict[str, Any]]:
     if len(text) < 80:
         return []
     found: list[dict[str, Any]] = []
-    for term, (category, aliases) in TAXONOMY.items():
-        matches = [match for alias in aliases for match in _pattern(alias).finditer(text)]
-        if not matches:
+    for term, (category, _aliases) in TAXONOMY.items():
+        ranked = [
+            (_requirement_kind(text, match.start(), match.end()), match)
+            for match in term_pattern(term).finditer(text)
+        ]
+        if not ranked:
             continue
-        match = min(matches, key=lambda item: item.start())
+        # The strongest mention wins; ties keep the earliest occurrence.
+        (kind, confidence), match = min(
+            ranked, key=lambda pair: _KIND_RANK[pair[0][0]]
+        )
         excerpt = _excerpt(text, match.start(), match.end())
-        context = text[max(0, match.start() - 100): min(len(text), match.end() + 100)]
-        if _PREFERRED.search(context):
-            kind, confidence = "preferred", 0.9
-        elif _REQUIRED.search(context):
-            kind, confidence = "required", 0.9
-        else:
-            kind, confidence = "mentioned", 0.65
         found.append({
             "normalized_term": term,
             "category": category,
@@ -267,7 +250,11 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
         with connection:
             for _, row in jobs.iterrows():
                 job_id = dedupe.job_id_for(row)
-                description = str(row.get("description") or "").strip()
+                description = (
+                    str(row.get("description")).strip()
+                    if _present(row.get("description"))
+                    else ""
+                )
                 complete = len(description) >= 80
                 payload = {str(key): _json_value(value) for key, value in row.items()}
                 values = (
@@ -368,6 +355,8 @@ def today(
     company_limit: int = 2,
     *,
     pending_only: bool = False,
+    newest_first: bool = False,
+    max_age_days: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return a stable, bounded daily decision queue.
 
@@ -380,6 +369,15 @@ def today(
     if pending_only:
         delivery_join = "JOIN seen_jobs s ON s.job_id = m.job_id"
         delivery_filter = " AND s.notified_at IS NULL AND s.expired_at IS NULL AND s.is_active = 1"
+    cutoff = (
+        (_now() - timedelta(days=max_age_days)).isoformat() if max_age_days else ""
+    )
+    order = (
+        "COALESCE(datetime(m.date_posted),datetime(m.first_seen_at)) DESC,"
+        "m.action_priority DESC,m.job_id"
+        if newest_first
+        else "m.action_priority DESC,m.first_seen_at DESC,m.job_id"
+    )
     connection = _connection()
     try:
         rows = connection.execute(
@@ -387,20 +385,25 @@ def today(
             SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
                    m.date_posted,m.is_remote,m.match_score,m.match_reasons,
                    m.action_priority,m.action_reasons,m.role_family,
-                   m.required_experience,m.country_eligibility,m.first_seen_at
+                   m.required_experience,m.country_eligibility,m.first_seen_at,
+                   m.city,m.min_amount,m.max_amount,m.currency,
+                   json_extract(m.raw_payload,'$.applicants')
             FROM market_jobs m
             {delivery_join}
             LEFT JOIN job_triage t ON t.job_id=m.job_id
-            WHERE t.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
+            LEFT JOIN applications a ON a.job_id=m.job_id
+            WHERE t.job_id IS NULL AND a.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
               AND (m.required_experience IS NULL OR m.required_experience <= 5)
               {delivery_filter}
-            ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id
+              AND m.first_seen_at >= ?
+            ORDER BY {order}
             LIMIT 250
-            """
+            """,
+            (cutoff,),
         ).fetchall()
     finally:
         connection.close()
-    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at"]
+    columns = ["job_id","title","company","site","job_url","description","date_posted","is_remote","match_score","match_reasons","action_priority","action_reasons","role_family","required_experience","country_eligibility","first_seen_at","city","min_amount","max_amount","currency","applicants"]
     selected: list[dict[str, Any]] = []
     companies: dict[str, int] = {}
     for row in rows:
@@ -473,9 +476,11 @@ def format_saved_jobs(items: list[dict[str, Any]]) -> str:
 def pending_urgent_jobs(
     threshold: int = 75,
     *,
+    company_limit: int = 2,
     now: datetime | None = None,
 ) -> pd.DataFrame:
     """Return all still-pending jobs that satisfy the urgent alert contract."""
+    current = _now(now)
     connection = _connection()
     try:
         rows = connection.execute(
@@ -484,13 +489,28 @@ def pending_urgent_jobs(
                    m.city,m.state,m.country,m.is_remote,m.date_posted,
                    m.min_amount,m.max_amount,m.currency,m.match_score,
                    m.match_reasons,m.opportunity_score,m.opportunity_reasons,
-                   m.action_priority,m.action_reasons,m.country_eligible
+                   m.action_priority,m.action_reasons,m.country_eligible,
+                   m.required_experience,json_extract(m.raw_payload,'$.applicants'),
+                   m.normalized_company
             FROM market_jobs m
             JOIN seen_jobs s ON s.job_id = m.job_id
             WHERE s.notified_at IS NULL AND s.expired_at IS NULL
               AND s.is_active = 1 AND m.matched = 1
             ORDER BY m.action_priority DESC,m.first_seen_at DESC
             """
+        ).fetchall()
+        recent = connection.execute(
+            """
+            SELECT m.normalized_company,COUNT(*)
+            FROM market_jobs m
+            JOIN seen_jobs s ON s.job_id = m.job_id
+            WHERE s.notified_at IS NOT NULL
+              AND datetime(s.notified_at) >= datetime(?)
+              AND datetime(s.notified_at) <= datetime(?)
+              AND m.normalized_company IS NOT NULL AND m.normalized_company != ''
+            GROUP BY m.normalized_company
+            """,
+            ((current - timedelta(hours=24)).isoformat(), current.isoformat()),
         ).fetchall()
     finally:
         connection.close()
@@ -500,24 +520,37 @@ def pending_urgent_jobs(
         "min_amount", "max_amount", "currency", "match_score",
         "match_reasons", "opportunity_score", "opportunity_reasons",
         "action_priority", "action_reasons", "country_eligible",
+        "required_experience", "applicants", "normalized_company",
     ]
     jobs = pd.DataFrame(
         [dict(zip(columns, row)) for row in rows],
         columns=columns,
     )
-    return urgent_jobs(jobs, threshold, now=now)
+    selected = urgent_jobs(jobs, threshold, now=now)
+    counts = {str(company): int(count) for company, count in recent}
+    keep: list[bool] = []
+    for _, row in selected.iterrows():
+        company = (
+            str(row.get("normalized_company"))
+            if _present(row.get("normalized_company"))
+            else ""
+        )
+        if company and counts.get(company, 0) >= company_limit:
+            keep.append(False)
+            continue
+        if company:
+            counts[company] = counts.get(company, 0) + 1
+        keep.append(True)
+    return selected.iloc[keep].reset_index(drop=True)
 
 
 def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
-    """Select fresh, complete, direct-source jobs eligible for immediate alerting."""
+    """Select fresh, eligible jobs from any source for immediate alerting."""
     if jobs.empty:
         return jobs.copy()
     current = _now(now)
     keep: list[bool] = []
     for _, row in jobs.iterrows():
-        site = str(row.get("site") or "").lower()
-        direct = site.startswith("ats:") or site in {"cutshort", "hirist", "hn_whos_hiring"}
-        description = len(str(row.get("description") or "").strip()) >= 80
         eligible = bool(row.get("country_eligible")) if _present(row.get("country_eligible")) else False
         fresh = False
         if _present(row.get("date_posted")):
@@ -526,7 +559,7 @@ def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None
                 fresh = timedelta(0) <= current - posted <= timedelta(hours=24)
             except (TypeError, ValueError, OverflowError):
                 pass
-        keep.append(direct and description and eligible and fresh and int(row.get("action_priority") or 0) >= threshold)
+        keep.append(eligible and fresh and int(row.get("action_priority") or 0) >= threshold)
     return jobs.loc[keep].copy().reset_index(drop=True)
 
 
@@ -552,46 +585,9 @@ def mark_digest_sent(*, timezone_name: str = "Asia/Kolkata", now: datetime | Non
         connection.close()
 
 
-def claim_urgent(job_ids: Iterable[str]) -> set[str]:
-    """Persist urgent-alert claims before delivery so restarts cannot duplicate them."""
-    claimed: set[str] = set()
-    connection = _connection()
-    try:
-        connection.execute("BEGIN IMMEDIATE")
-        for job_id in job_ids:
-            key = f"urgent_alert:{job_id}"
-            cursor = connection.execute(
-                "INSERT OR IGNORE INTO runtime_state(key,value) VALUES(?,?)",
-                (key, _now().isoformat()),
-            )
-            if cursor.rowcount == 1:
-                claimed.add(str(job_id))
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
-    return claimed
-
-
-def release_urgent(job_ids: Iterable[str]) -> None:
-    """Release claims for urgent messages that Telegram did not accept."""
-    values = [str(job_id) for job_id in job_ids]
-    if not values:
-        return
-    connection = _connection()
-    try:
-        with connection:
-            connection.executemany(
-                "DELETE FROM runtime_state WHERE key = ?",
-                [(f"urgent_alert:{job_id}",) for job_id in values],
-            )
-    finally:
-        connection.close()
-
-
-def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> str:
+def format_digest(
+    items: list[dict[str, Any]], followups: int, ui_url: str, more: int = 0
+) -> str:
     lines = [
         f"📡 Job Radar today: {len(items)} decisions · "
         f"{followups} follow-ups due"
@@ -600,6 +596,8 @@ def format_digest(items: list[dict[str, Any]], followups: int, ui_url: str) -> s
         lines.extend(_format_job_list_item(number, item))
     if not items:
         lines.append("No eligible unreviewed jobs are waiting.")
+    if more:
+        lines.append(f"➕ {more} more in the email and dashboard inbox")
     if ui_url:
         lines.append(f"📊 Dashboard: {ui_url}")
     return "\n".join(lines)

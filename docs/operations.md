@@ -33,8 +33,10 @@ The checked-in UI LaunchAgent and `run-ui.sh` include the Apple Silicon and
 Intel Homebrew binary directories. If Tesseract is installed elsewhere, set
 `JOB_RADAR_TESSERACT_CMD` in `.env` to its absolute executable path. An
 interactive shell's `PATH` is not inherited by an already running LaunchAgent.
-Searchable PDFs continue without OCR when Tesseract is unavailable; scanned
-PDFs still require Tesseract and English language data.
+PDFs with a text layer (such as resumes exported from Word, Google Docs, or
+LaTeX) are read directly with `pypdf` and never need OCR. Only scanned PDFs
+require Tesseract and English language data; without it, the document shows a
+plain explanation and a **Try again** button for after you install it.
 
 Docker installs `tesseract-ocr` and `tesseract-ocr-eng` automatically. The
 first document extraction can download Docling layout models and the
@@ -90,12 +92,35 @@ number of listings successfully delivered (including jobs listed in a digest),
 and `deferred` is the remaining pending notification backlog. A run can scrape
 many listings and still show `new alerts 0` when providers return jobs already
 known to SQLite. The default digest sends normal matches at 09:00 IST; only
-fresh, complete, direct-source jobs above the urgent threshold are immediate.
+fresh, eligible jobs above the urgent threshold are immediate.
 
-If a provider repeatedly returns the same page, inspect `provider_status` and
-the persisted `search_offset:<provider>:<search>` keys in `runtime_state`.
-Naukri may return zero listings when its anti-bot challenge is active; LinkedIn
-and the external adapters continue independently in that case.
+The `search_last_success:<provider>:<search>` keys in `runtime_state` decide how
+far back each search looks.
+
+## Email alerts
+
+Alerts are copied to email when `.env` contains an SMTP account. For Gmail, turn
+on 2-Step Verification, create an app password at
+<https://myaccount.google.com/apppasswords>, and set:
+
+```dotenv
+JOB_RADAR_SMTP_USER=you@gmail.com
+JOB_RADAR_SMTP_PASSWORD=the 16-letter app password
+```
+
+Then send a test: `.venv/bin/python -m job_radar.emailer`. Telegram remains the
+delivery record: a failed email is reported on Telegram and not retried.
+
+Naukri blocks automated search. Create job alerts on Naukri, LinkedIn, and
+Instahyre themselves; they arrive in the same inbox.
+
+## Failure alarms
+
+A crashed run, a missing resume PDF, a failing email account, or two awake hours
+without a completed search each send one warning a day on Telegram, and by email
+where possible. The application worker performs the two-hour check and polls
+Telegram commands. A missing
+resume PDF does not stop searches; the last saved profile is used.
 
 ## Local helper scripts
 
@@ -104,6 +129,52 @@ scraper, UI, and durable application worker using the project virtual
 environment and log under `data/`. Inspect the scripts before using them on
 another machine because they are local convenience wrappers, not the portable
 deployment interface.
+
+### Application browser worker
+
+The worker consumes a queue row only when it resolves to an application packet
+with a non-null approval timestamp and `approved`/`queued` status. The checked-
+in default remains `applications.submission_mode: review_required`; create and
+review a packet in the UI, confirm or downgrade every matched requirement, then
+use **Approve and queue**. Automatic score-based queueing remains unavailable in
+that mode.
+
+To tailor resumes per job, copy `docs/resume-facts.example.yaml` to
+`resumes/facts.yaml` (or set `JOB_RADAR_RESUME_FACTS_PATH`), fill it with true
+lines, mark each one `verified: true` only after checking it, run
+`.venv/bin/python -m job_radar.resume_builder --lint` until it reports no
+errors, then set `resume_tailoring.enabled: true`. Restart the UI and worker
+(`docs/macos-services.md`). In the packet view, use **Download resume** to read
+the exact PDF before approving.
+
+If you replace the resume file after approving, the browser backend refuses to
+upload it and the row becomes `needs_review`. Choose **Apply** (or create the
+packet) again to rebuild it against the new file, review it, approve it, and
+retry the queue row.
+
+The first browser backend is the allowlisted Greenhouse public application
+form. Install the Playwright Chromium runtime in the same environment used by
+the worker:
+
+```bash
+.venv/bin/python -m playwright install chromium
+```
+
+Set candidate values and, if needed, a private storage state in `.env`. Never
+commit those values or the storage-state JSON. Browser failures create an
+owner-only `data/application-evidence/<job-id>/attempt-NN/` directory containing
+`failure.png` and `trace.zip` when capture succeeds. The queue/API exposes
+relative artifact paths and an opaque `app-...` error reference; it does not
+persist raw browser errors, cookies, headers, or page bodies.
+
+An unknown required question, changed selector, CAPTCHA/MFA/session expiry, or
+missing confirmation becomes `needs_review`. A temporary failure before the
+final click can retry with the configured exponential delay. The worker marks
+the attempt immediately before clicking submit; if that attempt's lease later
+expires, recovery moves it to `needs_review` to avoid a duplicate submission.
+Inspect the trace with Playwright's trace viewer only from the private machine,
+and verify the employer site manually before using **Retry** on an ambiguous
+attempt.
 
 ## macOS LaunchAgents
 
@@ -116,8 +187,8 @@ live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 | Label | Definition | Behavior |
 |---|---|---|
 | `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
-| `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 1,800-second interval. |
-| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue worker. |
+| `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 900-second interval. |
+| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue and Telegram command worker. |
 
 The agents call repository wrapper scripts and write stdout/stderr under
 `data/`. Validate and install updated definitions with:
@@ -150,8 +221,7 @@ curl -fsS http://127.0.0.1:8765/health
 The scraper is a run-to-completion agent, so `state = not running` with a last
 exit code of zero is healthy between intervals. The UI should remain running.
 
-When Hirist reports a missing Playwright/Patchright executable, install the
-browser version required by the active virtual environment:
+Only the application worker uses a browser. If it reports a missing executable:
 
 ```bash
 .venv/bin/patchright install chromium

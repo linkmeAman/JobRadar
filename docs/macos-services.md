@@ -6,7 +6,7 @@ user that owns the project; `sudo` is not required.
 | Label | Role | Healthy idle state |
 |---|---|---|
 | `com.job-radar.ui` | Local web UI on port 8765 | `state = running` |
-| `com.job-radar.application-worker` | Application queue worker | `state = running` |
+| `com.job-radar.application-worker` | Application queue and Telegram command worker | `state = running` |
 | `com.job-radar.scraper` | Scheduled job scraper | `state = not running`, last exit code `0` |
 
 ## Restart all services
@@ -22,7 +22,7 @@ done
 ```
 
 The scraper runs to completion and then exits normally. It starts again at its
-configured 30-minute interval. The UI and application worker remain running.
+configured 15-minute interval. The UI and application worker remain running.
 Run this after any code change that affects Telegram buttons, callbacks, or
 message formatting so the LaunchAgents load the new Python modules.
 
