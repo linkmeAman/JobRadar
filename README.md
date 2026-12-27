@@ -477,7 +477,8 @@ back to the original `sha256(title + company + site)` identity.
 Existing databases migrate lazily and safely: when a current URL matches the
 URL stored in an old legacy record, its ID is upgraded without marking the job
 new or resending it. Separate URLs with the same title, company, and provider
-remain separate openings.
+remain separate openings, but one that was already alerted from another listing in
+the last 14 days is only shown in the Inbox.
 
 Undelivered jobs older than `matching.pending_expiry_days` are marked expired
 and are no longer retried. The default is seven days.

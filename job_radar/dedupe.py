@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import unicodedata
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,6 +67,18 @@ def normalize_company(value: Any) -> str:
     """Normalize common legal suffixes for company history and matching."""
     text = re.sub(r"[^a-z0-9]+", " ", _text(value).lower()).strip()
     return re.sub(r"\s+", " ", _COMPANY_SUFFIXES.sub(" ", text)).strip()
+
+
+def normalize_title(value: Any) -> str:
+    """Ignore case, spacing and punctuation, but keep every script and C++/C#."""
+    # U+FE0F only styles the emoji before it.
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("\ufe0f", "")
+    return " ".join(
+        "".join(
+            char if char in "+#" or unicodedata.category(char)[0] in "LMN" else " "
+            for char in text
+        ).split()
+    )
 
 
 def _job_id(title: Any, company: Any, site: Any) -> str:

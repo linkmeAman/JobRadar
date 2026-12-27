@@ -29,7 +29,6 @@ from . import (
     market,
     matcher,
     notifier,
-    opportunity,
     outreach,
     resume_profile,
     run_lock,
@@ -262,7 +261,7 @@ def _rejudge_batch(
     evaluated = matcher.evaluate_jobs(
         pd.DataFrame(payloads), profile, feedback=feedback, **options
     )
-    evaluated = market.add_action_scores(opportunity.score_jobs(evaluated))
+    evaluated = market.rank(evaluated)
     alerts = []
     for stored, (_, row) in zip(rows, evaluated.iterrows(), strict=True):
         job_id = stored["job_id"]
@@ -678,8 +677,7 @@ def run(
                         exc,
                     )
 
-            evaluated = opportunity.score_jobs(evaluated)
-            evaluated = market.add_action_scores(evaluated)
+            evaluated = market.rank(evaluated)
 
             if dry_run or explain:
                 _print_explanations(evaluated)
@@ -739,6 +737,7 @@ def run(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
             automations.run_for_new_jobs(config)
+            logging.info("repeat_alerts_skipped=%d", market.skip_repeat_alerts())
             all_pending = market.without_hidden_jobs(dedupe.pending_notifications())
             counts["pending_count"] = len(all_pending)
             max_alerts = int(

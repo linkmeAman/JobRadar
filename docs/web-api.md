@@ -187,7 +187,8 @@ breakdowns.
 
 ### Conversion workflow
 
-- `GET /api/today` returns company-bounded decisions not yet triaged or applied
+- `GET /api/today` (each item includes `opportunity_reasons`, which may hold
+  `reposted` or `warning:` labels) returns company-bounded decisions not yet triaged or applied
   to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
   Each item lists the `skills` its post names, required ones first.
 - `GET /api/unfinished` returns the three newest active jobs with a `save`,

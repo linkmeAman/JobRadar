@@ -31,7 +31,6 @@ from . import (
     market,
     matcher,
     notifier,
-    opportunity,
     outreach,
     resume_profile,
     run_lock,
@@ -928,17 +927,6 @@ def delete_import(import_id: str) -> None:
 # --- Adding the job ---------------------------------------------------------
 
 
-def _title_key(value: Any) -> str:
-    # U+FE0F only styles the emoji before it.
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("\ufe0f", "")
-    return " ".join(
-        "".join(
-            char if char in "+#" or unicodedata.category(char)[0] in "LMN" else " "
-            for char in text
-        ).split()
-    )
-
-
 def _shared_link(url: str) -> bool:
     parsed = urlsplit(url)
     return bool(
@@ -968,7 +956,7 @@ def _known_jobs(
                ORDER BY first_seen_at DESC""",
             (dedupe.normalize_company(company), company),
         )
-        if _title_key(row["title"]) == _title_key(title)
+        if dedupe.normalize_title(row["title"]) == dedupe.normalize_title(title)
     ]
 
 
@@ -1067,7 +1055,7 @@ def _add_job(
     frame = matcher.evaluate_jobs(
         pd.DataFrame([row]), profile, feedback=dedupe.feedback_adjustments(), **options
     )
-    frame = market.add_action_scores(opportunity.score_jobs(frame))
+    frame = market.rank(frame)
     rated = frame.iloc[0]
     note = None
     if not rated["matched"] or not rated["country_eligible"]:

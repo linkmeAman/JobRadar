@@ -150,9 +150,9 @@ class StoredCandidateTests(unittest.TestCase):
             "_search_name": "market_backend",
             **changes,
         }
-        evaluated = main.market.add_action_scores(main.opportunity.score_jobs(
+        evaluated = market.rank(
             main.matcher.evaluate_jobs(pd.DataFrame([job]), PROFILE, **OPTIONS)
-        ))
+        )
         market.persist_evaluated(
             evaluated, 1, now=datetime.now(timezone.utc) - timedelta(hours=hours)
         )

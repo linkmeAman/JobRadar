@@ -82,6 +82,14 @@ ID and associated feedback/application references without treating the job as
 new. Different normalized URLs remain different openings even when title,
 company, and site match.
 
+Alerts are stricter than identity. Before alerts are chosen,
+`market.skip_repeat_alerts` compares waiting jobs with each other and with everything
+alerted in the last 14 days. Same normalized company and title, and the same or an
+unknown city, means one alert: the employer's own board (`ats:*`) wins when several
+wait. The others get `expired_at` and stay in the Inbox. Two known, different cities
+still give two alerts. An automation with the action `alert` sends its own alerts and
+does not use this check.
+
 Short 12-character IDs shown in Telegram are prefixes. Prefix resolution must
 match exactly one stored job; ambiguous or unknown prefixes are rejected.
 

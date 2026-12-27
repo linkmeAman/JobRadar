@@ -45,7 +45,7 @@ flowchart TD
 | `scraper.py` | Per-site JobSpy isolation, search validation, cooldown handling, and status reporting. |
 | `sources/runner.py` | External-source scheduling, isolation, merging, and status reporting. |
 | `matcher.py` | Hard exclusions, eligibility decisions, deterministic scoring, and explanations. |
-| `opportunity.py` | Freshness, source quality, remote, salary, and description-quality ranking. |
+| `opportunity.py` | Freshness, source quality, remote, salary, and description-quality ranking; repost and scam-wording labels. |
 | `semantic.py` | Optional OpenAI embedding bonus for borderline, non-excluded jobs. |
 | `dedupe.py` | Job identity, notification persistence, delivery state, and legacy metrics. |
 | `market.py` | All-job persistence, requirement extraction, action priority, Today queue, trends, retention, and digest state. |
@@ -96,6 +96,15 @@ a rule change, so sightings, last-seen times, and run counts do not change. In `
 market queue so failed urgent sends can retry, while the 09:00 and 18:00 digests select
 only undelivered jobs and mark their slot (`daily_digest_date`, "date hour") only after Telegram accepts the
 message.
+
+The opportunity score also carries two kinds of label, stored in
+`opportunity_reasons`. `reposted -10`: the same company, title, and place was first
+seen over 30 days ago under another ID. `warning: ... -20`: the text asks the
+applicant for a fee or deposit, or names WhatsApp or Telegram as the only contact.
+They lower the rank and never exclude: a job with a warning comes last in the digest
+and shows the warning in Telegram, email, and the dashboard. Action priority, and so
+instant alerts, do not change. The wording rules in `opportunity.py` prefer missing a
+scam to accusing a normal post.
 
 An unhandled error after a run record is created changes that record to
 `failed` and stores a bounded error string before the exception is re-raised.

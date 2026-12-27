@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 import requests
 
+from . import opportunity
 from .environment import load_env_file
 
 TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
@@ -167,6 +168,10 @@ def format_job_message(row: pd.Series) -> str:
     action_priority = _value(row, "action_priority")
     if _is_present(action_priority):
         lines.append(f"⚡ Action priority: {action_priority}/100")
+    lines.extend(
+        f"⚠️ Check first: {warning}"
+        for warning in opportunity.warnings(_value(row, "opportunity_reasons"))
+    )
 
     source_line = f"🔎 {_source_name(_value(row, 'site'))}"
     posted = _posted_age(_value(row, "date_posted"))
