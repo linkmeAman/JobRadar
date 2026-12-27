@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 import requests
 
+from . import contacts
 from .environment import load_env_file
 
 TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
@@ -157,6 +158,10 @@ def format_job_message(row: pd.Series) -> str:
         location = place(", ".join(location_parts)) or "Location not listed"
 
     lines = [f"🆕 {title}", f"🏢 {company} · 📍 {location}"]
+
+    known = contacts.line(_value(row, "company"))
+    if known:
+        lines.append(f"🤝 {known}")
 
     match_score = _value(row, "match_score")
     match_reasons = _value(row, "match_reasons")

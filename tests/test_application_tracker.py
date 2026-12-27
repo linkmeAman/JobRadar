@@ -250,6 +250,31 @@ class ApplicationTrackerTests(unittest.TestCase):
 
         send_text.assert_called_once_with("Hello.\nfounder@acme.test")
 
+    def test_network_message_includes_the_referral_request(self) -> None:
+        draft = {
+            "short_message": "Hello.", "contacts": [], "people_search_url": None,
+            "referrals": [
+                {"name": "Dana Iyer", "relation": "friend", "message": "Hi Dana"}
+            ],
+        }
+        with patch(
+            "job_radar.market.set_triage",
+            return_value={"job_id": self.job_id, "decision": "network_first"},
+        ), patch(
+            "job_radar.main.load_config", return_value={"resume": {}},
+        ), patch(
+            "job_radar.resume_profile.saved_skills", return_value=[]
+        ), patch(
+            "job_radar.outreach.draft", return_value=draft
+        ), patch(
+            "job_radar.application_tracker.notifier.send_text"
+        ) as send_text:
+            application_tracker._callback_reply(f"jr:network:{self.job_id[:12]}")
+
+        send_text.assert_called_once_with(
+            "Hello.\n\nYou know Dana Iyer (friend). You could send:\nHi Dana"
+        )
+
     def test_old_callback_falls_back_to_plain_message_and_advances(self) -> None:
         updates = [
             {

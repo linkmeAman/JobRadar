@@ -551,6 +551,10 @@ def _callback_reply(data: str, callback_id: str = "") -> str | None:
             lines = [draft["short_message"], *draft["contacts"]]
             if draft.get("people_search_url"):
                 lines.append(draft["people_search_url"])
+            for person in draft.get("referrals") or []:
+                relation = f" ({person['relation']})" if person["relation"] else ""
+                lines.append(f"\nYou know {person['name']}{relation}. You could send:")
+                lines.append(person["message"])
             notifier.send_text("\n".join(lines))
             return f"Networking-first saved: {result['job_id'][:12]}"
         if action == "less":
