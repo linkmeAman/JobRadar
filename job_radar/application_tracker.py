@@ -114,6 +114,12 @@ def mark_applied(
                     """,
                     (job_id, timestamp),
                 )
+            # The form filler must not apply a second time.
+            connection.execute(
+                """UPDATE application_queue SET status = 'cancelled', updated_at = ?
+                   WHERE job_id = ? AND status IN ('queued', 'retry')""",
+                (_now().isoformat(), job_id),
+            )
     finally:
         connection.close()
     dedupe.record_feedback(job_id, "applied", source="application")
