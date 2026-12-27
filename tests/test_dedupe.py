@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from job_radar import dedupe
+from job_radar import application_tracker, dedupe, market
 
 
 class DedupeTests(unittest.TestCase):
@@ -286,6 +286,46 @@ class DedupeTests(unittest.TestCase):
         self.assertIn("python", adjustments["preferred_skills"])
         self.assertIn("fastapi", adjustments["preferred_skills"])
         self.assertIn("spamco", adjustments["penalized_companies"])
+
+    def test_only_a_company_reason_or_show_fewer_penalizes_the_company(self) -> None:
+        cases = {
+            "Skipped": ("other", "telegram", False, False),
+            "Too Senior": ("seniority", "web", False, False),
+            "Wrong City": ("location", "web", False, False),
+            "Bad Employer": ("company", "web", False, True),
+            "Fewer Please": (None, None, True, True),
+            "Skipped Then Fewer": ("other", "telegram", True, True),
+        }
+        jobs = pd.DataFrame(
+            [
+                {"title": "Backend Engineer", "company": company, "site": "google",
+                 "job_url": f"https://example.test/feedback/{index}"}
+                for index, company in enumerate(cases)
+            ]
+        )
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        for (_, row), (reason, actor, fewer, _) in zip(
+            jobs.iterrows(), cases.values(), strict=True
+        ):
+            job_id = dedupe.job_id_for(row)
+            if reason:
+                market.set_triage(job_id, "reject", reason=reason, actor=actor)
+            if fewer:
+                application_tracker._callback_reply(f"jr:less:{job_id[:12]}")
+        expected = sorted(
+            company.lower() for company, case in cases.items() if case[3]
+        )
+        for read_only in (False, True):
+            self.assertEqual(
+                dedupe.feedback_adjustments(read_only=read_only)["penalized_companies"],
+                expected,
+            )
+        # Changing the reason later also changes the penalty.
+        market.set_triage(dedupe.job_id_for(jobs.iloc[3]), "reject", reason="stack")
+        self.assertNotIn(
+            "bad employer", dedupe.feedback_adjustments()["penalized_companies"]
+        )
 
     def test_metrics_track_feedback_and_duplicate_events(self) -> None:
         job = pd.DataFrame(

@@ -10,6 +10,7 @@ from html import escape
 from typing import Any
 from urllib.parse import quote
 
+from . import opportunity
 from .environment import load_env_file
 from .notifier import _is_present, _posted_age, _source_name, place
 
@@ -46,6 +47,9 @@ def _facts(job: dict[str, Any]) -> list[str]:
             f"–{_text(job, 'max_amount')}".strip()
         )
     facts.append(_source_name(job.get("site")))
+    facts.extend(
+        f"⚠️ {warning}" for warning in opportunity.warnings(job.get("opportunity_reasons"))
+    )
     return facts
 
 

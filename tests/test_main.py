@@ -300,7 +300,7 @@ class MainTests(unittest.TestCase):
             "dedupe.pending_notifications": pd.DataFrame(),
             "dedupe.mark_notified": None,
             "market.pending_urgent_jobs": urgent,
-            "market.digest_due": bool(waiting),
+            "market.digest_due": "2026-08-22 09" if waiting else None,
             "market.today": waiting,
             "market.mark_digest_sent": None,
             "notifier.send_text": None,
@@ -345,6 +345,40 @@ class MainTests(unittest.TestCase):
             "market.pending_urgent_jobs": urgent,
         })
         self.assertEqual(order, ["stored", "automated", "urgent"])
+
+    def test_stored_candidates_get_the_budget_left_before_alerts_are_chosen(self) -> None:
+        config = _config()
+        config["notifications"] = {"mode": "digest_urgent"}
+        config["scraping"]["fetch_descriptions"] = True
+        order = []
+
+        def add(jobs, *, budget, persist_state):
+            budget["linkedin"] -= 3
+            return jobs
+
+        def describe(budget, *_args):
+            order.append(budget["linkedin"])
+            raise sqlite3.OperationalError("locked")
+
+        def stored(jobs):
+            order.append("stored")
+            return jobs
+
+        def urgent(*_args, **_kwargs):
+            order.append("urgent")
+            return pd.DataFrame()
+
+        with self.assertLogs(level="ERROR") as logs:
+            calls = self._deliver(pd.DataFrame(), [], **{
+                "load_config": config,
+                "enrich.add_descriptions": add,
+                "_describe_stored": describe,
+                "dedupe.filter_new": stored,
+                "market.pending_urgent_jobs": urgent,
+            })
+        self.assertNotIn("error", calls)
+        self.assertIn("stored_descriptions=failed", "\n".join(logs.output))
+        self.assertEqual(order, ["stored", 1, "urgent"])
 
     def test_realtime_delivery_excludes_automatically_hidden_jobs(self) -> None:
         jobs = pd.DataFrame([
@@ -462,6 +496,22 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(calls["dedupe.mark_notified"].call_count, marked)
                 self.assertIn("12 more", calls["notifier.send_text"].call_args.args[0])
 
+    def test_empty_evening_digest_is_skipped_but_an_empty_morning_one_is_sent(self) -> None:
+        config = _config()
+        config["notifications"] = {"mode": "digest_urgent", "digest_hours": [9, 18]}
+        for slot, sent in (("2026-08-22 09", 1), ("2026-08-22 18", 0)):
+            with self.subTest(slot=slot):
+                calls = self._deliver(
+                    pd.DataFrame(columns=["job_id"]), [],
+                    **{"load_config": config, "market.digest_due": slot},
+                )
+                self.assertNotIn("error", calls)
+                self.assertEqual(calls["notifier.send_text"].call_count, sent)
+                calls["market.mark_digest_sent"].assert_called_once_with(slot)
+                self.assertEqual(
+                    calls["market.digest_due"].call_args.kwargs["hours"], [9, 18]
+                )
+
     def test_digest_failure_does_not_consume_the_daily_slot(self) -> None:
         config = _config()
         config["notifications"] = {
@@ -513,7 +563,9 @@ class MainTests(unittest.TestCase):
             stack.enter_context(
                 patch("job_radar.main.market.pending_urgent_jobs", return_value=empty_urgent)
             )
-            stack.enter_context(patch("job_radar.main.market.digest_due", return_value=True))
+            stack.enter_context(patch(
+                "job_radar.main.market.digest_due", return_value="2026-08-22 09"
+            ))
             today = stack.enter_context(patch("job_radar.main.market.today", return_value=[]))
             stack.enter_context(
                 patch(
@@ -836,6 +888,39 @@ class RejudgeTests(unittest.TestCase):
         evaluate.assert_not_called()
         extract.assert_not_called()
         connect.assert_called_once_with(read_only=True)
+
+    def test_changed_feedback_rejudges_once_without_alerting_old_jobs(self):
+        self.jobs = pd.concat(
+            [
+                self.jobs.iloc[[1]].assign(job_url=f"https://example.test/{label}")
+                for label in ("old", "fresh")
+            ],
+            ignore_index=True,
+        )
+        self.config["matching"]["minimum_score"] = 10
+        options = main._matching_options(self.config, self.python)
+        penalty = {"preferred_skills": [], "penalized_companies": ["cloudfern"]}
+        evaluated = market.add_action_scores(opportunity.score_jobs(
+            matcher.evaluate_jobs(self.jobs, self.python, feedback=penalty, **options)
+        ))
+        self.assertFalse(evaluated["matched"].any())
+        market.persist_evaluated(evaluated, 1)
+        ids = [dedupe.job_id_for(row) for _, row in self.jobs.iterrows()]
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE market_jobs SET first_seen_at = datetime('now', '-10 days') "
+                "WHERE job_id = ?", (ids[0],),
+            )
+        main._rejudge_stored(self.python, options, penalty, 7)
+        main._rejudge_stored(self.python, options, dedupe.feedback_adjustments(), 7)
+        self.assertEqual(self._rows("SELECT DISTINCT matched FROM market_jobs"), [(1,)])
+        self.assertEqual(list(dedupe.pending_notifications()["job_id"]), [ids[1]])
+        # Rejudging must not change the feedback, or every run would rejudge again.
+        dedupe.record_feedback(ids[1], "relevant")
+        main._rejudge_stored(self.python, options, dedupe.feedback_adjustments(), 7)
+        with patch.object(matcher, "evaluate_jobs", autospec=True) as evaluate:
+            main._rejudge_stored(self.python, options, dedupe.feedback_adjustments(), 7)
+        evaluate.assert_not_called()
 
     def test_changed_options_or_rule_bytes_trigger_rejudging_without_semantic_api(self):
         self._seed()

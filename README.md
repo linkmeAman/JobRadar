@@ -205,7 +205,7 @@ Every evaluated listing is stored before resume filtering. Requirement
 extraction is local, token-aware, evidence-backed, and versioned. Alerts
 go to Telegram and, when configured, [email](docs/operations.md#email-alerts).
 Fresh, eligible jobs at priority 60+ from any source alert immediately;
-the rest go into one 09:00 Asia/Kolkata digest. Every search reads the newest page
+the rest go into the 09:00 and 18:00 Asia/Kolkata digests. Every search reads the newest page
 and looks back only to its last success. In Sources, `new alerts` means new
 notification identities, while `sent jobs` means listings accepted by
 Telegram; existing matched listings can therefore produce `new alerts 0` while
@@ -359,8 +359,9 @@ Telegram alerts also include inline buttons:
 
 - `Apply`: records an apply decision and prepares a reviewable evidence packet.
 - `Save`: stores a neutral triage decision without creating an application.
-- `Reject` / `Show fewer like this`: stores an `other` negative triage reason;
-  the UI supports the full structured reason taxonomy.
+- `Skip`: hides this job with the reason `other`; the UI supports the full
+  structured reason taxonomy.
+- `Show fewer like this`: also ranks this company's jobs lower.
 - `Contacted`: refreshes the latest contact timestamp for tracked applications.
 - `Open job`: opens the listing URL.
 
@@ -372,8 +373,9 @@ python -m job_radar.main --feedback 1a2b3c4d5e6f irrelevant
 ```
 
 Positive feedback adds small bonuses for repeatedly accepted skills.
-`irrelevant` adds a conservative company penalty without creating a hard
-exclusion.
+`irrelevant`, `Show fewer like this`, and a rejection with the reason `company`
+add a conservative company penalty without creating a hard exclusion. Rejecting a
+job for any other reason does not count against its company.
 
 ## Application tracking and follow-ups
 
@@ -475,7 +477,8 @@ back to the original `sha256(title + company + site)` identity.
 Existing databases migrate lazily and safely: when a current URL matches the
 URL stored in an old legacy record, its ID is upgraded without marking the job
 new or resending it. Separate URLs with the same title, company, and provider
-remain separate openings.
+remain separate openings, but one that was already alerted from another listing in
+the last 14 days is only shown in the Inbox.
 
 Undelivered jobs older than `matching.pending_expiry_days` are marked expired
 and are no longer retried. The default is seven days.

@@ -38,13 +38,14 @@ launchctl list | grep job-radar                    # 3 services; -15 only means 
 4. Jobs are matched. Likely matches with no description get one
    (`enrich.py`) and are matched again.
 5. Fresh, eligible, high-priority jobs are sent at once. The rest wait for the
-   09:00 IST digest. Email, when configured, is a copy of Telegram.
+   09:00 or 18:00 IST digest. Email, when configured, is a copy of Telegram.
 6. The worker process separately warns after two awake hours without a completed
    run.
 
 Before scraping, a normal run fingerprints the current profile's skills, primary
-languages, named roles and experience, the matching options, matcher/taxonomy
-bytes, and extractor version. When `runtime_state.judged_with` changes, it
+languages, named roles and experience, the matching options, the feedback
+(accepted skills and penalized companies), matcher/taxonomy bytes, and extractor
+version. A new decision causes one pass only when it changes that feedback. When `runtime_state.judged_with` changes, it
 rejudges jobs seen within 30 days and all currently matched jobs, in batches of
 200 using deterministic matching, opportunity scoring and action scoring. It
 uses stored description/country/remote/date values before raw payload values;
@@ -79,6 +80,8 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | To change | Edit | Tests |
 |---|---|---|
 | Which jobs count as a match | `matcher.py`, `matching:` in `config.yaml` | `test_matcher.py` |
+| Repeat alerts, reposts | `market.skip_repeat_alerts`, `market._reposted` | `test_market.py` |
+| Fee and chat-only warnings | `opportunity.py` | `test_opportunity.py` |
 | What is sent instantly | `market.urgent_jobs`, `notifications.urgent_priority` | `test_market.py`, `test_main.py` |
 | Email look or transport | `emailer.py` | `test_emailer.py` |
 | LinkedIn or Indeed searches | `search_generator.py`, `scraper.py` | `test_search_generator.py`, `test_scraper.py` |
@@ -106,6 +109,7 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | Instant alerts start at priority 50 | An hour-old LinkedIn "Backend Engineer" without a description scores 50 (59 if remote), so the former 60 held it until 09:00. History shows at most 7 such jobs a day. |
 | The digest covers everything waiting, up to 50 | It used to send 8 a day while unsent jobs expired after 7 days; the first run alone left 80 waiting. Telegram lists 8, the email lists all. |
 | Two LinkedIn searches and at most four job pages per run | Searches worked; job pages returned 429 quickly in every full test. A refusal pauses pages for 120 minutes, growing to 720. |
+| Missing descriptions are retried for 72 hours | In two days 90 of 107 matched LinkedIn jobs had no description, and 52 undescribed India jobs scored 5 with a cut of 6. Job pages pause for 2-12 hours after a refusal, so the first run rarely gets the text. |
 | Plain HTTP for Hirist, embedded JSON for Cutshort | Both return everything without a browser, which was the largest memory cost. |
 | Gmail SMTP | Free, no domain needed, 500 mails a day. Resend (100 a day) and Brevo (300 a day) are fallbacks. |
 | Dashboard refreshes one view every 60 s | It previously made 12 requests every 10 s. |
@@ -143,6 +147,8 @@ Measured whole runs: 71 s, 15 s CPU with every source due; 8 s, 0.9 s CPU,
 
 - An empty result is not proof of success. JobSpy logs an error and returns no
   rows, so `scraper.py` reads those logged errors as failures.
+- JobSpy adds the running total to its LinkedIn offset, so one call for 30 results
+  skips 20-29. `scraper._linkedin_slices` asks for 20 at a time.
 - Mock with `autospec=True`. A plain mock hid a call with missing arguments.
 - `.env` holds two `JOB_RADAR_RESUME_PATHS` lines. Renaming the PDF means
   changing both.
@@ -189,9 +195,12 @@ Two Codex reviews ran on 27 December 2026. These points were checked and left:
   is lost, the retry can send it twice. A rare duplicate beats a missed job.
 - **SmartRecruiters and Hirist extra pages.** The first page is the newest.
 
-A range such as "3-8 years" is judged by its lower number when that number is
-at most `matching.years_of_experience`, otherwise by its upper number
-(`matcher._required_years`). `job_sightings` holds
+A range such as "4-7 years" is judged by its lower number, like "4+ years"
+(`matcher._required_years`): with 3 years and a maximum of 5 it passes, labelled
+"4+ years stretch", while "6-9 years" is rejected. "Member of Technical Staff"
+and "MTS" are read as "software engineer" (`matcher.role_title`), so the seniority
+word "staff" does not reject them; "Senior" or "Principal" before them still does.
+`job_sightings` holds
 about 125 MB of the 221 MB database; deleting old rows needs the owner's
 agreement.
 

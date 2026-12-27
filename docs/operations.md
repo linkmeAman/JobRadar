@@ -91,7 +91,7 @@ In the Sources view, `scraped` is the number of listings returned by providers,
 number of listings successfully delivered (including jobs listed in a digest),
 and `deferred` is the remaining pending notification backlog. A run can scrape
 many listings and still show `new alerts 0` when providers return jobs already
-known to SQLite. The default digest sends normal matches at 09:00 IST; only
+known to SQLite. The digests send normal matches at 09:00 and 18:00 IST; only
 fresh, eligible jobs above the urgent threshold are immediate.
 
 The `search_last_success:<provider>:<search>` keys in `runtime_state` decide how

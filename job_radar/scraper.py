@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import random
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -16,7 +18,10 @@ from jobspy.model import Location
 
 from . import scrape_state
 
+logger = logging.getLogger(__name__)
+
 _CONFIG_ONLY_KEYS = {"name", "always_run"}
+_LINKEDIN_SLICE = 20
 _ORIGINAL_LINKEDIN_GET_LOCATION = LinkedIn._get_location
 
 
@@ -74,6 +79,33 @@ def _provider_errors(site: str) -> Iterator[list[str]]:
         yield errors
     finally:
         logger.removeHandler(handler)
+
+
+def _linkedin_slices(params: Mapping[str, Any], errors: list[str]) -> pd.DataFrame:
+    """Read LinkedIn results without gaps, keeping what arrived before a refusal.
+
+    JobSpy adds the running total to its offset, so one call for 30 results reads
+    0, 10 and 30. The first two pages of a call are always contiguous.
+    """
+    wanted = int(params.get("results_wanted", 15) or 15)
+    frames: list[pd.DataFrame] = []
+    for offset in range(0, wanted, _LINKEDIN_SLICE):
+        size = min(_LINKEDIN_SLICE, wanted - offset)
+        if frames:
+            time.sleep(random.uniform(3, 7))  # JobSpy waits as long between pages.
+        try:
+            jobs = scrape_jobs(**{**params, "offset": offset, "results_wanted": size})
+        except Exception as exc:
+            if not frames:
+                raise
+            errors.append(str(exc))
+            break
+        if jobs is None or jobs.empty:
+            break
+        frames.append(jobs)
+        if errors or len(jobs) < size:
+            break
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
 def _bound_posting_age(jobs: pd.DataFrame, window_hours: int) -> pd.DataFrame:
@@ -212,11 +244,17 @@ def run_all(
                     if key not in _CONFIG_ONLY_KEYS
                 }
                 with _provider_errors(site) as provider_errors:
-                    jobs = scrape_jobs(**params)
+                    jobs = (
+                        _linkedin_slices(params, provider_errors)
+                        if site == "linkedin"
+                        else scrape_jobs(**params)
+                    )
                 if provider_errors and (jobs is None or jobs.empty):
                     raise RuntimeError(provider_errors[-1])
                 if not provider_errors:
                     completed_searches.append((site, name))
+                elif "429" in provider_errors[-1]:
+                    blocked_sites.add(site)
 
                 if jobs is None or jobs.empty:
                     cooldown_end = None
@@ -246,11 +284,26 @@ def run_all(
                 else:
                     jobs["site"] = jobs["site"].fillna(site)
                 jobs["_search_name"] = name
+                if site == "linkedin" and site_search.get("is_remote"):
+                    # JobSpy only says remote when the card's words do.
+                    jobs["is_remote"] = True
+                if (window_hours or 0) > 6 and len(jobs) >= site_search["results_wanted"]:
+                    logger.warning(
+                        "catch_up_cap=reached search=%s site=%s results=%d window_hours=%d",
+                        name, site, len(jobs), window_hours,
+                    )
                 if window_hours is not None and window_hours <= 24:
                     jobs = _bound_posting_age(jobs, window_hours)
 
                 results.append(jobs)
-                if persist_state:
+                if persist_state and site in blocked_sites:
+                    # Refused partway: keep the jobs, but do not ask again too soon.
+                    scrape_state.record_blocked(
+                        site,
+                        base_cooldown_minutes=cooldown_minutes,
+                        max_cooldown_minutes=max_cooldown_minutes,
+                    )
+                elif persist_state:
                     scrape_state.record_success(
                         site,
                         len(jobs),
@@ -329,5 +382,10 @@ def run_all(
                     )
 
     jobs = pd.concat(results, ignore_index=True) if results else pd.DataFrame()
+    if {"job_url", "is_remote"} <= set(jobs.columns):
+        # A search without the remote filter must not undo what the other one knows.
+        remote = jobs["site"].eq("linkedin") & jobs["is_remote"].eq(True)
+        urls = jobs.loc[remote, "job_url"].dropna()
+        jobs.loc[jobs["job_url"].isin(urls), "is_remote"] = True
     outcome = ScrapeOutcome(jobs, provider_status, completed_searches)
     return outcome if return_report else jobs

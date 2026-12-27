@@ -33,7 +33,8 @@ workflow:
 
 notifications:
   mode: digest_urgent
-  digest_hour: 9
+  # One digest at each hour, in `timezone`. An evening with nothing new sends none.
+  digest_hours: [9, 18]
   timezone: Asia/Kolkata
   # Fresh matches at or above this score alert immediately, from any source.
   urgent_priority: 50

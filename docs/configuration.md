@@ -82,7 +82,7 @@ silently falling back to the static resume.
 | `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
 | `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
 | `maximum_required_years` | integer | `5` | Fallback hard experience ceiling when the CV has no detected years; otherwise CV years plus two. |
-| `years_of_experience` | integer | `0` | Fallback experience when the CV has no detected years; shipped config uses `3`. For a range `a-b years`, use `a` when `a <= years_of_experience`, otherwise `b`. |
+| `years_of_experience` | integer | `0` | Fallback experience when the CV has no detected years; shipped config uses `3`. A range `a-b years` asks for `a`, like `a+ years`. A job that asks for more than these years but not more than the maximum passes and is labelled `4+ years stretch` in its match reasons. |
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
@@ -191,8 +191,12 @@ Discovered companies are merged with this list at run time.
 `workflow.daily_capacity` defaults to eight decisions and
 `workflow.company_limit` defaults to two roles from one company per day.
 
-`notifications.mode` is `digest_urgent` by default. The daily digest uses
-`digest_hour: 9` and `timezone: Asia/Kolkata`; immediate delivery additionally
+`notifications.mode` is `digest_urgent` by default. `digest_hours`
+(default `[9]`, production `[9, 18]`) lists the hours of the daily digests in
+`timezone` (`Asia/Kolkata`); a lone `digest_hour: 9` still works. Each one is sent
+once a day. Only the latest hour that has passed counts, so a digest missed while
+the Mac slept is not sent on top of the next one. The first digest of the day is
+always sent; a later one only when jobs are waiting. Immediate delivery additionally
 requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 50). At most
 `matching.max_alerts_per_run` are sent per run.
 
@@ -206,7 +210,8 @@ previews are disabled for Job Radar messages to keep cards readable on mobile.
 JobSpy searches always read the newest page. `hours_old` is a ceiling: each search
 looks back only to its last success. `scraping.fetch_descriptions` (default
 `false`, production `true`) reads full text for promising LinkedIn and Greenhouse
-jobs before the final match.
+jobs before the final match. A run reads at most four LinkedIn job pages: first for
+its own candidates, then for stored ones (see [Sources](sources.md)).
 
 ## Applications, monitoring, backups, and semantic scoring
 
