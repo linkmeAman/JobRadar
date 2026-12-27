@@ -166,6 +166,14 @@ the boards fail.
 Greenhouse lists omit descriptions; `enrich.py` reads them for promising jobs, as
 it does for LinkedIn, when `scraping.fetch_descriptions` is on.
 
+LinkedIn often refuses job pages for hours, so whatever is left of the four pages
+per run goes to stored LinkedIn candidates first seen in the last 72 hours: not
+excluded, score 4 or more, no full description, active, and not rejected or applied
+to; newest first, then best. The job is judged again with its text, and a new match
+is alerted like a new job. A job page that answers 404 or 410 is not requested again;
+one without readable text is given up after three tries (`description_failures` in
+`runtime_state`). A cooldown of `linkedin_details` stops all of this.
+
 Supported providers:
 
 | Provider | Public API identifier | Result `site` |

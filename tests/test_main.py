@@ -344,6 +344,40 @@ class MainTests(unittest.TestCase):
         })
         self.assertEqual(order, ["stored", "automated", "urgent"])
 
+    def test_stored_candidates_get_the_budget_left_before_alerts_are_chosen(self) -> None:
+        config = _config()
+        config["notifications"] = {"mode": "digest_urgent"}
+        config["scraping"]["fetch_descriptions"] = True
+        order = []
+
+        def add(jobs, *, budget, persist_state):
+            budget["linkedin"] -= 3
+            return jobs
+
+        def describe(budget, *_args):
+            order.append(budget["linkedin"])
+            raise sqlite3.OperationalError("locked")
+
+        def stored(jobs):
+            order.append("stored")
+            return jobs
+
+        def urgent(*_args, **_kwargs):
+            order.append("urgent")
+            return pd.DataFrame()
+
+        with self.assertLogs(level="ERROR") as logs:
+            calls = self._deliver(pd.DataFrame(), [], **{
+                "load_config": config,
+                "enrich.add_descriptions": add,
+                "_describe_stored": describe,
+                "dedupe.filter_new": stored,
+                "market.pending_urgent_jobs": urgent,
+            })
+        self.assertNotIn("error", calls)
+        self.assertIn("stored_descriptions=failed", "\n".join(logs.output))
+        self.assertEqual(order, ["stored", 1, "urgent"])
+
     def test_realtime_delivery_excludes_automatically_hidden_jobs(self) -> None:
         jobs = pd.DataFrame([
             {"title": "Backend Engineer", "company": "Invented Elm",
