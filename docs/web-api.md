@@ -310,7 +310,10 @@ read on this machine, and no link is opened.
   50,000 characters. HEIC is refused.
 - `PATCH /api/job-imports/{id}` takes any of `title`, `company`, `location`, and
   `url`. It adds the job once title and company are known, and corrects a job that
-  was already added, which keeps its `job_id`.
+  was already added, which keeps its `job_id`. A job found on a job site keeps its
+  published details: a different value returns `400`, unless the new title and company
+  match another job, or a new link leads to another or a new one. The import then
+  points to that job.
 - `POST /api/job-imports/{id}/retry` reads a `failed` or `needs_details` import
   again, or repeats a failed preparation (`202`; `404` unknown; `409` otherwise).
 - `DELETE /api/job-imports/{id}` removes the record and its file. The job stays.

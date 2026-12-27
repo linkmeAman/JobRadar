@@ -8,7 +8,6 @@ import shutil
 import sqlite3
 import stat
 import subprocess
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -20,15 +19,16 @@ import pandas as pd
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-import job_radar
 from job_radar import (
     application_tracker,
+    automations,
     dedupe,
     document_library,
     job_import,
     main,
     market,
     notifier,
+    run_lock,
     storage,
 )
 
@@ -79,7 +79,11 @@ class JobImportTests(unittest.TestCase):
         self.files = Path(directory.name) / "imports"
         for patcher in (
             patch.object(dedupe, "DATABASE_PATH", Path(directory.name) / "jobs.db"),
-            patch.dict("os.environ", {"JOB_RADAR_IMPORTS_PATH": str(self.files)}),
+            patch.dict("os.environ", {
+                "JOB_RADAR_IMPORTS_PATH": str(self.files),
+                "JOB_RADAR_LOCK_PATH": str(Path(directory.name) / "run.lock"),
+            }),
+            patch.object(job_import.time, "sleep"),
             patch.object(main, "load_config", return_value=CONFIG),
             patch.object(
                 job_import.resume_profile, "load_or_refresh", return_value=PROFILE
@@ -116,11 +120,7 @@ class JobImportTests(unittest.TestCase):
         return dedupe.job_id_for(pd.Series(job))
 
     def test_added_job_is_in_the_inbox_and_never_alerts_back(self) -> None:
-        automations = SimpleNamespace(run_for_new_jobs=MagicMock(return_value=0))
-        with (
-            patch.dict(sys.modules, {"job_radar.automations": automations}),
-            patch.object(job_radar, "automations", automations, create=True),
-        ):
+        with patch.object(automations, "run_for_new_jobs", return_value=0) as run:
             item = self._add()
         self.assertEqual((item["status"], item["error"]), ("added", None))
         self.assertIsNone(item["warning"])
@@ -129,16 +129,41 @@ class JobImportTests(unittest.TestCase):
         self.assertEqual([job["job_id"] for job in market.today()], [item["job_id"]])
         self.assertTrue(dedupe.pending_notifications().empty)
         self.assertEqual(self._rows("SELECT site FROM market_jobs"), [("manual",)])
-        automations.run_for_new_jobs.assert_called_once_with(CONFIG)
+        run.assert_called_once_with(CONFIG)
 
     def test_failed_automations_leave_the_job_added(self) -> None:
-        broken = SimpleNamespace(run_for_new_jobs=MagicMock(side_effect=OSError("x")))
         with (
-            patch.dict(sys.modules, {"job_radar.automations": broken}),
-            patch.object(job_radar, "automations", broken, create=True),
+            patch.object(automations, "run_for_new_jobs", side_effect=OSError("x")),
             self.assertLogs(level="ERROR"),
         ):
             self.assertEqual(self._add()["status"], "added")
+
+    def _rule(self, *actions: str) -> None:
+        automations.create({
+            "name": "Python roles", "filters": {"q": "python"}, "actions": list(actions),
+        })
+
+    def test_automations_wait_for_a_running_search_and_lose_nothing(self) -> None:
+        self._rule("save")
+        with run_lock.single_instance():
+            item = self._add()
+            self.assertEqual(item["status"], "added")
+            self.assertEqual(self._rows("SELECT * FROM job_triage"), [])
+            # What the search itself does later, or the next one.
+            self.assertEqual(automations.run_for_new_jobs(CONFIG), 1)
+        self.assertEqual(
+            self._rows("SELECT job_id, decision FROM job_triage"), [(item["job_id"], "save")]
+        )
+
+    def test_hide_automations_leave_the_owners_jobs_alone(self) -> None:
+        self._rule("hide")
+        linked = self._scrape()
+        other = self._scrape(title="Python Developer", job_url="https://jobs.example/10")
+        shown = {self._add()["job_id"], self._add(POST.replace("Acme", "Zeta"))["job_id"]}
+        self.assertIn(linked, shown)
+        self.assertEqual(len(shown), 2)
+        self.assertEqual({job["job_id"] for job in market.today()}, shown)
+        self.assertEqual(self._rows("SELECT job_id FROM job_triage"), [(other,)])
 
     def test_rules_warn_but_never_hide_an_owner_added_job(self) -> None:
         excluded = self._add(
@@ -177,11 +202,65 @@ class JobImportTests(unittest.TestCase):
         self.assertEqual(linked["job_id"], same_link)
         self.assertEqual(
             self._rows("SELECT job_id, site, matched FROM market_jobs ORDER BY site"),
-            [(same_role, "linkedin", 1), (same_link, "manual", 1)],
+            [(same_role, "linkedin", 1), (same_link, "linkedin", 1)],
         )
         self.assertEqual(len(market.today()), 2)
+
+        # Neither a new CV nor a later search may hide them again.
+        java = {**PROFILE, "skills": ["java"], "primary_languages": ["java"]}
+        main._rejudge_stored(java, main._matching_options(CONFIG, java), {}, 7)
+        self._scrape(matched=False, country_eligible=False)
+        self.assertEqual(
+            {job["job_id"] for job in market.today()}, {same_role, same_link}
+        )
+        job_import.delete_import(linked["import_id"])
+        self._scrape(
+            title="Office Assistant", company="Other", matched=False,
+            job_url="https://acmelabs.example/jobs/77",
+        )
+        self.assertEqual([job["job_id"] for job in market.today()], [same_role])
         market.set_triage(same_role, "reject", reason="stack")
         self.assertIn("you already skipped this job", self._add()["warning"])
+
+    def test_titles_in_other_scripts_stay_different_jobs(self) -> None:
+        first = self._add("Role: \u540e\u7aef Engineer\nCompany: Acme Labs")
+        second = self._add("Role: \u6570\u636e Engineer\nCompany: Acme Labs")
+        self.assertEqual((first["status"], second["status"]), ("added", "added"))
+        self.assertNotEqual(first["job_id"], second["job_id"])
+        key = job_import._title_key
+        self.assertEqual(key("\u2699\ufe0f Senior C++ / Caf\u00e9_Lead"), "senior c++ caf\u00e9 lead")
+        # Hindi words that differ only in their vowel signs.
+        self.assertNotEqual(key("\u0915\u093f\u0932"), key("\u0915\u0941\u0932"))
+
+    def test_published_details_of_a_linked_job_are_not_corrected(self) -> None:
+        job_id = self._scrape(job_url="https://acmelabs.example/jobs/42", city="Pune")
+        item = self._add()
+        self.assertEqual(item["job_id"], job_id)
+        for change in (
+            {"title": "Staff Engineer"}, {"company": "Acme"}, {"location": "Delhi"},
+            {"url": "https://acmelabs.example/jobs/43"},
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(
+                ValueError, "already found on LinkedIn, so its details stay as published"
+            ):
+                job_import.update_import(item["import_id"], change)
+        same = job_import.update_import(
+            item["import_id"], {"company": "Acme Labs Pvt Ltd", "location": "pune"}
+        )
+        self.assertEqual((same["status"], same["job_id"]), ("added", job_id))
+
+        other = self._scrape(title="Data Engineer", company="Bluefin")
+        moved = job_import.update_import(
+            item["import_id"], {"title": "Data Engineer", "company": "Bluefin"}
+        )
+        self.assertEqual(moved["job_id"], other)
+        self.assertEqual(moved["fields"]["url"], "https://jobs.example/9")
+        new = job_import.update_import(
+            item["import_id"],
+            {"title": "Go Engineer", "url": "https://bluefin.example/jobs/8"},
+        )
+        self.assertNotIn(new["job_id"], {job_id, other})
+        self.assertEqual(self._rows("SELECT COUNT(*) FROM market_jobs"), [(3,)])
 
     def test_missing_details_can_be_completed_and_corrected(self) -> None:
         item = self._add("Hiring Backend Engineer at Pune. Python and FastAPI.")
@@ -257,7 +336,27 @@ class JobImportTests(unittest.TestCase):
         job_import.process_import(item["import_id"])
         self.assertEqual(job_import.get_import(item["import_id"])["status"], "added")
 
-    def test_interrupted_imports_resume_but_not_a_fresh_telegram_one(self) -> None:
+    def test_a_file_that_keeps_stopping_the_program_is_given_up(self) -> None:
+        for origin, recover in (
+            ("web", job_import.pending_import_ids),
+            ("telegram", job_import.recover_telegram),
+        ):
+            with self.subTest(origin=origin):
+                import_id = job_import.create_text_import(POST, origin=origin)["import_id"]
+                statuses = []
+                for _ in range(job_import.MAX_INTERRUPTIONS):
+                    job_import._claim(import_id, ("queued",))
+                    recover()
+                    statuses.append(job_import.get_import(import_id)["status"])
+                self.assertEqual(statuses, ["queued", "queued", "failed"])
+                item = job_import.get_import(import_id)
+                self.assertEqual(item["error"], job_import.ERROR_INTERRUPTED)
+                job_import.retry_import(import_id)
+                job_import._claim(import_id, ("queued",))
+                recover()
+                self.assertEqual(job_import.get_import(import_id)["status"], "queued")
+
+    def test_server_resumes_its_own_imports_and_leaves_telegram_ones(self) -> None:
         web = job_import.create_text_import(POST)["import_id"]
         fresh = job_import.create_text_import(POST, origin="telegram")["import_id"]
         stale = job_import.create_text_import(POST, origin="telegram")["import_id"]
@@ -267,7 +366,8 @@ class JobImportTests(unittest.TestCase):
                 "UPDATE job_imports SET updated_at = '2026-01-01' WHERE import_id = ?",
                 (stale,),
             )
-        self.assertEqual(job_import.pending_import_ids(), [web, stale])
+        self.assertEqual(job_import.pending_import_ids(), [web])
+        self.assertEqual(job_import.get_import(stale)["status"], "processing")
         self.assertEqual(job_import.get_import(fresh)["status"], "processing")
         with self.assertRaisesRegex(ValueError, "nothing to try again"):
             job_import.retry_import(fresh)
@@ -289,6 +389,17 @@ class JobImportTests(unittest.TestCase):
         self.assertEqual(len(market.today()), 1)
         with self.assertRaisesRegex(ValueError, "import not found"):
             job_import.delete_import(item["import_id"])
+
+    def test_docx_nested_tables_are_read_once(self) -> None:
+        inner = "<w:p><w:r><w:t>Backend Engineer</w:t></w:r></w:p>"
+        for _ in range(30):
+            inner = f"<w:tbl><w:tr><w:tc>{inner}</w:tc><w:tc/></w:tr></w:tbl>"
+        body = DOCX_XML.replace("<w:tbl>", f"{inner}<w:tbl>", 1)
+        root = job_import.ElementTree.fromstring(body)
+        self.assertEqual(
+            job_import._docx_blocks(root),
+            ["Backend Engineer", "Backend Engineer", "Company | Acme Labs", "Location: Pune"],
+        )
 
     def test_docx_with_a_dtd_is_refused(self) -> None:
         xml = '<!DOCTYPE d [<!ENTITY a "aaaa">]>' + DOCX_XML
@@ -402,12 +513,15 @@ class JobImportTests(unittest.TestCase):
         }
         with patch.multiple(notifier, **options):
             application_tracker.process_telegram_commands()
+            # Polling only stores the messages, so buttons never wait.
+            self.assertEqual(sent, [])
+            options.get("download_file", MagicMock()).assert_not_called()
+            while job_import.telegram_step():
+                pass
         return sent
 
     def test_telegram_photo_document_and_text_become_jobs(self) -> None:
         def download(file_id: str) -> bytes:
-            offset = application_tracker.update_offset()
-            self.assertEqual(offset, 11 if file_id == "large" else 12)
             return _png() if file_id == "large" else POST.replace("42", "43").encode()
 
         with patch.object(job_import, "_image_text", return_value="Python Developer"):
@@ -449,12 +563,16 @@ class JobImportTests(unittest.TestCase):
             {"document": {"file_id": "x", "file_name": "a.pdf", "file_size": 21 << 20}},
             {"photo": [{"file_id": "x"}]},
             {"text": "Hiring Backend Engineer at Pune. " + "Python work. " * 20},
-            download_file=MagicMock(side_effect=RuntimeError("down")),
+            download_file=(download := MagicMock(side_effect=RuntimeError("down"))),
+        )
+        self.assertEqual(download.call_count, 4)
+        self.assertEqual(
+            [call.args[0] for call in job_import.time.sleep.call_args_list], [5, 30, 120]
         )
         self.assertEqual(len(sent), 4)
         for (text, _), expected in zip(
             sent,
-            ("screenshot or a JPG", "over 20 MB", "send it again",
+            ("screenshot or a JPG instead. You can", "over 20 MB", "send it again. You",
              "could not find the company for Backend Engineer. Complete it in the dashboard"),
         ):
             self.assertIn(expected, text)
@@ -465,8 +583,116 @@ class JobImportTests(unittest.TestCase):
         with self.assertLogs(level="ERROR"):
             self._telegram({"text": POST + " " * 5 + "x" * 60}, {"text": POST * 2},
                            send_text=reply)
-        self.assertEqual(reply.call_count, 2)
+        self.assertEqual(reply.call_count, 2 * 4)
         self.assertEqual(application_tracker.update_offset(), 12)
+
+    def test_telegram_import_survives_crashes_without_a_second_job(self) -> None:
+        class Crash(BaseException):
+            """Like a killed process: no handler may tidy up."""
+
+        update = {
+            "update_id": 5, "message": {
+                "chat": {"id": 111}, "caption": "Notes",
+                "document": {"file_id": "doc", "file_name": "jobs.md"},
+            },
+        }
+        jobs = "".join(
+            f"## Python Developer {number}\nCompany: Acme Labs\nLocation: Pune\n\n"
+            for number in range(1, 4)
+        ).encode()
+        with patch.multiple(
+            notifier,
+            get_credentials=MagicMock(return_value=("123:token", "111")),
+            fetch_updates=MagicMock(return_value=[update]),
+            send_text=MagicMock(), download_file=MagicMock(),
+        ):
+            # Killed between storing the message and its offset: sent again, stored once.
+            with patch.object(application_tracker, "_record_update", side_effect=Crash):
+                with self.assertRaises(Crash):
+                    application_tracker.process_telegram_commands()
+            application_tracker.process_telegram_commands()
+            self.assertEqual(len(job_import.list_imports()), 1)
+
+            # Killed during the download, then while adding the second job.
+            notifier.download_file.side_effect = [Crash, jobs]
+            with self.assertRaises(Crash):
+                job_import.telegram_step()
+            self.assertFalse(job_import.telegram_step())
+            job_import.recover_telegram()
+            add = job_import._add_job
+
+            def add_then_crash(item: dict, fields: dict) -> tuple:
+                result = add(item, fields)
+                if item["part"] == 1:
+                    raise Crash
+                return result
+
+            with patch.object(job_import, "_add_job", side_effect=add_then_crash):
+                with self.assertRaises(Crash):
+                    job_import.telegram_step()
+            notifier.send_text.assert_not_called()
+
+            job_import.recover_telegram()
+            # Killed right after the answer: it may come twice, the jobs may not.
+            notifier.send_text.side_effect = [Crash, None]
+            job_import.telegram_step()
+            with self.assertRaises(Crash):
+                job_import.telegram_step()
+            job_import.telegram_step()
+            job_import.telegram_step()
+            self.assertEqual(notifier.send_text.call_count, 2)
+            self.assertEqual(notifier.send_text.call_args.args[0].count("Added: "), 3)
+        self.assertEqual(self._rows("SELECT COUNT(*) FROM market_jobs"), [(3,)])
+        self.assertEqual(
+            self._rows("SELECT part, status, replied FROM job_imports ORDER BY part"),
+            [(0, "added", 1), (1, "added", 1), (2, "added", 1)],
+        )
+
+    def test_import_thread_recovers_its_rows_and_outlives_errors(self) -> None:
+        class Stop(BaseException):
+            pass
+
+        job_import.queue_telegram(5, {"text": POST})
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute("UPDATE job_imports SET status = 'processing'")
+        job_import.time.sleep.side_effect = [None, Stop]
+        real = job_import.telegram_step
+        failures = [sqlite3.OperationalError("locked")]
+
+        def step() -> bool:
+            if failures:
+                raise failures.pop()
+            return real()
+
+        with (
+            patch.object(notifier, "send_text") as send,
+            patch.object(job_import, "telegram_step", side_effect=step),
+            self.assertLogs(level="ERROR"),
+            self.assertRaises(Stop),
+        ):
+            job_import.run_telegram_imports()
+        send.assert_called_once()
+        self.assertEqual(job_import.list_imports()[0]["status"], "added")
+
+    def test_dashboard_can_retry_a_failed_telegram_file(self) -> None:
+        message = {"document": {"file_id": "doc", "file_name": "job.txt"}}
+        sent = self._telegram(
+            message, download_file=MagicMock(side_effect=RuntimeError("down"))
+        )
+        self.assertIn("did not hand over", sent[0][0])
+        import_id = job_import.list_imports()[0]["import_id"]
+        job_import.retry_import(import_id)
+        with patch.multiple(
+            notifier, download_file=MagicMock(return_value=POST.encode()),
+            send_text=MagicMock(),
+        ):
+            job_import.process_import(import_id)
+            self.assertFalse(job_import.telegram_step())
+            notifier.send_text.assert_not_called()
+        self.assertEqual(job_import.get_import(import_id)["status"], "added")
+        stored = next(self.files.glob("*.txt"))
+        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
+
 
     def test_telegram_download_is_bounded_and_hides_the_token(self) -> None:
         info = MagicMock(json=lambda: {"ok": True, "result": {"file_path": "photos/a.jpg"}})

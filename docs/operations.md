@@ -118,15 +118,20 @@ Instahyre themselves; they arrive in the same inbox.
 
 Upload a screenshot, PDF, DOCX, MD, or TXT file, or paste the text. You can also
 send the bot a photo, a file, or a text of at least 200 characters from the
-configured chat; it replies once with the result. Telegram files are limited to 20 MB
-and are read by the application worker, which must be running.
+configured chat; it replies once with the result. Telegram files are limited to 20 MB.
+The application worker, which must be running, stores each message first and then
+downloads and reads them one at a time in the background, so buttons keep working. A
+failed download is tried four times within about three minutes.
 
 Images need Tesseract with English language data. Files stay in `data/job-imports`
 (`JOB_RADAR_IMPORTS_PATH`), readable by the owner only, until you delete the import.
 They can contain personal details, so give them the same access and backup policy as
 `data/documents`. One file is read at a time. Work interrupted by a restart continues
-when the UI starts; a Telegram import must be ten minutes old by then, otherwise use
-**Try again** after ten minutes.
+when the UI starts, or for Telegram when the application worker starts.
+
+Automations run right after an import. During a search they are left to that search
+or the next one, so no alert is sent twice. A search that starts in the seconds an
+import runs its automations stops with `another Job Radar run is already active`.
 
 ## Failure alarms
 

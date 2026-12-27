@@ -204,9 +204,9 @@ excluded it.
 - Labels such as `Role:` and `Company:` win. Next come a job page header and
   sentences such as "Acme is hiring a Backend Engineer". The company is never
   guessed: without one, the import waits for you to fill it in.
-- A job with the same link, or the same title and company, is reused. It becomes
-  `manual` only if the rules had hidden it. Links to a careers page or a shared form
-  do not identify a job.
+- A job with the same link, or the same title and company, is reused. It keeps
+  its site and published details, and returns to the Inbox if the rules had hidden it.
+  Links to a careers page or a shared form do not identify a job.
 - The posting date is today unless the text states one.
 
 ## ATS discovery

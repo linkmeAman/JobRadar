@@ -199,6 +199,8 @@ def preview(filters: dict[str, Any]) -> dict[str, Any]:
 
 def _candidates(connection: sqlite3.Connection, automation: dict[str, Any]) -> list[dict[str, Any]]:
     where, params = job_filters.where(automation["filters"])
+    if "hide" in automation["actions"]:
+        where += f" AND NOT {job_filters.owner_added()}"
     rows = connection.execute(
         f"""SELECT m.*,r.actions AS completed,r.attempts,r.prepared_at,r.failures
             FROM market_jobs m

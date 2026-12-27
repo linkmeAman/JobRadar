@@ -7,6 +7,8 @@ changes should also be recorded in normal version-control history.
 
 - Documented the job import routes, `JOB_RADAR_IMPORTS_PATH`, sending jobs to the
   Telegram bot, the `manual` site, and schema version 14 (`job_imports`).
+- Documented the background Telegram queue, the protection of every imported job, and
+  published details that a correction cannot change.
 
 ## 2026-12-27 — An uploaded CV drives everything
 

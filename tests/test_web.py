@@ -481,7 +481,10 @@ class WebStateTests(unittest.TestCase):
                 patch.object(
                     web_server.document_executor, "submit", ImmediateExecutor().submit
                 ),
-                patch.dict(os.environ, {"JOB_RADAR_IMPORTS_PATH": str(root / "files")}),
+                patch.dict(os.environ, {
+                    "JOB_RADAR_IMPORTS_PATH": str(root / "files"),
+                    "JOB_RADAR_LOCK_PATH": str(root / "run.lock"),
+                }),
             ):
                 status, item = call(
                     method="POST", data={"text": "Hiring Python Developer " + "\U0001f600" * 49000}

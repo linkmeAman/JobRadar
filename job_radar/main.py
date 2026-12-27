@@ -25,6 +25,7 @@ from . import (
     emailer,
     enrich,
     environment,
+    job_filters,
     market,
     matcher,
     notifier,
@@ -264,7 +265,7 @@ def _rejudge_stored(
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 rows = connection.execute(
-                    """SELECT m.*,
+                    f"""SELECT m.*, {job_filters.owner_added()} AS owner_added,
                            (julianday(m.first_seen_at) >= julianday('now', ?))
                                AS fresh,
                            (t.job_id IS NOT NULL OR a.job_id IS NOT NULL)
@@ -303,16 +304,15 @@ def _rejudge_stored(
                 alerts = []
                 for stored, (_, row) in zip(rows, evaluated.iterrows(), strict=True):
                     job_id = stored["job_id"]
-                    # The owner added these, so no rule may hide them.
-                    manual = stored["site"] == "manual"
-                    matched = manual or bool(row["matched"])
+                    owner_added = bool(stored["owner_added"])
+                    matched = owner_added or bool(row["matched"])
                     newly_matched = matched and not stored["matched"]
                     judged += 1
                     gained += int(newly_matched)
                     removed += int(not matched and bool(stored["matched"]))
                     values = [market._json_value(row.get(key)) for key in fields]
                     values[fields.index("country_eligible")] = int(
-                        manual or row["country_eligible"]
+                        owner_added or row["country_eligible"]
                     )
                     values[fields.index("matched")] = int(matched)
                     connection.execute(

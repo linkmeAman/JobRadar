@@ -523,11 +523,10 @@ def process_telegram_commands() -> int:
                 notifier.send_text(reply)
                 processed += 1
         if chat_id == configured_chat_id and _is_job_message(message):
-            # Recorded first: reading a screenshot is slow and must not repeat.
-            _record_update(update_id)
             from . import job_import
 
-            job_import.receive_telegram(message)
+            # Only stored here: the worker's import thread downloads and reads it.
+            job_import.queue_telegram(update_id, message)
             processed += 1
         callback = update.get("callback_query") or {}
         callback_message = callback.get("message") or {}

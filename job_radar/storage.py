@@ -247,8 +247,14 @@ _TABLES = {
             note TEXT,
             prepare INTEGER NOT NULL DEFAULT 0,
             prepared INTEGER NOT NULL DEFAULT 0,
+            update_id INTEGER,
+            part INTEGER NOT NULL DEFAULT 0,
+            file_id TEXT,
+            replied INTEGER NOT NULL DEFAULT 0,
+            interruptions INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            UNIQUE(update_id, part)
         )
     """,
     "application_queue": """
@@ -494,6 +500,9 @@ def migrate(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_job_requirements_term "
         "ON job_requirements(normalized_term, requirement_type)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_job_imports_job ON job_imports(job_id)"
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_application_events_stage "

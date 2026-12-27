@@ -56,7 +56,7 @@ flowchart TD
 | `application_tracker.py` | Application state, Telegram commands/buttons, and stale reminders. |
 | `auto_apply.py` | Idempotent queue policy, approved-packet gate, leases, retries, attempt history, evidence references, and backend dispatch. |
 | `playwright_backend.py` | Allowlisted Greenhouse form submission, independent confirmation verification, and private failure artifacts. |
-| `application_worker.py` | Independent long-running application queue consumer and Telegram command handler. |
+| `application_worker.py` | Independent long-running application queue consumer, Telegram command handler, and reader of jobs sent by Telegram. |
 | `notifier.py` | Telegram validation, formatting, retries, sends, polling, and callbacks. |
 | `scrape_state.py` | Search rotation, source intervals, cooldowns, health transitions, and run history. |
 | `storage.py` | SQLite connections, schema creation, and compatible column additions. |

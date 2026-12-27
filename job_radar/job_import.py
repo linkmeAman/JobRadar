@@ -16,7 +16,7 @@ import zipfile
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
@@ -24,6 +24,7 @@ import pandas as pd
 
 from . import (
     application_packets,
+    automations,
     dedupe,
     document_library,
     main,
@@ -49,6 +50,8 @@ MAX_LINE_CHARS = 3000
 MAX_JOBS_PER_FILE = 20
 MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
 OCR_TIMEOUT_SECONDS = 60
+TELEGRAM_RETRY_PAUSES = (5, 30, 120)
+MAX_INTERRUPTIONS = 3
 _FIELDS: dict[str, Any] = {
     "title": "",
     "company": "",
@@ -70,6 +73,12 @@ ERROR_NO_TESSERACT = (
 ERROR_NO_TEXT = (
     "No text could be read from this file. Send a sharper image, or paste the text."
 )
+ERROR_DOWNLOAD = "Telegram did not hand over the file. Please send it again."
+ERROR_INTERRUPTED = (
+    "Reading this file stopped Job Radar more than once. Send a smaller file, "
+    "or paste the text."
+)
+ERROR_NOT_KEPT = "This file was not kept. Upload it here, or paste the text."
 ERROR_NO_CV = (
     "Job Radar could not read your CV, so it cannot rate this job. Add your CV, "
     "then try again."
@@ -641,7 +650,8 @@ def _docx_blocks(parent: Any) -> list[str]:
                 )
             )
         elif item.tag == f"{_W}tr":
-            cells = [" ".join(_docx_blocks(cell)).strip() for cell in item.iter(f"{_W}tc")]
+            # Direct children only: a nested table is read once, inside its own cell.
+            cells = [" ".join(_docx_blocks([cell])).strip() for cell in item]
             blocks.append(" | ".join(cell for cell in cells if cell))
         else:
             blocks.extend(_docx_blocks(item))
@@ -748,6 +758,19 @@ def create_text_import(
     return get_import(import_id)
 
 
+def _store_file(name: str, content: bytes) -> None:
+    """Write one import file for its owner only."""
+    directory = _imports_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    target = directory / name
+    # A download cut off by a restart is written again.
+    target.unlink(missing_ok=True)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as stored:
+        stored.write(content)
+
+
 def create_file_import(
     filename: str,
     content: bytes,
@@ -759,26 +782,21 @@ def create_file_import(
     """Store one validated file for its owner only and queue it."""
     name, suffix = _validate_file(filename, content)
     import_id = uuid.uuid4().hex
-    directory = _imports_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    directory.chmod(0o700)
-    target = directory / f"{import_id}{suffix}"
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    stored_name = f"{import_id}{suffix}"
     try:
-        with os.fdopen(descriptor, "wb") as stored:
-            stored.write(content)
+        _store_file(stored_name, content)
         connection = _connection()
         try:
             with connection:
                 _insert(
                     connection, import_id=import_id, original_name=name[-200:],
-                    stored_name=target.name, origin=origin, prepare=int(prepare),
+                    stored_name=stored_name, origin=origin, prepare=int(prepare),
                     caption=tidy_text(caption),
                 )
         finally:
             connection.close()
     except Exception:
-        target.unlink(missing_ok=True)
+        (_imports_dir() / stored_name).unlink(missing_ok=True)
         raise
     return get_import(import_id)
 
@@ -837,24 +855,29 @@ def _stale() -> str:
     return (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
 
 
+def _requeue_interrupted(connection: sqlite3.Connection, origin: str) -> None:
+    """Queue again what was being read at a stop, but give up on a file that causes it."""
+    connection.execute(
+        """UPDATE job_imports SET interruptions = interruptions + 1,
+               status = CASE WHEN interruptions + 1 >= ? THEN 'failed' ELSE 'queued' END,
+               error = CASE WHEN interruptions + 1 >= ? THEN ? ELSE error END
+           WHERE origin = ? AND status = 'processing'""",
+        (MAX_INTERRUPTIONS, MAX_INTERRUPTIONS, ERROR_INTERRUPTED, origin),
+    )
+
+
 def pending_import_ids() -> list[str]:
     """Return unfinished imports the server must pick up when it starts."""
-    recent = _stale()
     connection = _connection()
     try:
         with connection:
-            # The Telegram worker may still be reading a fresh one of its own.
-            pending = """status IN ('queued', 'processing')
-                         AND (origin = 'web' OR updated_at < ?)"""
-            connection.execute(
-                f"UPDATE job_imports SET status = 'queued' WHERE {pending}", (recent,)
-            )
+            # The application worker recovers the Telegram ones itself.
+            _requeue_interrupted(connection, "web")
             return [
                 str(row[0])
                 for row in connection.execute(
-                    f"SELECT import_id FROM job_imports WHERE {pending} "
-                    "ORDER BY created_at, rowid",
-                    (recent,),
+                    "SELECT import_id FROM job_imports WHERE origin = 'web' "
+                    "AND status = 'queued' ORDER BY created_at, rowid"
                 )
             ]
     finally:
@@ -870,7 +893,8 @@ def retry_import(import_id: str) -> dict[str, Any]:
                 """UPDATE job_imports SET
                        fields = CASE WHEN status = 'needs_details' THEN NULL
                                      ELSE fields END,
-                       status = 'queued', error = NULL, updated_at = ?
+                       status = 'queued', error = NULL, interruptions = 0,
+                       updated_at = ?
                    WHERE import_id = ? AND (status IN ('failed', 'needs_details')
                        OR (status = 'added' AND prepare = 1 AND prepared = 0)
                        OR (status IN ('queued', 'processing') AND updated_at < ?))""",
@@ -905,7 +929,14 @@ def delete_import(import_id: str) -> None:
 
 
 def _title_key(value: Any) -> str:
-    return " ".join(re.findall(r"[a-z0-9+#]+", str(value or "").lower()))
+    # U+FE0F only styles the emoji before it.
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("\ufe0f", "")
+    return " ".join(
+        "".join(
+            char if char in "+#" or unicodedata.category(char)[0] in "LMN" else " "
+            for char in text
+        ).split()
+    )
 
 
 def _shared_link(url: str) -> bool:
@@ -1040,8 +1071,7 @@ def _add_job(
     rated = frame.iloc[0]
     note = None
     if not rated["matched"] or not rated["country_eligible"]:
-        # The Inbox keeps "manual" jobs whatever the rules say.
-        frame["site"] = SITE
+        # The Inbox keeps the owner's jobs whatever the rules say.
         frame["matched"] = frame["country_eligible"] = True
         if not market._present(rated["exclusion_reason"]):
             note = (
@@ -1106,11 +1136,12 @@ def _prepare(job_id: str) -> str | None:
 
 def _run_automations() -> None:
     try:
-        from . import automations
-    except ImportError:
-        return
-    try:
-        automations.run_for_new_jobs(main.load_config())
+        # A running search sends alerts too, and runs the automations itself after
+        # storing its jobs; one that is already past that step leaves this job to the next.
+        with run_lock.single_instance():
+            automations.run_for_new_jobs(main.load_config())
+    except run_lock.AlreadyRunningError:
+        LOGGER.info("job_import automations left to the running search")
     except Exception:  # noqa: BLE001 - the job itself is already added
         LOGGER.exception("job_import automations failed")
 
@@ -1161,11 +1192,39 @@ def _fail(import_id: str, exc: Exception) -> None:
     _update(import_id, status="failed", error=str(exc)[:500] if safe else ERROR_GENERIC)
 
 
+def _patiently(call: Callable[[], Any]) -> Any:
+    """Try a Telegram request a few times before giving up."""
+    for pause in TELEGRAM_RETRY_PAUSES:
+        try:
+            return call()
+        except RuntimeError:
+            time.sleep(pause)
+    return call()
+
+
+def _download(row: dict[str, Any]) -> None:
+    try:
+        content = _patiently(lambda: notifier.download_file(row["file_id"]))
+        _validate_file(row["original_name"], content)
+    except ValueError as exc:
+        raise ImportProblem(str(exc)) from exc
+    except RuntimeError as exc:
+        raise ImportProblem(ERROR_DOWNLOAD) from exc
+    _store_file(row["stored_name"], content)
+    if not _update(row["import_id"], file_id=None):
+        (_imports_dir() / row["stored_name"]).unlink(missing_ok=True)
+        raise ImportProblem("This import was deleted.")
+
+
 def _read(row: dict[str, Any]) -> list[str]:
     """Extract and save the text; return the IDs of further jobs in the same file."""
     text = row["text"]
     split = row["stored_name"] is None
     if text is None:
+        if split:
+            raise ImportProblem(ERROR_NOT_KEPT)
+        if row["file_id"]:
+            _download(row)
         path = _imports_dir() / row["stored_name"]
         split = path.suffix in {".md", ".txt"}
         text = tidy_text(f"{_file_text(path)}\n{row['caption']}")
@@ -1191,8 +1250,9 @@ def _read(row: dict[str, Any]) -> list[str]:
                 _insert(
                     connection, original_name=row["original_name"], text=part,
                     origin=row["origin"], prepare=row["prepare"],
+                    update_id=row["update_id"], part=number,
                 )
-                for part in parts[1:]
+                for number, part in enumerate(parts[1:], 1)
             ]
     finally:
         connection.close()
@@ -1211,6 +1271,48 @@ def process_import(import_id: str) -> list[str]:
     except Exception as exc:  # noqa: BLE001 - shown on the import, never raised
         _fail(import_id, exc)
     return [import_id, *(done for extra in more for done in process_import(extra))]
+
+
+def _check_linked(item: dict[str, Any], fields: dict[str, Any]) -> None:
+    """Refuse to correct a job that was found on a job site, unless the change re-links."""
+    old = item["fields"]
+    changed = [key for key in ("title", "company", "location", "url") if fields[key] != old[key]]
+    connection = _connection()
+    try:
+        job = connection.execute(
+            "SELECT * FROM market_jobs WHERE job_id = ? AND site != ?",
+            (item["job_id"], SITE),
+        ).fetchone()
+        if job is None:
+            return
+        relink = "url" in changed
+        known = _known_jobs(
+            connection, fields["title"], fields["company"], fields["url"] if relink else ""
+        )
+        if known and job["job_id"] not in known and not relink:
+            # The old link belongs to the old job and would win over the new title.
+            fields["url"] = connection.execute(
+                "SELECT job_url FROM market_jobs WHERE job_id = ?", (known[0],)
+            ).fetchone()[0] or ""
+            return
+    finally:
+        connection.close()
+    if relink and known[:1] != [job["job_id"]]:
+        return
+    stored = _stored_row(job, "")
+    published = {
+        "title": [job["title"]], "company": [job["company"]], "url": [job["job_url"]],
+        "location": [job["city"], stored.get("location")],
+    }
+    if any(
+        fields[key].casefold()
+        not in {" ".join(str(value or "").split()).casefold() for value in published[key]}
+        for key in changed
+    ):
+        raise ValueError(
+            f"This job was already found on {notifier._source_name(job['site'])}, "
+            "so its details stay as published."
+        )
 
 
 def update_import(import_id: str, changes: dict[str, Any]) -> dict[str, Any]:
@@ -1236,6 +1338,8 @@ def update_import(import_id: str, changes: dict[str, Any]) -> dict[str, Any]:
     fields = {**item["fields"], **values}
     if item["job_id"] and not (fields["title"] and fields["company"]):
         raise ValueError("title and company must not be empty")
+    if item["job_id"]:
+        _check_linked(item, fields)
     row = _claim(import_id, ("needs_details", "failed", "added"))
     if row is None:
         raise ValueError("this import is still being processed; try again in a moment")
@@ -1249,29 +1353,51 @@ def update_import(import_id: str, changes: dict[str, Any]) -> dict[str, Any]:
 # --- Telegram ---------------------------------------------------------------
 
 
-def _telegram_import(message: dict[str, Any]) -> str:
+def queue_telegram(update_id: int, message: dict[str, Any]) -> None:
+    """Store one owner message as an import; nothing is downloaded or read here."""
     caption = str(message.get("text") or message.get("caption") or "")
     # Forwarded posts hide the link behind words such as "Apply here".
     for entity in message.get("entities") or message.get("caption_entities") or []:
         if entity.get("type") == "text_link":
             caption += f"\n{entity.get('url')}"
+    import_id = uuid.uuid4().hex
+    values: dict[str, Any] = {"original_name": "Pasted text"}
     photos = message.get("photo") or []
-    file = message.get("document") or (
-        max(photos, key=lambda size: size.get("width", 0) * size.get("height", 0))
-        if photos else None
+    file = message.get("document") or max(
+        photos, key=lambda size: size.get("width", 0) * size.get("height", 0), default=None
     )
     if file is None:
-        return create_text_import(caption, origin="telegram")["import_id"]
-    name = "photo.jpg" if photos else str(file.get("file_name") or "")
-    suffix = Path(name).suffix.lower()
-    if suffix in {".heic", ".heif"}:
-        raise ValueError(ERROR_HEIC)
-    if suffix not in {*IMAGE_TYPES, *document_library.ALLOWED_TYPES}:
-        raise ValueError(ERROR_TYPE)
-    if int(file.get("file_size") or 0) > notifier.MAX_DOWNLOAD_BYTES:
-        raise ValueError("Files over 20 MB must be uploaded in the dashboard.")
-    content = notifier.download_file(str(file["file_id"]))
-    return create_file_import(name, content, origin="telegram", caption=caption)["import_id"]
+        values["text"] = tidy_text(caption)
+    else:
+        name = "photo.jpg" if photos else Path(str(file.get("file_name") or "file")).name
+        suffix = Path(name).suffix.lower()
+        error = None
+        if suffix in {".heic", ".heif"}:
+            error = ERROR_HEIC
+        elif suffix not in {*IMAGE_TYPES, *document_library.ALLOWED_TYPES}:
+            error = ERROR_TYPE
+        elif int(file.get("file_size") or 0) > notifier.MAX_DOWNLOAD_BYTES:
+            error = "Files over 20 MB must be uploaded in the dashboard."
+        values = {"original_name": name[-200:], "caption": tidy_text(caption)}
+        if error:
+            values |= {"status": "failed", "error": error}
+        else:
+            values |= {
+                "file_id": str(file.get("file_id")), "stored_name": f"{import_id}{suffix}",
+            }
+    connection = _connection()
+    try:
+        with connection:
+            # Telegram repeats an update when its offset could not be saved.
+            if not connection.execute(
+                "SELECT 1 FROM job_imports WHERE update_id = ?", (update_id,)
+            ).fetchone():
+                _insert(
+                    connection, import_id=import_id, origin="telegram",
+                    update_id=update_id, **values,
+                )
+    finally:
+        connection.close()
 
 
 def _reply_line(item: dict[str, Any]) -> str:
@@ -1282,30 +1408,100 @@ def _reply_line(item: dict[str, Any]) -> str:
             [line, *(f"Note: {value}" for value in (item["warning"], item["error"]) if value)]
         )
     if item["status"] == "failed":
-        return f"Not added: {item['error']} You can also fill it in on the dashboard."
+        return f"Not added: {item['error'].rstrip('.')}. You can also fill it in on the dashboard."
     missing = " and ".join(name for name in ("title", "company") if not fields[name])
     found = f" for {fields['title']}" if fields["title"] else ""
     return f"Not added yet: I could not find the {missing}{found}. Complete it in the dashboard."
 
 
-def receive_telegram(message: dict[str, Any]) -> None:
-    """Import one owner message and reply once; a bad message never raises."""
-    markup = None
+
+def _reply(update_id: int) -> None:
+    """Send the one answer to a message, covering every job found in it."""
+    connection = _connection()
     try:
-        items = [get_import(value) for value in process_import(_telegram_import(message))]
-        reply = "\n".join(_reply_line(item) for item in items)
-        if len(items) == 1 and items[0]["job_id"]:
-            markup = notifier.job_reply_markup(
-                pd.Series(
-                    {"job_id": items[0]["job_id"], "job_url": items[0]["fields"]["url"] or None}
-                )
+        items = [
+            _public(row)
+            for row in connection.execute(
+                f"{_SELECT} WHERE i.update_id = ? ORDER BY i.part", (update_id,)
             )
-    except ValueError as exc:
-        reply = f"Not added: {exc}"
-    except Exception as exc:  # noqa: BLE001 - the next update must still run
-        LOGGER.error("telegram_import=failed error=%s", type(exc).__name__)
-        reply = "Not added: the file could not be fetched or read. Please send it again."
+        ]
+    finally:
+        connection.close()
+    markup = None
+    if len(items) == 1 and items[0]["job_id"]:
+        markup = notifier.job_reply_markup(
+            pd.Series(
+                {"job_id": items[0]["job_id"], "job_url": items[0]["fields"]["url"] or None}
+            )
+        )
+    text = "\n".join(_reply_line(item) for item in items)[:4000]
     try:
-        notifier.send_text(reply[:4000], reply_markup=markup)
+        _patiently(lambda: notifier.send_text(text, reply_markup=markup))
     except RuntimeError as exc:
         LOGGER.error("telegram_import_reply=failed error=%s", type(exc).__name__)
+    connection = _connection()
+    try:
+        with connection:
+            connection.execute(
+                "UPDATE job_imports SET replied = 1 WHERE update_id = ?", (update_id,)
+            )
+    finally:
+        connection.close()
+
+
+def telegram_step() -> bool:
+    """Read the oldest waiting message, then answer every finished one."""
+    connection = _connection()
+    try:
+        waiting = connection.execute(
+            """SELECT import_id FROM job_imports
+               WHERE origin = 'telegram' AND status = 'queued'
+               ORDER BY created_at, rowid LIMIT 1"""
+        ).fetchone()
+    finally:
+        connection.close()
+    if waiting:
+        process_import(waiting[0])
+    connection = _connection()
+    try:
+        finished = [
+            row[0]
+            for row in connection.execute(
+                """SELECT update_id FROM job_imports WHERE update_id IS NOT NULL
+                   GROUP BY update_id
+                   HAVING MAX(replied) = 0
+                       AND SUM(status IN ('queued', 'processing')) = 0
+                   ORDER BY update_id"""
+            )
+        ]
+    finally:
+        connection.close()
+    for update_id in finished:
+        _reply(update_id)
+    return waiting is not None
+
+
+def recover_telegram() -> None:
+    """Queue again what the application worker was reading when it stopped."""
+    connection = _connection()
+    try:
+        with connection:
+            _requeue_interrupted(connection, "telegram")
+    finally:
+        connection.close()
+
+
+def run_telegram_imports() -> None:
+    """Import Telegram messages one at a time, for as long as the worker lives."""
+    recovered = False
+    while True:
+        busy = False
+        try:
+            if not recovered:
+                recover_telegram()
+                recovered = True
+            busy = telegram_step()
+        except Exception:  # noqa: BLE001 - the next message must still run
+            LOGGER.exception("telegram_imports=failed")
+        if not busy:
+            time.sleep(5)

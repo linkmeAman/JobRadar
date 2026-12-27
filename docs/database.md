@@ -164,9 +164,15 @@ Deleting a rule deletes its run history but keeps jobs and
 draft packets. Older code ignores these tables on rollback.
 
 Schema version 14 adds the `job_imports` table and changes no existing row. Older
-code ignores it. Jobs added this way have `market_jobs.site = 'manual'`: searches
-and rule changes update their scores but never clear `matched` or
-`country_eligible`, so they stay in the Inbox.
+code ignores it. New jobs added this way have `market_jobs.site = 'manual'`; a job
+that was already known keeps its site. Searches and rule changes update the scores of
+every job with a `job_imports.job_id` or the `manual` site, but never clear `matched`
+or `country_eligible`, and automations never hide it. Deleting the import ends this
+for a job from a job site.
+
+A Telegram import has `update_id` (unique with `part`, which numbers the jobs found in
+one message), `file_id` until its file is downloaded, `replied`, and
+`interruptions`: a file being read at three stops of its program is marked failed.
 
 ## Backup
 

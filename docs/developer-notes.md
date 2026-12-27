@@ -66,6 +66,7 @@ get no alert. The same fingerprint skips rejudging; a failure keeps finished bat
 contract for Inbox, All jobs, automation preview, and execution. Keep search
 escaping and skill matching in this module. All jobs supplies trusted SQL
 title/company fallbacks for older `seen_jobs` rows without market metadata.
+`job_filters.owner_added` is the one condition for jobs no rule may hide.
 
 `automations.run_for_new_jobs(config)` runs after storing jobs and before
 notification selection; importers call the same hook after adding a job.

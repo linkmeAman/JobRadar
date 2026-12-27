@@ -244,6 +244,7 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
     if jobs.empty:
         return 0
     observed = _now(now).isoformat()
+    protected = job_filters.owner_added("market_jobs")
     connection = _connection()
     stored = 0
     try:
@@ -278,7 +279,7 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
                     json.dumps(payload, default=str, allow_nan=False),
                 )
                 connection.execute(
-                    """
+                    f"""
                     INSERT INTO market_jobs(
                         job_id,title,company,normalized_company,site,job_url,description,
                         city,state,country,is_remote,date_posted,min_amount,max_amount,currency,
@@ -301,12 +302,12 @@ def persist_evaluated(jobs: pd.DataFrame, run_id: int, *, now: datetime | None =
                         currency=COALESCE(excluded.currency,market_jobs.currency), last_seen_at=excluded.last_seen_at,
                         role_family=COALESCE(excluded.role_family,market_jobs.role_family), seniority=excluded.seniority,
                         required_experience=COALESCE(excluded.required_experience,market_jobs.required_experience),
-                        country_eligible=CASE WHEN market_jobs.site='manual' THEN 1 ELSE COALESCE(excluded.country_eligible,market_jobs.country_eligible) END, country_eligibility=COALESCE(excluded.country_eligibility,market_jobs.country_eligibility),
+                        country_eligible=CASE WHEN {protected} THEN 1 ELSE COALESCE(excluded.country_eligible,market_jobs.country_eligible) END, country_eligibility=COALESCE(excluded.country_eligibility,market_jobs.country_eligibility),
                         match_score=excluded.match_score, match_reasons=excluded.match_reasons,
                         opportunity_score=excluded.opportunity_score, opportunity_reasons=excluded.opportunity_reasons,
                         action_priority=excluded.action_priority, action_reasons=excluded.action_reasons,
                         exclusion_reason=excluded.exclusion_reason,
-                        matched=CASE WHEN market_jobs.site='manual' THEN 1 ELSE excluded.matched END,
+                        matched=CASE WHEN {protected} THEN 1 ELSE excluded.matched END,
                         description_complete=MAX(market_jobs.description_complete,excluded.description_complete),
                         data_quality=CASE WHEN MAX(market_jobs.description_complete,excluded.description_complete)=1 THEN 'complete' ELSE 'incomplete' END,
                         extractor_version=COALESCE(excluded.extractor_version,market_jobs.extractor_version), raw_payload=excluded.raw_payload

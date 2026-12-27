@@ -13,6 +13,14 @@ INBOX_WHERE = """m.matched=1 AND m.country_eligible=1
     AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id=m.job_id)"""
 
 
+def owner_added(table: str = "m") -> str:
+    """SQL condition: the owner added this job, so no rule may hide it."""
+    return (
+        f"({table}.site='manual' OR EXISTS "
+        f"(SELECT 1 FROM job_imports i WHERE i.job_id={table}.job_id))"
+    )
+
+
 def normalize(filters: dict[str, Any] | None) -> dict[str, Any]:
     """Reject unknown fields and return bounded, effective filter values."""
     if filters is None:
