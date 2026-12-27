@@ -228,6 +228,11 @@ def _may_be_same_place(one: set[str], other: set[str]) -> bool:
     return not one or not other or bool(one & other)
 
 
+def _separate_listings(site: Any, other: Any) -> bool:
+    """An employer lists each opening once on its own board; job sites repeat them."""
+    return site == other and str(site).startswith("ats:")
+
+
 def _opening(company: Any, title: Any) -> tuple[str, str] | None:
     """Identify one opening across sources; None when a part is missing."""
     key = (dedupe.normalize_company(company), dedupe.normalize_title(title))
@@ -240,17 +245,17 @@ def _reposted(jobs: pd.DataFrame, days: int = 30) -> list[bool]:
     if not any(openings) or not dedupe.DATABASE_PATH.exists():
         return [False] * len(jobs)
     companies = {opening[0] for opening in openings if opening}
-    older: dict[tuple[str, str] | None, list[tuple[str, set[str]]]] = {}
+    older: dict[tuple[str, str] | None, list[tuple[str, str, set[str]]]] = {}
     connection = _connection(read_only=True)
     try:
-        for job_id, company, title, city in connection.execute(
-            f"""SELECT job_id, normalized_company, title, city FROM market_jobs
+        for job_id, company, title, city, site in connection.execute(
+            f"""SELECT job_id, normalized_company, title, city, site FROM market_jobs
                 WHERE normalized_company IN ({','.join('?' * len(companies))})
                     AND julianday(first_seen_at) < julianday('now', ?)""",
             (*companies, f"-{days} days"),
         ):
             older.setdefault(_opening(company, title), []).append(
-                (job_id, _cities(city))
+                (job_id, site, _cities(city))
             )
     finally:
         connection.close()
@@ -260,7 +265,10 @@ def _reposted(jobs: pd.DataFrame, days: int = 30) -> list[bool]:
         job_id = dedupe.job_id_for(row) if known else ""
         cities = _cities(row.get("city"))
         result.append(any(
-            other != job_id and _may_be_same_place(cities, place) for other, place in known
+            other != job_id
+            and _may_be_same_place(cities, place)
+            and not _separate_listings(row.get("site"), site)
+            for other, site, place in known
         ))
     return result
 
@@ -282,7 +290,7 @@ def skip_repeat_alerts(days: int = 14) -> int:
             rows = connection.execute(
                 f"""SELECT s.job_id, s.company, s.title,
                            COALESCE(m.city, json_extract(s.notification_payload, '$.city')),
-                           s.notified_at IS NOT NULL AS notified
+                           s.notified_at IS NOT NULL AS notified, s.site
                     FROM seen_jobs s LEFT JOIN market_jobs m ON m.job_id = s.job_id
                     WHERE julianday(s.notified_at) >= julianday('now', ?)
                        OR (s.notified_at IS NULL AND s.expired_at IS NULL
@@ -292,20 +300,22 @@ def skip_repeat_alerts(days: int = 14) -> int:
                              m.action_priority DESC, s.first_seen_at, s.job_id""",
                 (f"-{days} days",),
             ).fetchall()
-            announced: dict[tuple[str, str], list[set[str]]] = {}
+            announced: dict[tuple[str, str], list[tuple[str, set[str]]]] = {}
             repeats = []
-            for job_id, company, title, city, notified in rows:
+            for job_id, company, title, city, notified, site in rows:
                 opening = _opening(company, title)
                 if not opening:
                     continue
                 cities = _cities(city)
                 places = announced.setdefault(opening, [])
                 if not notified and any(
-                    _may_be_same_place(cities, place) for place in places
+                    _may_be_same_place(cities, place)
+                    and not _separate_listings(site, other)
+                    for other, place in places
                 ):
                     repeats.append((job_id,))
                 else:
-                    places.append(cities)
+                    places.append((site, cities))
             connection.executemany(
                 "UPDATE seen_jobs SET expired_at = CURRENT_TIMESTAMP WHERE job_id = ?",
                 repeats,

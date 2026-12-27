@@ -296,7 +296,14 @@ def run_all(
                     jobs = _bound_posting_age(jobs, window_hours)
 
                 results.append(jobs)
-                if persist_state:
+                if persist_state and site in blocked_sites:
+                    # Refused partway: keep the jobs, but do not ask again too soon.
+                    scrape_state.record_blocked(
+                        site,
+                        base_cooldown_minutes=cooldown_minutes,
+                        max_cooldown_minutes=max_cooldown_minutes,
+                    )
+                elif persist_state:
                     scrape_state.record_success(
                         site,
                         len(jobs),

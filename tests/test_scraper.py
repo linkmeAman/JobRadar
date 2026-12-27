@@ -247,11 +247,35 @@ class ScraperTests(unittest.TestCase):
                 with patch(
                     "job_radar.scraper.scrape_jobs", side_effect=fake_scrape_jobs
                 ), patch("job_radar.scraper.time.sleep"):
-                    outcome = scraper.run_all(searches, return_report=True)
+                    outcome = scraper.run_all(
+                        searches, return_report=True, persist_state=False
+                    )
                 self.assertEqual(calls, [0, 20, 0, 20] if searched_again else [0, 20])
                 self.assertEqual(len(outcome.jobs), 40 if searched_again else 20)
                 # Not checkpointed, so the next run looks back as far again.
                 self.assertEqual(outcome.completed_searches, [])
+
+    def test_refusal_after_the_first_slice_starts_the_cooldown(self) -> None:
+        def fake_scrape_jobs(**params):
+            if params["offset"]:
+                logging.getLogger("JobSpy:LinkedIn").error("429 Response - Blocked")
+                return pd.DataFrame()
+            return self._page(0, params["results_wanted"])
+
+        search = dict(self.searches[0], site_name=["linkedin"], results_wanted=50)
+        with patch(
+            "job_radar.scraper.scrape_jobs", side_effect=fake_scrape_jobs
+        ), patch("job_radar.scraper.time.sleep"), patch.object(
+            scraper.scrape_state, "record_blocked"
+        ) as blocked, patch.object(
+            scraper.scrape_state, "record_success"
+        ) as success, patch.object(
+            scraper.scrape_state, "blocked_until", return_value=None
+        ):
+            outcome = scraper.run_all([search], return_report=True, persist_state=True)
+        self.assertEqual(len(outcome.jobs), 20)
+        blocked.assert_called_once()
+        success.assert_not_called()
 
     def test_reaching_the_catch_up_cap_is_logged(self) -> None:
         with self.assertLogs("job_radar.scraper", "WARNING") as logs:

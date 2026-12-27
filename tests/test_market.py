@@ -333,6 +333,19 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(self._waiting(), set())
         self.assertEqual(len(market.today()), 2)
 
+    def test_two_openings_on_the_employers_own_board_both_alert(self) -> None:
+        ids = self._listings({"site": "ats:lever"}, {"site": "ats:lever"})
+        self.assertEqual(market.skip_repeat_alerts(), 0)
+        self.assertEqual(self._waiting(), set(ids))
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE market_jobs SET first_seen_at = datetime('now', '-40 days')"
+            )
+        new = {"company": "Invented Harbor", "title": "Python Backend Engineer",
+               "city": "Pune", "job_url": "https://example.test/new"}
+        jobs = pd.DataFrame([{**new, "site": "ats:lever"}, {**new, "site": "linkedin"}])
+        self.assertEqual(market._reposted(jobs), [False, True])
+
     def test_other_cities_titles_and_companies_still_alert(self) -> None:
         ids = self._listings(
             {"city": "Bangalore"},
@@ -346,7 +359,8 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(market.skip_repeat_alerts(), 0)
         self.assertEqual(self._waiting(), set(ids))
         same = self._listings(
-            *[{"job_url": f"https://example.test/same/{city}", "city": city}
+            *[{"job_url": f"https://example.test/same/{city}", "city": city,
+               "site": "linkedin"}
               for city in ("Bengaluru, Karnataka, India", "Bangalore / Chennai")]
         )
         self.assertEqual(market.skip_repeat_alerts(), 2)
@@ -367,7 +381,9 @@ class MarketTests(unittest.TestCase):
 
     def test_repost_ranks_lower_with_a_reason(self) -> None:
         now = datetime.now(timezone.utc)
-        jobs = self._jobs(1).assign(company="Invented Harbor", city="Pune")
+        jobs = self._jobs(1).assign(
+            company="Invented Harbor", city="Pune", site="linkedin"
+        )
         market.persist_evaluated(jobs, 1, now=now - timedelta(days=31))
         recent = self._jobs(1).assign(
             company="Invented Quay", city="Pune", job_url="https://example.test/quay"
