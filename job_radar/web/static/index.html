@@ -1173,7 +1173,7 @@
       closeBox();
       try {
         for (const job of old) { await api(`/api/jobs/${encodeURIComponent(job.job_id)}`, { method:'PATCH', body:JSON.stringify({ application_status:'ghosted' }) }); fullJobs.delete(job.job_id); moved++; }
-        message(`Moved ${moved} to Closed. An answer by mail still brings one back.`);
+        message(`Moved ${moved} to Closed. If one answers by mail, Telegram asks you what to do.`);
       } catch (error) { message(`Moved ${moved} of ${old.length}. ${error.message}`, true); }
       await refresh();
     }
