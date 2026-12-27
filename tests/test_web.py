@@ -366,6 +366,22 @@ class WebStateTests(unittest.TestCase):
         self.assertIn("job.description", html)
         self.assertIn("What Job Radar reads from your CV", html)
         self.assertIn('id="useAsCv" type="checkbox" checked', html)
+        for view in (
+            "inbox", "jobs", "applications", "automations",
+            "add", "market", "documents", "history",
+        ):
+            self.assertIn(f'data-view="{view}"', html)
+            self.assertIn(f'id="{view}View"', html)
+        for endpoint in (
+            "/api/filter-options", "/api/automations/preview", "/api/job-imports",
+        ):
+            self.assertIn(endpoint, html)
+        self.assertIn("Automations never submit an application", html)
+
+    def test_static_ui_loads_nothing_from_outside(self) -> None:
+        html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotRegex(html, r'<(?:link|img|iframe|script)\b[^>]*(?:src|href)=')
+        self.assertNotRegex(html, r'@import|url\((?!"data:)')
 
     def test_jobs_include_stored_description_for_the_dashboard(self) -> None:
         job = server.jobs()[0]

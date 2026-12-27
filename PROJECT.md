@@ -205,8 +205,8 @@ python -m job_radar.web.server
 Dry-run and explain mode perform scraping and matching without Telegram calls
 or SQLite state changes.
 
-The local UI binds to 127.0.0.1:8765 by default. Its Dashboard, Jobs,
-Applications, and History tabs read the existing SQLite tables. Jobs can be
+The local UI binds to 127.0.0.1:8765 by default. Its Inbox, All
+jobs, Applications, and Sources views read the existing SQLite tables. Jobs can be
 searched, filtered, sorted, paginated, opened for full details,
 activated/deactivated, and moved through application statuses. API
 authentication uses `JOB_RADAR_UI_TOKEN` and is mandatory for non-loopback
