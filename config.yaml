@@ -114,6 +114,7 @@ matching:
     - vp
     - vice president
     - architect
+    - expert
   seniority_penalty_terms: [senior, lead]
   excluded_title_terms:
     - intern
