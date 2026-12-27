@@ -111,6 +111,37 @@ class SourceAdapterTests(unittest.TestCase):
         self.assertIsNotNone(row("I'm the CTO of Acme and we are hiring backend engineers"))
         self.assertIsNotNone(row("Acme | Backend Engineer | Remote"))
 
+    def test_hacker_news_shares_candidate_and_remote_rules_with_matcher(self) -> None:
+        self.assertIsNone(hacker_news._comment_row({
+            "id": 42,
+            "text": "Location: Riverton Remote: Yes Willing to relocate: Yes Technologies: Go",
+        }))
+        cases = [
+            ("ONSITE | no remote", "Remote collaboration", False, None),
+            ("Not remote", "Python", False, None),
+            ("ONSITE", "Remote collaboration", False, None),
+            ("REMOTE (EEA)", "Python", True, "Europe"),
+            ("Remote (Japan)", "Python", True, "Japan"),
+            ("Remote (US)", "Python", True, "United States"),
+            ("REMOTE US/CAN", "Python", True, "United States, Canada"),
+            ("Remote within Europe", "Python", True, "Europe"),
+            ("Switzerland, EU (Remote)", "Python", True, "Europe"),
+            ("100% Remote (Global)", "Python", True, "Worldwide"),
+            ("Remote (worldwide)", "Python", True, "Worldwide"),
+            ("REMOTE", "Python", True, None),
+            ("Remote (India)", "Python", True, "India"),
+            ("Remote (Full-time)", "Python", True, None),
+        ]
+        for headline, body, remote, restriction in cases:
+            with self.subTest(headline=headline):
+                row = hacker_news._comment_row({
+                    "id": 42,
+                    "text": f"Orbitnest | Backend Engineer | {headline}<p>{body}",
+                })
+                self.assertIsNotNone(row)
+                self.assertEqual(row["is_remote"], remote)
+                self.assertEqual(row["remote_restriction"], restriction)
+
     def test_hacker_news_search_selects_exact_newest_thread(self) -> None:
         session = RoutingSession(
             {

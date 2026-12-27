@@ -8,7 +8,7 @@ from job_radar import market, skills
 
 _CATEGORIES = {
     "language", "framework", "database", "cloud", "infrastructure", "messaging",
-    "architecture", "testing", "observability", "security", "ai",
+    "architecture", "testing", "observability", "security", "ai", "data", "embedded",
 }
 
 
@@ -72,6 +72,33 @@ class SkillTaxonomyTests(unittest.TestCase):
     def test_terms_respect_token_boundaries(self) -> None:
         self.assertEqual(skills.find_terms("NoSQL stores and JavaScript"), ["javascript"])
         self.assertEqual(skills.find_terms("ci/cd with Next.js"), ["next.js", "ci/cd"])
+
+    def test_everyday_words_among_new_skills_need_technical_spelling(self) -> None:
+        for text in (
+            "Express interest by email", "American Express, a bank", "Lambda School",
+            "lambda expressions", "Spark joy", "Spark customer engagement", "Spark better outcomes", "spark ideas",
+            "a rag and a rust stain", "at the helm", "celery soup", "ruby ring",
+            "RAG status", "angular shapes", "an elk", "Spark new ideas",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(skills.find_terms(text), [])
+        for text, term in {
+            "Node API with Express.js": "express",
+            "Go, Express, Redis": "express",
+            "AWS (EC2, Lambda)": "aws lambda",
+            "AWS Lambda functions": "aws lambda",
+            "Apache Spark jobs": "spark", "PySpark": "spark", "Spark jobs": "spark",
+            "RAG pipelines": "rag", "MCP servers": "mcp", "Rust services": "rust",
+            "Ruby on Rails": "ruby", "Helm charts": "helm", "Celery workers": "celery",
+            "Pinecone index": "vector database", "Kibana dashboards": "elk stack",
+        }.items():
+            with self.subTest(text=text):
+                self.assertIn(term, skills.find_terms(text))
+
+    def test_symbol_languages_have_correct_boundaries(self) -> None:
+        self.assertEqual(skills.find_terms("C++17, C#/.NET"), ["c++", "c#"])
+        self.assertEqual(skills.find_terms("(C++)"), ["c++"])
+        self.assertEqual(skills.find_terms("ABC++ and C and AC#"), [])
 
     def test_patterns_are_cached_and_unknown_terms_match_themselves(self) -> None:
         self.assertIs(skills.term_pattern("python"), skills.term_pattern("python"))

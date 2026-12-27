@@ -20,7 +20,15 @@ from typing import Any, Iterable, Sequence
 
 import yaml
 
-from . import dedupe, environment, market, resume_profile, skills, storage
+from . import (
+    dedupe,
+    document_library,
+    environment,
+    market,
+    resume_profile,
+    skills,
+    storage,
+)
 
 FACTS_VERSION = 1
 BUILDER_VERSION = 1
@@ -873,12 +881,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
     loaded = app.load_config()
     config = settings_with_defaults(loaded.get("resume_tailoring"))
     if args.draft_from is not None:
-        resume = loaded.get("resume") or {}
         source = (
             Path(args.draft_from).expanduser()
             if args.draft_from
             else resume_profile.application_resume_path(
-                resume.get("paths") or resume.get("path")
+                document_library.resume_paths(loaded.get("resume") or {})
             )
         )
         counts = write_draft(source, Path(str(config["facts_path"])).expanduser())

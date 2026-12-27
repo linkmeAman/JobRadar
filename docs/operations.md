@@ -56,7 +56,7 @@ webhook for the same bot because webhook delivery conflicts with `getUpdates`
 polling.
 
 Update `resume.paths` or set `JOB_RADAR_RESUME_PATHS`. Every configured file
-must exist before any run.
+must exist before any run, unless a CV uploaded in the UI is in use.
 
 ## First-run checklist
 

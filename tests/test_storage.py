@@ -81,6 +81,25 @@ class StorageTests(unittest.TestCase):
             connection.close()
         self.assertEqual(row, ("queued", None))
 
+    def test_legacy_documents_gain_a_nullable_cv_marker_and_keep_rows(self) -> None:
+        connection = storage.connect(self.database)
+        connection.execute("ALTER TABLE documents DROP COLUMN resume_set_at")
+        connection.execute(
+            "INSERT INTO documents VALUES ('d1', 'cv.pdf', 'd1.pdf', 'application/pdf',"
+            " 'hash', 1, 'ready', NULL, 0, 'now', 'now', 'now')"
+        )
+        connection.commit()
+        connection.close()
+
+        connection = storage.connect(self.database)
+        try:
+            row = connection.execute(
+                "SELECT original_name, resume_set_at FROM documents"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(row, ("cv.pdf", None))
+
     def test_legacy_tables_receive_new_columns(self) -> None:
         connection = sqlite3.connect(self.database)
         connection.execute("CREATE TABLE seen_jobs (job_id TEXT PRIMARY KEY)")

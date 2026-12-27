@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from job_radar import dedupe, document_library, storage
+from job_radar import dedupe, document_library, skills, storage
 
 
 class DocumentLibraryTests(unittest.TestCase):
@@ -365,6 +365,131 @@ class DocumentLibraryTests(unittest.TestCase):
         self.assertTrue(kwargs["use_mmr"])
         self.assertGreaterEqual(kwargs["diversity"], 0.5)
         self.assertIn(("event sourcing", 0.4), keywords)
+
+    CONFIGURED = {"paths": ["resumes/configured.pdf"]}
+
+    def _upload_cv(
+        self, name: str = "cv.pdf", *, layer: str = "Python", use_as_cv: bool = True
+    ) -> dict:
+        document = document_library.create_document(
+            name, b"%PDF-1.4 " + layer.encode(), use_as_cv=use_as_cv
+        )
+        with patch(
+            "job_radar.document_library._pdf_text_layer", return_value=layer
+        ), patch(
+            "job_radar.document_library._convert_document", return_value="Python"
+        ), patch("job_radar.document_library._model_candidates", return_value=[]):
+            document_library.process_document(document["document_id"])
+        return document_library.get_document(document["document_id"])
+
+    def _cv_name(self) -> str | None:
+        path = document_library.resume_paths(self.CONFIGURED)[0]
+        return document_library.original_name(path)
+
+    def test_uploaded_cv_replaces_the_configured_paths_and_can_be_undone(self) -> None:
+        self.assertEqual(
+            document_library.resume_paths(self.CONFIGURED), ["resumes/configured.pdf"]
+        )
+        self.assertEqual(document_library.resume_paths({"path": "a.pdf"}), ["a.pdf"])
+
+        first = self._upload_cv("first.pdf")
+        self.assertTrue(first["is_current_cv"])
+        second = self._upload_cv("second.pdf")
+        self.assertEqual(self._cv_name(), "second.pdf")
+        self.assertEqual(
+            [item["is_current_cv"] for item in document_library.list_documents()],
+            [True, False],
+        )
+
+        with patch("job_radar.document_library._pdf_text_layer", return_value="Go"):
+            document_library.set_document_cv(first["document_id"], True)
+        self.assertEqual(self._cv_name(), "first.pdf")
+        document_library.set_document_cv(first["document_id"], False)
+        self.assertEqual(self._cv_name(), "second.pdf")
+        document_library.delete_document(second["document_id"])
+        self.assertEqual(
+            document_library.resume_paths(self.CONFIGURED), ["resumes/configured.pdf"]
+        )
+
+    def test_cv_applies_only_after_processing_and_while_its_file_exists(self) -> None:
+        self._upload_cv("good.pdf")
+        document_library.create_document("waiting.pdf", b"%PDF-1.4", use_as_cv=True)
+        self.assertEqual(self._cv_name(), "good.pdf")
+        Path(document_library.resume_paths({})[0]).unlink()
+        self.assertEqual(document_library.resume_paths({}), [])
+
+    def test_pdf_without_known_skills_never_replaces_the_cv(self) -> None:
+        self._upload_cv("good.pdf")
+        with self.assertLogs("job_radar.document_library", level="WARNING"):
+            bad = self._upload_cv("scan.pdf", layer="")
+        self.assertEqual(bad["status"], "failed")
+        self.assertEqual(bad["error"], document_library.ERROR_CV_NO_SKILLS)
+        self.assertEqual(self._cv_name(), "good.pdf")
+
+        plain = self._upload_cv("letter.pdf", layer="", use_as_cv=False)
+        self.assertEqual(plain["status"], "ready")
+        with patch(
+            "job_radar.document_library._pdf_text_layer", return_value="no skills"
+        ), self.assertRaisesRegex(ValueError, "found no skills"):
+            document_library.set_document_cv(plain["document_id"], True)
+        self.assertEqual(self._cv_name(), "good.pdf")
+
+    def test_cv_must_be_a_processed_pdf(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Save it as PDF .* or untick"):
+            document_library.create_document("cv.txt", b"Python", use_as_cv=True)
+        self.assertEqual(document_library.list_documents(), [])
+        notes = document_library.create_document("cv.txt", b"Python")
+        with self.assertRaisesRegex(ValueError, "must be a PDF"):
+            document_library.set_document_cv(notes["document_id"], True)
+        queued = document_library.create_document("cv.pdf", b"%PDF-1.4")
+        with self.assertRaisesRegex(ValueError, "until this document is ready"):
+            document_library.set_document_cv(queued["document_id"], True)
+        with self.assertRaisesRegex(ValueError, "document not found"):
+            document_library.set_document_cv("missing", True)
+
+    def test_uploading_the_same_file_again_makes_it_the_cv(self) -> None:
+        old = self._upload_cv("cv.pdf")
+        self._upload_cv("newer.pdf", layer="Python Go")
+        again = self._upload_cv("cv.pdf")
+        self.assertEqual(again["content_hash"], old["content_hash"])
+        self.assertTrue(again["is_current_cv"])
+
+    def test_documents_path_from_the_env_file_is_read_late(self) -> None:
+        document_library.DOCUMENTS_DIR = None
+        directory = Path(self.temporary_directory.name) / "elsewhere"
+        with patch.dict("os.environ", {"JOB_RADAR_DOCUMENTS_PATH": str(directory)}):
+            self._upload_cv()
+            path = Path(document_library.resume_paths({})[0])
+        self.assertEqual(path.parent, directory.resolve())
+
+    def test_a_database_without_the_cv_column_uses_the_configured_paths(self) -> None:
+        connection = storage.connect(dedupe.DATABASE_PATH)
+        connection.execute("ALTER TABLE documents DROP COLUMN resume_set_at")
+        connection.commit()
+        connection.close()
+        self.assertEqual(
+            document_library.resume_paths(self.CONFIGURED), ["resumes/configured.pdf"]
+        )
+
+    def test_attachment_names_are_the_original_names_made_safe(self) -> None:
+        for name, expected in {
+            "Ada Lovelace CV.pdf": "Ada Lovelace CV.pdf",
+            "Résumé.PDF": "Resume.pdf",
+            'a"b\r\nX: y\\c.pdf': "a_b_X_ y_c.pdf",
+            "履歴書.pdf": "Resume.pdf",
+        }.items():
+            with self.subTest(name=name):
+                self._upload_cv(name)
+                path = document_library.resume_paths({})[0]
+                self.assertNotEqual(Path(path).name, expected)
+                self.assertEqual(document_library.attachment_name(path), expected)
+        self.assertEqual(document_library.attachment_name("/x/own.pdf"), "own.pdf")
+
+    def test_every_known_skill_of_a_long_cv_is_suggested(self) -> None:
+        text = ", ".join(skills.display_name(term) for term in list(skills.TAXONOMY)[:45])
+        with patch("job_radar.document_library._model_candidates", return_value=[]):
+            keywords = document_library._extract_keywords(text)
+        self.assertGreaterEqual(len(keywords), 45)
 
     def test_validation_rejects_unsupported_and_mismatched_files(self) -> None:
         with self.assertRaisesRegex(ValueError, "supported document types"):

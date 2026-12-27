@@ -307,3 +307,41 @@ class DedupeTests(unittest.TestCase):
         metrics = dedupe.metrics()
         self.assertEqual(metrics["feedback_events"], 1)
         self.assertGreater(metrics["duplicate_rate"], 0)
+
+    def test_recheck_revival_requires_never_notified_and_active(self) -> None:
+        jobs = pd.DataFrame([
+            {"title": "Backend Engineer", "company": "Ferncloud", "site": "fixture",
+             "job_url": f"https://example.test/revive/{index}"}
+            for index in range(3)
+        ])
+        dedupe.filter_new(jobs)
+        ids = [dedupe.job_id_for(row) for _, row in jobs.iterrows()]
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute("UPDATE seen_jobs SET expired_at = CURRENT_TIMESTAMP")
+            connection.execute("UPDATE seen_jobs SET notified_at = CURRENT_TIMESTAMP "
+                               "WHERE job_id = ?", (ids[1],))
+            connection.execute("UPDATE seen_jobs SET is_active = 0 WHERE job_id = ?",
+                               (ids[2],))
+        self.assertTrue(dedupe.filter_new(jobs).empty)
+        self.assertTrue(dedupe.pending_notifications().empty)
+        revived = dedupe.filter_new(jobs, revive_expired=True)
+        self.assertEqual([dedupe.job_id_for(row) for _, row in revived.iterrows()],
+                         [ids[0]])
+        self.assertEqual(list(dedupe.pending_notifications()["job_id"]), [ids[0]])
+        self.assertTrue(dedupe.filter_new(jobs, revive_expired=True).empty)
+
+    def test_filter_new_shared_transaction_does_not_commit_or_close(self) -> None:
+        jobs = pd.DataFrame([{
+            "title": "Backend Engineer", "company": "Cloudwillow", "site": "fixture"
+        }])
+        connection = dedupe._connect()
+        try:
+            connection.execute("BEGIN")
+            self.assertEqual(len(dedupe.filter_new(jobs, connection=connection)), 1)
+            self.assertTrue(connection.in_transaction)
+            connection.rollback()
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM seen_jobs"
+            ).fetchone()[0], 0)
+        finally:
+            connection.close()

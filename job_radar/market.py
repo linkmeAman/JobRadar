@@ -19,7 +19,7 @@ from .skills import TAXONOMY as TAXONOMY
 from .skills import display_name as display_name
 from .skills import term_pattern as term_pattern
 
-EXTRACTOR_VERSION = 3
+EXTRACTOR_VERSION = 4
 TRIAGE_DECISIONS = {"apply", "network_first", "save", "reject", "ineligible"}
 TRIAGE_REASONS = {
     "seniority", "location", "compensation", "stack", "company",
@@ -393,7 +393,6 @@ def today(
             LEFT JOIN job_triage t ON t.job_id=m.job_id
             LEFT JOIN applications a ON a.job_id=m.job_id
             WHERE t.job_id IS NULL AND a.job_id IS NULL AND m.matched=1 AND m.country_eligible=1
-              AND (m.required_experience IS NULL OR m.required_experience <= 5)
               {delivery_filter}
               AND m.first_seen_at >= ?
             ORDER BY {order}

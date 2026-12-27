@@ -150,8 +150,9 @@ breakdowns.
   and `approval_problems` (empty when a draft is ready to approve).
 - `GET /api/application-packets/{packet_id}/resume` downloads the exact pinned
   resume as an attachment. It requires the same bearer authentication as other
-  reads, serves only a file inside `resume_tailoring.output_path` or the
-  configured application resume, and returns `400` if the file is missing or
+  reads, serves only a file inside `resume_tailoring.output_path`, an uploaded
+  document (under its original name), or the configured application resume, and
+  returns `400` if the file is missing or
   its SHA-256 no longer matches the packet.
 - `GET /api/jobs/{job_id}/outreach` drafts a note to the hiring team: `subject`,
   `message`, `short_message` (200 characters at most), `contacts` published in
@@ -186,9 +187,18 @@ duplicated.
 ### Document library
 
 `GET /api/documents` returns documents newest first, including processing
-state, errors, the `use_for_scraping` flag, and nested keyword rows.
+state, errors, the `use_for_scraping` flag, `is_current_cv`, and nested keyword
+rows.
 
-`POST /api/documents` accepts exactly one multipart field named `document`.
+`GET /api/profile` returns what Job Radar reads from the CV in use: `source`
+(`uploaded` or `configured`), `file_name`, `updated_at`, `skills`, `roles`,
+`primary_languages`, and `years_of_experience`. It never returns the path or the
+CV text. An unreadable CV gives a null `file_name` and empty lists.
+
+`POST /api/documents` accepts exactly one multipart field named `document`, plus
+an optional `use_as_cv` field (`true` or `false`, default `false`). A CV must be a
+PDF and takes effect only after processing finds at least one known skill in its
+text layer; until then, and after a failure, the previous CV stays in use.
 PDF, DOCX, Markdown, and UTF-8 text files are accepted. A valid upload is stored
 in the queued state, returns HTTP 202, and is processed by a single background
 worker. Interrupted queued/processing work is resumed when the UI server
@@ -199,6 +209,9 @@ starts.
 ```json
 {"use_for_scraping": true}
 ```
+
+or `{"use_as_cv": true}` to make a processed PDF the CV, and `false` to stop using
+it. The CV chosen before it, or the configured paths, then apply again.
 
 Keyword review routes are:
 
@@ -219,7 +232,7 @@ without OCR installed); technical details go to the UI log only.
 
 Extracted candidates start disabled. Known skills from the shared taxonomy are
 suggested first; other phrases are filtered for filler words, adverbs, numbers,
-and overlap with already-kept terms (at most 25 suggestions). Only enabled keywords belonging to a
+and overlap with already-kept terms (at most 70 suggestions). Only enabled keywords belonging to a
 ready document with `use_for_scraping` enabled are loaded into the next scraper
 run. All mutations write audit-log events.
 
