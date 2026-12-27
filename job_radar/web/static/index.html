@@ -542,7 +542,7 @@
   </dialog>
 
   <script>
-    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, opened: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, jobPage: 1, jobTotal: 0, appPage: 1, pageSize: 25 };
+    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, opened: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, jobPage: 1, jobTotal: 0, appPage: 1, pageSize: 25 };
     const statuses = ['planned','submitted','recruiter_screen','assessment','technical_interview','hiring_manager','final_interview','offer','rejected','withdrawn','ghosted'];
     const $ = id => document.getElementById(id);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
@@ -633,7 +633,6 @@
       try { state.options = await api('/api/filter-options'); } catch { return; }
       if (listView()) drawFinder();
       if (state.view === 'automations') { drawFields($('ruleFields'), 'rule', state.rule.filters); renderAutomations(); }
-      if (state.view === 'inbox') renderInbox();
     }
     function toggleFilters(open) { $('finder').classList.toggle('open', open); $('filtersButton').setAttribute('aria-expanded', String(open)); }
     // Rewrites a list only when it changed, and keeps keyboard focus on the same item.
@@ -666,6 +665,7 @@
       if (host.dataset.mode !== mode || !host.querySelector('details[open]')) { host.dataset.mode = mode; put(host, fieldsHtml(mode, filters)); }
       host.querySelectorAll('[data-filter]').forEach(input => {
         const value = filters[input.dataset.filter];
+        if (input.dataset.filter === 'has_salary') input.toggleAttribute('data-off', value === false);
         if (input.type === 'checkbox') input.checked = input.dataset.filter === 'has_salary' ? value === true : (value || []).includes(input.value);
         else if (input !== document.activeElement || input.tagName === 'SELECT') input.value = value ?? '';
         input.closest('.pill, select')?.classList.toggle('on', value != null);
@@ -682,7 +682,7 @@
       const filters = {};
       host.querySelectorAll('[data-filter]').forEach(input => {
         const key = input.dataset.filter;
-        if (key === 'has_salary') { if (input.checked) filters[key] = true; }
+        if (key === 'has_salary') { if (input.checked) filters[key] = true; else if (input.hasAttribute('data-off')) filters[key] = false; }
         else if (input.type === 'checkbox') { if (input.checked) (filters[key] ||= []).push(input.value); }
         else if (input.value.trim()) filters[key] = ['q','work'].includes(key) ? input.value.trim() : Number(input.value);
       });
@@ -776,7 +776,7 @@
       const manual = state.imports.find(item => item.job_id === job.job_id);
       const why = whyHtml(job);
       // Refreshes keep the open job in place so reading is not interrupted.
-      const key = [job.job_id, job.title, job.company, job.job_url, manual?.warning, why].join('|');
+      const key = [job.job_id, job.title, job.company, job.job_url, job.city, job.match_score, moneyText(job), job.description, manual?.warning, why].join('|');
       if (pane.dataset.key === key && pane.dataset.id === job.job_id) return;
       const sameJob = pane.dataset.id === job.job_id;
       const scroll = sameJob ? pane.scrollTop : 0;
@@ -833,7 +833,8 @@
     function renderHistoryTable(items, type) { if (!items.length) return '<div class="empty">No history yet.</div>'; const headers = type === 'runs' ? ['Run','Started','Mode','Result','Counts'] : ['Trigger','Requested','Started','Completed','Result']; return `<div class="table-wrap"><table><thead><tr>${headers.map(header => `<th>${header}</th>`).join('')}</tr></thead><tbody>${items.map(item => type === 'runs' ? `<tr><td>#${esc(item.run_id)}</td><td>${esc(dateText(item.started_at))}</td><td>${esc(item.mode)}</td><td><span class="chip ${esc(item.status)} run-status">${esc(item.status)}</span>${item.error ? `<br><small class="muted">${esc(item.error)}</small>` : ''}</td><td>scraped ${esc(item.scraped_count)} · matched ${esc(item.matched_count)} · new alerts ${esc(item.new_count)} · sent jobs ${esc(item.sent_count)} · deferred ${esc(item.deferred_count || 0)}</td></tr>` : `<tr><td>#${esc(item.trigger_id)}</td><td>${esc(dateText(item.requested_at))}</td><td>${esc(dateText(item.started_at))}</td><td>${esc(dateText(item.completed_at))}</td><td><span class="chip ${esc(item.status)} run-status">${esc(item.status)}</span>${item.error ? `<br><small class="muted">${esc(item.error)}</small>` : ''}</td></tr>`).join('')}</tbody></table></div>`; }
     function renderProfile() { const cv=state.profile; $('cvProfile').hidden=!cv; if(!cv)return; const line=(label,values)=>`<p><strong>${label}:</strong> ${values.length?values.map(value=>`<span class="chip">${esc(value)}</span>`).join(' '):'<span class="muted">none found</span>'}</p>`; $('cvProfile').innerHTML=`<h3>What Job Radar reads from your CV</h3><p><strong>File:</strong> ${cv.file_name?`${esc(cv.file_name)} <small class="muted">${cv.source==='uploaded'?'uploaded here':'from the settings file'} · ${esc(dateText(cv.updated_at))}</small>`:'<span class="muted">No readable CV yet. Upload one below.</span>'}</p><p><strong>Years of experience:</strong> ${cv.years_of_experience==null?'<span class="muted">not found</span>':esc(cv.years_of_experience)}</p>${line('Roles',cv.roles)}${line('Main languages',cv.primary_languages)}${line('Skills',cv.skills)}<p>New jobs use this at the next run, within 15 minutes; saved jobs are checked again then.</p><p class="muted">Skill missing? Add it with “Add a keyword or phrase” on a document below and tick “Use for scraping”.</p>`; }
     function renderDocuments() { renderProfile(); if (!state.documents.length) { $('documentsList').innerHTML='<div class="empty">No documents uploaded yet.</div>'; return; } const draft = id => Object.prototype.hasOwnProperty.call(state.documentDrafts,id) ? state.documentDrafts[id] : ''; const keywordItem=(doc,keyword)=>{ const key=`keyword-${keyword.keyword_id}`; const value=Object.prototype.hasOwnProperty.call(state.documentDrafts,key) ? state.documentDrafts[key] : keyword.keyword; const origin=keyword.source==='manual'?'manual':keyword.score==null?'suggested':`${Math.round(Number(keyword.score)*100)}%`; return `<div class="keyword-item"><input id="enabled-${keyword.keyword_id}" type="checkbox" data-keyword-field data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" ${keyword.enabled?'checked':''} aria-label="Use “${esc(keyword.keyword)}” for searches"><input type="text" id="${key}" value="${esc(value)}" maxlength="80" data-keyword-field data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" aria-label="Keyword"><small class="muted" title="${keyword.source==='manual'?'Added by you':'Relevance score'}">${esc(origin)}</small><button class="icon-button" data-action="delete-keyword" data-doc="${esc(doc.document_id)}" data-keyword="${keyword.keyword_id}" aria-label="Delete keyword" title="Delete">×</button></div>`; }; $('documentsList').innerHTML=state.documents.map(doc=>{ const status=`<span class="chip ${esc(doc.status)}">${esc(doc.status)}</span>`; const all=doc.keywords||[]; const used=all.filter(keyword=>keyword.enabled); const suggested=all.filter(keyword=>!keyword.enabled); const newKey=`new-keyword-${doc.document_id}`; const usedGroup=`<div class="keyword-group"><h4>Used for searches (${used.length}) <button class="icon-button" style="font-size:13px" data-action="retry-document" data-doc="${esc(doc.document_id)}" title="Re-extract suggestions with the current extractor; ticked and manual keywords are kept">↻ Refresh suggestions</button></h4>${used.length?`<div class="keyword-grid">${used.map(keyword=>keywordItem(doc,keyword)).join('')}</div>`:'<p class="muted">None yet. Tick a suggestion below, or add your own.</p>'}</div>`; const suggestedGroup=suggested.length?`<details class="keyword-group" ${suggested.length<=12||!used.length?'open':''}><summary>Suggestions (${suggested.length}) — tick the ones worth searching for</summary><div class="keyword-grid">${suggested.map(keyword=>keywordItem(doc,keyword)).join('')}</div></details>`:''; const add=`<div class="keyword-add"><input id="${esc(newKey)}" value="${esc(draft(newKey))}" maxlength="80" placeholder="Add a keyword or phrase" aria-label="New keyword"><button data-action="add-keyword" data-doc="${esc(doc.document_id)}">Add</button></div>`; const failed=doc.status==='failed'?`<div class="callout error document-error"><span>${esc(doc.error||'Text extraction failed.')}</span><button data-action="retry-document" data-doc="${esc(doc.document_id)}">Try again</button></div>`:''; const pending=['queued','processing'].includes(doc.status)?'<p class="muted">Extracting text in the background. This page refreshes automatically.</p>':''; return `<article class="document-card"><div class="document-head"><div class="document-meta"><h3>${esc(doc.original_name)}</h3><small class="muted">${esc((doc.size_bytes/1024).toFixed(1))} KiB · updated ${esc(dateText(doc.updated_at))}</small></div>${doc.is_current_cv?'<span class="chip good">Current CV</span>':''}${status}${doc.is_current_cv?`<button data-action="document-cv" data-use="false" data-doc="${esc(doc.document_id)}">Stop using as CV</button>`:doc.media_type==='application/pdf'&&doc.processed_at?`<button data-action="document-cv" data-use="true" data-doc="${esc(doc.document_id)}">Use as my CV</button>`:''}<label><input type="checkbox" data-action="document-use" data-doc="${esc(doc.document_id)}" ${doc.use_for_scraping?'checked':''} ${doc.status!=='ready'?'disabled':''}> Use for scraping</label><button class="danger" data-action="delete-document" data-doc="${esc(doc.document_id)}">Delete</button></div>${failed}${pending}${doc.status==='ready'?`${usedGroup}${suggestedGroup}${add}`:''}</article>`; }).join(''); }
-    function render() { renderPulse(); document.querySelectorAll('[data-inbox-count]').forEach(item => item.textContent = state.inboxTotal || ''); if (state.view === 'automations') renderAutomations(); if (state.view === 'add') renderImports(); if (state.view === 'inbox') renderInbox(); if (state.view === 'market') renderMarket(); if (state.view === 'jobs') renderJobs(); if (state.view === 'applications') renderApplications(); if (state.view === 'documents') renderDocuments(); if (state.view === 'history') { renderSources(); $('runsTable').innerHTML = renderHistoryTable(state.runs,'runs'); $('triggersTable').innerHTML = renderHistoryTable(state.triggers,'triggers'); } }
+    function showInboxTotal() { document.querySelectorAll('[data-inbox-count]').forEach(item => item.textContent = state.inboxTotal || ''); }
+    function render() { renderPulse(); showInboxTotal(); if (state.view === 'automations') renderAutomations(); if (state.view === 'add') renderImports(); if (state.view === 'inbox') renderInbox(); if (state.view === 'market') renderMarket(); if (state.view === 'jobs') renderJobs(); if (state.view === 'applications') renderApplications(); if (state.view === 'documents') renderDocuments(); if (state.view === 'history') { renderSources(); $('runsTable').innerHTML = renderHistoryTable(state.runs,'runs'); $('triggersTable').innerHTML = renderHistoryTable(state.triggers,'triggers'); } }
     function jobsPath() { const params=filterParams(state.filters); params.set('limit',state.pageSize); params.set('offset',(state.jobPage-1)*state.pageSize); params.set('sort',$('jobSort').value); if($('jobState').value!=='all')params.set('status',$('jobState').value); if($('applicationState').value!=='all')params.set('application_status',$('applicationState').value); return `/api/jobs?${params}`; }
     function todayPath() { const params=filterParams({ days:7, ...state.filters }); if(state.filters.days===0)params.delete('days'); params.set('limit','50'); params.set('sort',$('inboxSort').value); return `/api/today?${params}`; }
     function marketPath(){const params=new URLSearchParams({window:$('marketWindow').value});if($('marketRole').value)params.set('role_family',$('marketRole').value);return `/api/market/skills?${params}`;}
@@ -859,10 +860,12 @@
     async function refresh() {
       const view = state.view, mine = ++latestRefresh, plainInbox = view === 'inbox' && !filtered();
       try {
-        const [health, data, inbox] = await Promise.all([api('/health'), loaders[view](), plainInbox ? null : api('/api/today?limit=1&sort=newest&days=7').catch(() => null)]);
+        const [health, data] = await Promise.all([api('/health'), loaders[view]()]);
         if (mine !== latestRefresh) return;
-        Object.assign(state, data, { health, inboxTotal: plainInbox ? data.todayTotal : inbox?.total ?? state.inboxTotal });
+        Object.assign(state, data, { health }); state.loaded[view] = true;
+        if (plainInbox) state.inboxTotal = data.todayTotal;
         render();
+        if (!plainInbox) api('/api/today?limit=1&sort=newest&days=7').then(inbox => { if (mine === latestRefresh) { state.inboxTotal = inbox.total; showInboxTotal(); } }).catch(() => {});
       } catch (error) {
         if (mine !== latestRefresh) return;
         message(error.message, true);
@@ -967,10 +970,10 @@
     function renderImports() {
       clearTimeout(importTimer);
       if (state.imports.some(waiting) && !document.hidden) importTimer = setTimeout(refresh, 2500);
-      $('importCount').textContent = `${state.imports.length} item${state.imports.length === 1 ? '' : 's'}`;
+      $('importCount').textContent = state.loaded.add ? `${state.imports.length} item${state.imports.length === 1 ? '' : 's'}` : 'Loading…';
       const sending = state.sending.map((item, index) => `<div class="import ${item.error ? 'failed' : ''}"><div class="import-head">${icon(item.error ? 'alert' : 'documents')}<span class="name">${esc(item.name)}</span>${item.error ? `<button data-action="dismiss-upload" data-index="${index}">Dismiss</button>` : '<span class="working">Sending…</span>'}</div>${item.error ? `<p class="note bad">${esc(item.error)}</p>` : ''}</div>`);
       const open = new Set([...document.querySelectorAll('#importList details[open]')].map(item => item.dataset.import));
-      put($('importList'), sending.length || state.imports.length ? `<div class="panel imports">${sending.join('')}${state.imports.map(importHtml).join('')}</div>` : '<div class="panel empty">Nothing added yet.</div>');
+      put($('importList'), sending.length || state.imports.length ? `<div class="panel imports">${sending.join('')}${state.imports.map(importHtml).join('')}</div>` : state.loaded.add ? '<div class="panel empty">Nothing added yet.</div>' : '');
       document.querySelectorAll('#importList details').forEach(item => { if (open.has(item.dataset.import)) item.open = true; });
     }
     function importHtml(item) {
@@ -1005,7 +1008,7 @@
       $('addError').textContent = problem;
       if (problem) { $('importText').focus(); return; }
       $('addButton').disabled = true;
-      try { await api('/api/job-imports', { method:'POST', body:JSON.stringify({ text, prepare:$('importPrepare').checked }) }); $('importText').value = ''; await refresh(); } catch (error) { $('addError').textContent = error.message; } finally { $('addButton').disabled = false; }
+      try { await api('/api/job-imports', { method:'POST', body:JSON.stringify({ text, prepare:$('importPrepare').checked }) }); if ($('importText').value.trim() === text) $('importText').value = ''; await refresh(); } catch (error) { $('addError').textContent = error.message; } finally { $('addButton').disabled = false; }
     }
     function forgetDrafts(id) { Object.keys(state.importDrafts).filter(key => key.endsWith(`-${id}`)).forEach(key => delete state.importDrafts[key]); }
     async function changeImport(id, path, options, done) { try { await api(`/api/job-imports/${encodeURIComponent(id)}${path}`, options); forgetDrafts(id); if (state.correcting === id) state.correcting = null; if (done) message(done); await refresh(); } catch (error) { message(error.message, true); } }
@@ -1079,13 +1082,13 @@
       if (state.view !== 'inbox' || event.metaKey || event.ctrlKey || event.altKey || $('detailsDialog').open || event.target.closest('input,select,textarea')) return;
       const index = state.today.findIndex(job => job.job_id === state.selected);
       if (index < 0) return;
-      if (event.key === 'j' || event.key === 'k') { const next = state.today[index + (event.key === 'j' ? 1 : -1)]; if (next) selectJob(next.job_id); return; }
+      if (event.key === 'j' || event.key === 'k') { const next = state.today[index + (event.key === 'j' ? 1 : -1)]; if (next) { selectJob(next.job_id); if (!phone.matches) document.querySelector('.job-row[aria-current=true]')?.focus({ preventScroll:true }); } return; }
       const target = { o:'#openJob', a:'[data-action=inbox-applied]', s:'[data-action=triage-save]', p:'[data-action=triage-apply]', x:'[data-action=inbox-skip]', m:'[data-action=outreach]' }[event.key];
       if (target) { event.preventDefault(); $('jobPane').querySelector(target)?.click(); }
     });
     history.replaceState(null, '', location.hash); openAddress();
     // Your CV's skills are compared with each post. Without them the page shows the match reasons instead.
-    api('/api/profile').then(profile => { state.profile = profile; if (state.view === 'inbox') renderInbox(); }).catch(() => {});
+    api('/api/profile').then(profile => { state.profile = profile; if (state.view === 'inbox' && state.loaded.inbox) renderInbox(); }).catch(() => {});
     setInterval(() => { if (!document.hidden && !$('detailsDialog').open && !(state.view === 'inbox' && $('skipReasons')?.hidden === false)) refresh(); }, 60000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   </script>

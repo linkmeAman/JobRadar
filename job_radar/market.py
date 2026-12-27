@@ -712,12 +712,20 @@ def set_triage(job_id_or_prefix: str, decision: str, *, reason: str | None = Non
     connection = _connection()
     try:
         with connection:
+            # An automation never replaces the owner's decision or hides a job they added,
+            # even when either happened after it chose the job.
             connection.execute(
-                """INSERT INTO job_triage(job_id,decision,reason,notes,actor,decided_at,updated_at)
-                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET
+                f"""INSERT INTO job_triage(job_id,decision,reason,notes,actor,decided_at,updated_at)
+                   SELECT ?,?,?,?,?,?,?
+                   WHERE ?!='automation' OR ?!='reject' OR NOT EXISTS (
+                       SELECT 1 FROM market_jobs m
+                       WHERE m.job_id=? AND {job_filters.owner_added()})
+                   ON CONFLICT(job_id) DO UPDATE SET
                    decision=excluded.decision,reason=excluded.reason,notes=excluded.notes,
-                   actor=excluded.actor,updated_at=excluded.updated_at""",
-                (job_id, normalized, reason_value, str(notes)[:2000], actor, timestamp, timestamp),
+                   actor=excluded.actor,updated_at=excluded.updated_at
+                   WHERE excluded.actor!='automation' OR job_triage.actor='automation'""",
+                (job_id, normalized, reason_value, str(notes)[:2000], actor, timestamp, timestamp,
+                 actor, normalized, job_id),
             )
     finally:
         connection.close()

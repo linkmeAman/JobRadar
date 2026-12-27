@@ -33,7 +33,11 @@ ANSWERS = {
         "skills": [{"value": "kafka", "label": "Kafka", "count": 1}],
     },
     "/api/job-imports": {"items": [IMPORT]},
-    "/api/automations": {"items": []},
+    "/api/automations": {"items": [{
+        "automation_id": "r1", "name": "No pay", "enabled": True, "actions": ["hide"],
+        "filters": {"work": "remote", "has_salary": False}, "runs": [],
+    }]},
+    "/api/automations/r1": {},
     "/api/automations/preview": {"count": 1, "items": [JOB]},
 }
 
@@ -111,6 +115,29 @@ class DashboardPageTests(unittest.TestCase):
         self.assertEqual(self.page.locator("img").count(), 0)
         self.assertIn("Added by you", pane.inner_text())
         self.assertEqual(pane.locator("#openJob").count(), 0)
+
+    def test_editing_a_rule_keeps_conditions_the_form_cannot_show(self) -> None:
+        self.page.goto(f"{ORIGIN}/#automations")
+        self.page.get_by_role("button", name="Edit rule: No pay").click()
+        self.page.fill("#ruleName", "Renamed")
+        self.page.click("#ruleSubmit")
+        self.page.get_by_text("Rule saved.").first.wait_for(state="attached")
+        body = json.loads(next(b for m, _, _, b in self.requests if m == "PATCH"))
+        self.assertEqual(body["filters"], {"work": "remote", "has_salary": False})
+
+    def test_text_typed_while_a_post_is_sent_is_kept(self) -> None:
+        self.page.goto(f"{ORIGIN}/#add")
+        self.page.get_by_text("1 item").wait_for()
+        held: list[Route] = []
+        self.page.route("**/api/job-imports", lambda route: held.append(route))
+        self.page.fill("#importText", "First post")
+        self.page.click("#addButton")
+        self.page.wait_for_timeout(200)
+        self.page.fill("#importText", "Second post")
+        self.page.unroute("**/api/job-imports")
+        self.answer(held[0])
+        self.page.wait_for_function("() => !document.querySelector('#addButton').disabled")
+        self.assertEqual(self.page.input_value("#importText"), "Second post")
 
 
 if __name__ == "__main__":

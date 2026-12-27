@@ -232,6 +232,19 @@ class JobImportTests(unittest.TestCase):
         # Hindi words that differ only in their vowel signs.
         self.assertNotEqual(key("\u0915\u093f\u0932"), key("\u0915\u0941\u0932"))
 
+    def test_a_search_storing_the_job_meanwhile_cannot_hide_it(self) -> None:
+        persist = job_import.market.persist_evaluated
+
+        def persist_then_search(frame, run_id):
+            persist(frame, run_id)
+            persist(frame.assign(matched=False, country_eligible=False), 7)
+
+        with patch.object(job_import.market, "persist_evaluated", persist_then_search):
+            self._add(POST)
+        self.assertEqual(
+            self._rows("SELECT matched, country_eligible FROM market_jobs"), [(1, 1)]
+        )
+
     def test_published_details_of_a_linked_job_are_not_corrected(self) -> None:
         job_id = self._scrape(job_url="https://acmelabs.example/jobs/42", city="Pune")
         item = self._add()

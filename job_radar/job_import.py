@@ -1084,8 +1084,16 @@ def _add_job(
     stored = frame.iloc[0]
     connection = _connection()
     try:
-        # One transaction: a running search must never alert the owner's own job.
+        # One transaction: a running search must never alert or hide the owner's own job.
         with connection:
+            connection.execute(
+                "UPDATE job_imports SET job_id = ? WHERE import_id = ?",
+                (job_id, item["import_id"]),
+            )
+            connection.execute(
+                "UPDATE market_jobs SET matched = 1, country_eligible = 1 WHERE job_id = ?",
+                (job_id,),
+            )
             dedupe.filter_new(frame, connection=connection)
             connection.execute(
                 """UPDATE seen_jobs SET title = ?, company = ?, normalized_company = ?,

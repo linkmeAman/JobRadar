@@ -348,6 +348,19 @@ def test_alerts_of_one_run_are_limited_and_the_rest_wait(database):
     assert send.call_count == 3
 
 
+def test_automation_never_replaces_the_owners_decision_or_hides_an_added_job(database):
+    saved, added = add_jobs(2)
+    # Both happen after the automation has already chosen the jobs.
+    market.set_triage(saved, "save")
+    query("""INSERT INTO job_imports(import_id,original_name,origin,job_id,created_at,updated_at)
+             VALUES ('i','post.png','web',?,'2026-01-01','2026-01-01')""", (added,))
+    for job_id in (saved, added):
+        market.set_triage(job_id, "reject", reason="other", actor="automation")
+    assert query("SELECT job_id,decision,actor FROM job_triage") == [(saved, "save", "web")]
+    market.set_triage(added, "reject", reason="other")
+    assert query("SELECT decision FROM job_triage WHERE job_id=?", (added,)) == [("reject",)]
+
+
 def test_a_period_alone_keeps_the_company_limit(database):
     add_jobs(4, company="Invented Works")
     assert len(market.today(10, 2, filters={"days": 7})) == 2
