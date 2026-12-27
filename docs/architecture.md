@@ -93,8 +93,8 @@ per provider/search. `enrich.py` adds descriptions between two matching passes.
 After the run's jobs are stored, `main._describe_stored` spends the rest of the
 LinkedIn page budget on stored candidates and judges them with the same batch code as
 a rule change, so sightings, last-seen times, and run counts do not change. In `digest_urgent` mode, urgent selection reads the complete pending
-market queue so failed urgent sends can retry, while the 09:00 digest selects
-only undelivered jobs and marks its daily slot only after Telegram accepts the
+market queue so failed urgent sends can retry, while the 09:00 and 18:00 digests select
+only undelivered jobs and mark their slot (`daily_digest_date`, "date hour") only after Telegram accepts the
 message.
 
 An unhandled error after a run record is created changes that record to

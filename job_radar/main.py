@@ -72,6 +72,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         "disabled", "review_required", "autonomous"
     }:
         raise ValueError("applications.submission_mode is invalid")
+    market.digest_hours(config.get("notifications") or {})
     return config
 
 
@@ -774,19 +775,26 @@ def run(
                         ],
                         "New match",
                     )
-                digest_hour = int(notification_settings.get("digest_hour", 9))
+                digest_hours = market.digest_hours(notification_settings)
                 digest_timezone = str(
                     notification_settings.get("timezone", "Asia/Kolkata")
                 )
-                if market.digest_due(
-                    hour=digest_hour, timezone_name=digest_timezone
-                ):
-                    # Everything waiting, so nothing expires unseen.
-                    daily = market.today(
+                slot = market.digest_due(
+                    hours=digest_hours, timezone_name=digest_timezone
+                )
+                # Everything waiting, so nothing expires unseen.
+                daily = (
+                    market.today(
                         50,
                         int(config.get("workflow", {}).get("company_limit", 2)),
                         pending_only=True,
                     )
+                    if slot
+                    else []
+                )
+                if slot and not daily and not slot.endswith(f" {digest_hours[0]:02}"):
+                    market.mark_digest_sent(slot)  # Nothing new since the first digest.
+                elif slot:
                     shown = daily[
                         : int(config.get("workflow", {}).get("daily_capacity", 8))
                     ]
@@ -805,9 +813,9 @@ def run(
                     )
                     if not _email_jobs(daily, "Today's best jobs"):
                         daily = shown  # The rest were never sent; keep them pending.
-                    # Mark the day only after Telegram accepts the digest. A
+                    # Mark the slot only after Telegram accepts the digest. A
                     # failed send must remain eligible for the next run.
-                    market.mark_digest_sent(timezone_name=digest_timezone)
+                    market.mark_digest_sent(slot)
                     for item in daily:
                         try:
                             dedupe.mark_notified(str(item["job_id"]))

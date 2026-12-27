@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -658,24 +659,42 @@ def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None
     return jobs.loc[keep].copy().reset_index(drop=True)
 
 
-def digest_due(*, hour: int = 9, timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> bool:
+def digest_hours(settings: dict[str, Any]) -> list[int]:
+    """Return the daily digest hours; a lone `digest_hour` still works."""
+    hours = settings.get("digest_hours") or [settings.get("digest_hour", 9)]
+    if not isinstance(hours, list) or not all(
+        type(hour) is int and 0 <= hour <= 23 for hour in hours
+    ):
+        raise ValueError("notifications.digest_hours must list hours from 0 to 23")
+    return sorted(set(hours))
+
+
+def digest_due(*, hours: Sequence[int] = (9,), timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> str | None:
+    """Return the latest digest slot that started today, unless it was handled.
+
+    Earlier slots the Mac slept through are dropped, so two never arrive together.
+    """
     local = _now(now).astimezone(ZoneInfo(timezone_name))
-    if local.hour < hour:
-        return False
+    started = [hour for hour in hours if hour <= local.hour]
+    if not started:
+        return None
+    slot = f"{local.date().isoformat()} {max(started):02}"
     connection = _connection()
     try:
         row = connection.execute("SELECT value FROM runtime_state WHERE key='daily_digest_date'").fetchone()
     finally:
         connection.close()
-    return not row or str(row[0]) != local.date().isoformat()
+    handled = str(row[0]) if row else ""
+    if len(handled) == 10:  # A bare date was the day's first digest.
+        handled += f" {min(hours):02}"
+    return slot if slot > handled else None
 
 
-def mark_digest_sent(*, timezone_name: str = "Asia/Kolkata", now: datetime | None = None) -> None:
-    local_date = _now(now).astimezone(ZoneInfo(timezone_name)).date().isoformat()
+def mark_digest_sent(slot: str) -> None:
     connection = _connection()
     try:
         with connection:
-            connection.execute("INSERT INTO runtime_state(key,value) VALUES('daily_digest_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (local_date,))
+            connection.execute("INSERT INTO runtime_state(key,value) VALUES('daily_digest_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (slot,))
     finally:
         connection.close()
 

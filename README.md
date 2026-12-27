@@ -205,7 +205,7 @@ Every evaluated listing is stored before resume filtering. Requirement
 extraction is local, token-aware, evidence-backed, and versioned. Alerts
 go to Telegram and, when configured, [email](docs/operations.md#email-alerts).
 Fresh, eligible jobs at priority 60+ from any source alert immediately;
-the rest go into one 09:00 Asia/Kolkata digest. Every search reads the newest page
+the rest go into the 09:00 and 18:00 Asia/Kolkata digests. Every search reads the newest page
 and looks back only to its last success. In Sources, `new alerts` means new
 notification identities, while `sent jobs` means listings accepted by
 Telegram; existing matched listings can therefore produce `new alerts 0` while

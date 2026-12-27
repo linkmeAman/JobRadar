@@ -223,7 +223,7 @@ can trigger a Telegram degradation alert even while other sources succeed.
 
 Every search reads the newest page and looks back only to its last success,
 stored per search/provider in `runtime_state`. Digest delivery selects only pending
-`seen_jobs`, marks the daily slot only after Telegram accepts the message, and
+`seen_jobs`, marks its slot (09:00 or 18:00) only after Telegram accepts the message, and
 counts delivered listings rather than digest messages.
 
 ## Scheduling

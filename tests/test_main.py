@@ -298,7 +298,7 @@ class MainTests(unittest.TestCase):
             "dedupe.pending_notifications": pd.DataFrame(),
             "dedupe.mark_notified": None,
             "market.pending_urgent_jobs": urgent,
-            "market.digest_due": bool(waiting),
+            "market.digest_due": "2026-08-22 09" if waiting else None,
             "market.today": waiting,
             "market.mark_digest_sent": None,
             "notifier.send_text": None,
@@ -494,6 +494,22 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(calls["dedupe.mark_notified"].call_count, marked)
                 self.assertIn("12 more", calls["notifier.send_text"].call_args.args[0])
 
+    def test_empty_evening_digest_is_skipped_but_an_empty_morning_one_is_sent(self) -> None:
+        config = _config()
+        config["notifications"] = {"mode": "digest_urgent", "digest_hours": [9, 18]}
+        for slot, sent in (("2026-08-22 09", 1), ("2026-08-22 18", 0)):
+            with self.subTest(slot=slot):
+                calls = self._deliver(
+                    pd.DataFrame(columns=["job_id"]), [],
+                    **{"load_config": config, "market.digest_due": slot},
+                )
+                self.assertNotIn("error", calls)
+                self.assertEqual(calls["notifier.send_text"].call_count, sent)
+                calls["market.mark_digest_sent"].assert_called_once_with(slot)
+                self.assertEqual(
+                    calls["market.digest_due"].call_args.kwargs["hours"], [9, 18]
+                )
+
     def test_digest_failure_does_not_consume_the_daily_slot(self) -> None:
         config = _config()
         config["notifications"] = {
@@ -545,7 +561,9 @@ class MainTests(unittest.TestCase):
             stack.enter_context(
                 patch("job_radar.main.market.pending_urgent_jobs", return_value=empty_urgent)
             )
-            stack.enter_context(patch("job_radar.main.market.digest_due", return_value=True))
+            stack.enter_context(patch(
+                "job_radar.main.market.digest_due", return_value="2026-08-22 09"
+            ))
             today = stack.enter_context(patch("job_radar.main.market.today", return_value=[]))
             stack.enter_context(
                 patch(

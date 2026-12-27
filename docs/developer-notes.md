@@ -38,7 +38,7 @@ launchctl list | grep job-radar                    # 3 services; -15 only means 
 4. Jobs are matched. Likely matches with no description get one
    (`enrich.py`) and are matched again.
 5. Fresh, eligible, high-priority jobs are sent at once. The rest wait for the
-   09:00 IST digest. Email, when configured, is a copy of Telegram.
+   09:00 or 18:00 IST digest. Email, when configured, is a copy of Telegram.
 6. The worker process separately warns after two awake hours without a completed
    run.
 

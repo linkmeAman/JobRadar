@@ -221,11 +221,49 @@ class MarketTests(unittest.TestCase):
     def test_digest_is_sent_once_a_day_and_counts_the_rest(self) -> None:
         before = datetime(2026, 8, 22, 3, 29, tzinfo=timezone.utc)
         due = datetime(2026, 8, 22, 3, 30, tzinfo=timezone.utc)
-        self.assertFalse(market.digest_due(now=before))
-        self.assertTrue(market.digest_due(now=due))
-        market.mark_digest_sent(now=due)
-        self.assertFalse(market.digest_due(now=due))
+        self.assertIsNone(market.digest_due(now=before))
+        self.assertEqual(market.digest_due(now=due), "2026-08-22 09")
+        market.mark_digest_sent("2026-08-22 09")
+        self.assertIsNone(market.digest_due(now=due))
+        self.assertIsNone(market.digest_due(now=due + timedelta(hours=12)))
         self.assertIn("7 more", market.format_digest([], 0, "", more=7))
+
+    def test_each_digest_slot_is_sent_once(self) -> None:
+        def due(hour: int, day: int = 22) -> str | None:
+            # 03:30 UTC is 09:00 in Kolkata.
+            now = datetime(2026, 8, day, 3, 30, tzinfo=timezone.utc)
+            return market.digest_due(hours=[9, 18], now=now + timedelta(hours=hour - 9))
+
+        self.assertIsNone(due(8))
+        self.assertEqual(due(9), "2026-08-22 09")
+        market.mark_digest_sent("2026-08-22 09")
+        self.assertIsNone(due(17))
+        self.assertEqual(due(18), "2026-08-22 18")
+        market.mark_digest_sent("2026-08-22 18")
+        self.assertIsNone(due(23))
+        # The Mac slept through the next morning: only the evening digest is due.
+        self.assertEqual(due(19, day=23), "2026-08-23 18")
+        market.mark_digest_sent("2026-08-23 18")
+        self.assertIsNone(due(20, day=23))
+        # The version with one digest stored a bare date.
+        market.mark_digest_sent("2026-08-24")
+        self.assertIsNone(due(12, day=24))
+        self.assertEqual(due(18, day=24), "2026-08-24 18")
+
+    def test_digest_hours_accept_the_old_single_setting(self) -> None:
+        for settings, hours in (
+            ({}, [9]),
+            ({"digest_hour": 7}, [7]),
+            ({"digest_hour": 7, "digest_hours": [18, 9]}, [9, 18]),
+            ({"digest_hours": []}, [9]),
+        ):
+            with self.subTest(settings=settings):
+                self.assertEqual(market.digest_hours(settings), hours)
+        for wrong in ([24], ["nine"], 9, [True]):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(
+                ValueError, "digest_hours"
+            ):
+                market.digest_hours({"digest_hours": wrong})
 
     def test_pending_today_excludes_already_delivered_jobs(self) -> None:
         jobs = self._jobs(1)
