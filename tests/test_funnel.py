@@ -38,3 +38,12 @@ class FunnelTests(unittest.TestCase):
         self.assertEqual(result["screen_to_technical_conversion"], 1.0)
         self.assertEqual(result["technical_to_final_conversion"], 0.0)
         self.assertEqual(result["by_channel"][0]["value"], "referral")
+
+    def test_a_rejection_counts_as_a_reply_but_not_as_an_interview(self) -> None:
+        application_tracker.mark_applied(self.job_id)
+        self.assertEqual(funnel.metrics()["replies"], 0)
+        application_tracker.set_status(self.job_id, "rejected")
+        result = funnel.metrics()
+        self.assertEqual((result["replies"], result["screens"]), (1, 0))
+        self.assertEqual(result["by_source"][0]["replies"], 1)
+        self.assertEqual(result["cohorts"][0]["replies"], 1)

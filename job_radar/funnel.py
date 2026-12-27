@@ -64,6 +64,8 @@ def metrics() -> dict[str, Any]:
                 recent_screen_jobs.add(str(job_id))
         except ValueError:
             pass
+    # A rejection is a reply too.
+    reply_stages = screen_stages | {"rejected"}
     applications: list[dict[str, Any]] = []
     for job_id, applied_at, status, channel, resume_version, site, first_seen in rows:
         values = reached.setdefault(str(job_id), set())
@@ -78,7 +80,7 @@ def metrics() -> dict[str, Any]:
         return bool(item["reached"] & stages)
 
     submitted = len(applications)
-    screened = sum(has(item, {"recruiter_screen", "assessment", "technical_interview", "hiring_manager", "final_interview", "offer"}) for item in applications)
+    screened = sum(has(item, screen_stages) for item in applications)
     technical = sum(has(item, {"technical_interview", "hiring_manager", "final_interview", "offer"}) for item in applications)
     final = sum(has(item, {"final_interview", "offer"}) for item in applications)
     offers = sum(has(item, {"offer"}) for item in applications)
@@ -96,7 +98,7 @@ def metrics() -> dict[str, Any]:
             key = str(item[field])
             groups.setdefault(key, []).append(item)
         return [
-            {"value": key, "applications": len(values), "screens": sum(has(item, {"recruiter_screen", "assessment", "technical_interview", "hiring_manager", "final_interview", "offer"}) for item in values), "screen_conversion": _ratio(sum(has(item, {"recruiter_screen", "assessment", "technical_interview", "hiring_manager", "final_interview", "offer"}) for item in values), len(values))}
+            {"value": key, "applications": len(values), "replies": sum(has(item, reply_stages) for item in values), "screens": sum(has(item, screen_stages) for item in values), "screen_conversion": _ratio(sum(has(item, screen_stages) for item in values), len(values))}
             for key, values in sorted(groups.items())
         ]
 
@@ -116,9 +118,9 @@ def metrics() -> dict[str, Any]:
         "screen_to_technical_conversion": _ratio(technical, screened),
         "technical_to_final_conversion": _ratio(final, technical),
         "final_to_offer_conversion": _ratio(offers, final),
-        "applications": submitted, "screens": screened, "technical": technical,
+        "applications": submitted, "replies": sum(has(item, reply_stages) for item in applications), "screens": screened, "technical": technical,
         "finals": final, "offers": offers,
         "by_source": breakdown("site"), "by_channel": breakdown("channel"),
         "by_resume_version": breakdown("resume_version"),
-        "cohorts": [{"week": week, "applications": len(values), "screens": sum(has(item, {"recruiter_screen", "assessment", "technical_interview", "hiring_manager", "final_interview", "offer"}) for item in values)} for week, values in sorted(cohorts.items())],
+        "cohorts": [{"week": week, "applications": len(values), "replies": sum(has(item, reply_stages) for item in values), "screens": sum(has(item, screen_stages) for item in values)} for week, values in sorted(cohorts.items())],
     }

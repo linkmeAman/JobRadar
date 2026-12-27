@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-28 — Side panel and tabs
+
+- Described the job panel, the three prepare steps, and the Applications tabs in the
+  README, and the new labels of the Sources view.
+- Documented `limit` on `GET /api/unfinished`, `follow_up` in the outreach draft,
+  `replies` in the funnel, and `label` and `searchable` on market skills.
+
 ## 2026-12-28 — From alert to recorded application
 
 - Documented the full Telegram "Prepare" delivery, the form-filler host check and stop

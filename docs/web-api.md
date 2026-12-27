@@ -220,10 +220,11 @@ breakdowns.
   `has_description`; it does not include `description`. The response has only
   `items`, `limit`, and `total`. Internal alert/digest callers retain full
   descriptions and their existing delivery filters, ordering, and company caps.
-- `GET /api/unfinished` returns the three newest active jobs with a `save`,
+- `GET /api/unfinished` returns the newest active jobs with a `save`,
   `apply`, or `network_first` decision (or an undecided draft packet) and no
-  recorded application, plus the `total`. The inbox shows them as "Finish
-  these". Opening or preparing a job never records an application.
+  recorded application, plus the `total`. `limit` (default 3, maximum 50) is
+  optional. The Inbox shows them as "Finish these" and Applications under "To
+  finish". Opening or preparing a job never records an application.
 - `GET /api/sources` returns the latest state of each job source.
 - `PATCH /api/jobs/{job_id}/triage` stores a structured decision; `apply`
   creates a draft packet.
@@ -231,8 +232,10 @@ breakdowns.
   `role_family` filters and report description coverage plus employer breadth.
   Skills have one row per normalized skill, counting each posting and company
   once across requirement types. The strongest type wins: `required`, then
-  `preferred`, then `mentioned`.
-- `GET /api/applications/funnel` returns stage and cohort metrics.
+  `preferred`, then `mentioned`. Each skill has a display `label`, and `searchable`
+  says whether the job filters know it.
+- `GET /api/applications/funnel` returns stage and cohort metrics. `replies`
+  counts applications that reached any interview stage or were rejected.
 - `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
 - `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
 - `POST /api/application-packets/{packet_id}/approve` is the only review-mode
@@ -260,7 +263,8 @@ breakdowns.
   the posting, `people_search_url`, and `referrals`: up to three people from the
   private contacts file at that company, each with `name`, `relation`, and a
   `message` asking for a referral. It names only skills found in both the
-  posting and the saved resume profile. Nothing is stored or sent. An unknown
+  posting and the saved resume profile. `follow_up` is a short second message
+  for a sent application, otherwise null. Nothing is stored or sent. An unknown
   job returns `400`.
 - `POST /api/jobs/{job_id}/submitted` records a manual submission and channel.
   Recording an application anywhere cancels its waiting queue row, so the form filler
@@ -272,9 +276,8 @@ breakdowns.
 `GET /api/application-queue` returns up to 250 queue rows by default. Optional
 query parameters are `status` and `limit` (maximum 1,000).
 
-The Applications page displays these rows, supports status filtering, and
-offers Retry only for `needs_review`, `failed`, and `cancelled` items. The Jobs
-page displays action priority and prepares an evidence packet. A submitted
+The Applications page lists unsent rows under "To finish" and offers "Try again"
+only for `needs_review`, `failed`, and `cancelled` items. A submitted
 queue row has a null `last_error`; the backend response message remains
 available in `application_attempts` for auditing. Browser attempts additionally
 expose relative `screenshot_path`, `trace_path`, and opaque `error_ref` values;

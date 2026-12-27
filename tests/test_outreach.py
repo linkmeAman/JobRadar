@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
 
-from job_radar import dedupe, market, outreach
+from job_radar import application_tracker, dedupe, market, outreach
 
 _TEXT = (
     "Requirements: strong Python and Kubernetes experience is required for this "
@@ -48,6 +49,24 @@ class OutreachTests(unittest.TestCase):
             self.assertNotIn("Kubernetes", text)
             self.assertNotIn("Django", text)
         self.assertNotIn("experience", self._draft(["django"])["message"])
+
+    def test_follow_up_states_only_the_recorded_application(self) -> None:
+        self.assertIsNone(self._draft(["python"])["follow_up"])
+        row = pd.DataFrame([{
+            "title": "Backend Engineer", "company": "Acme", "site": "linkedin",
+            "job_url": "https://example.test/1", "description": _TEXT,
+        }])
+        dedupe.filter_new(row)
+        application_tracker.mark_applied(
+            dedupe.job_id_for(row.iloc[0]),
+            now=datetime(2026, 12, 4, 11, tzinfo=timezone.utc),
+        )
+        text = self._draft(["python"])["follow_up"]
+        self.assertIn(
+            "I applied for the Backend Engineer role at Acme on 4 December 2026.", text
+        )
+        self.assertEqual(text.count(".") + text.count("?"), 3)
+        self.assertNotIn("Python", text)
 
     def test_limits_hold_for_long_names(self) -> None:
         note = self._draft(
