@@ -359,8 +359,9 @@ Telegram alerts also include inline buttons:
 
 - `Apply`: records an apply decision and prepares a reviewable evidence packet.
 - `Save`: stores a neutral triage decision without creating an application.
-- `Reject` / `Show fewer like this`: stores an `other` negative triage reason;
-  the UI supports the full structured reason taxonomy.
+- `Skip`: hides this job with the reason `other`; the UI supports the full
+  structured reason taxonomy.
+- `Show fewer like this`: also ranks this company's jobs lower.
 - `Contacted`: refreshes the latest contact timestamp for tracked applications.
 - `Open job`: opens the listing URL.
 
@@ -372,8 +373,9 @@ python -m job_radar.main --feedback 1a2b3c4d5e6f irrelevant
 ```
 
 Positive feedback adds small bonuses for repeatedly accepted skills.
-`irrelevant` adds a conservative company penalty without creating a hard
-exclusion.
+`irrelevant`, `Show fewer like this`, and a rejection with the reason `company`
+add a conservative company penalty without creating a hard exclusion. Rejecting a
+job for any other reason does not count against its company.
 
 ## Application tracking and follow-ups
 

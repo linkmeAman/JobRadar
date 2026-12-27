@@ -810,7 +810,7 @@
       } catch (error) { message(error.message, true); }
     }
     const applied = id => decide(id, '/submitted', { method:'POST', body:JSON.stringify({ channel:'cold' }) }, 'Marked as applied. Follow-up reminders are on.');
-    const skip = (id, reason) => decide(id, '/triage', { method:'PATCH', body:JSON.stringify({ decision:'reject', reason }) }, 'Skipped. Similar jobs will rank lower.');
+    const skip = (id, reason) => decide(id, '/triage', { method:'PATCH', body:JSON.stringify({ decision:'reject', reason }) }, reason === 'company' ? 'Skipped. Jobs from this company will rank lower.' : 'Skipped.');
     async function copyText(text) { try { await navigator.clipboard.writeText(text); message('Copied. Add your name before you send it.'); } catch { message('Copying was blocked. Select the text and copy it.', true); } }
     async function showOutreach(button) {
       const panel = button.closest('#jobPane, #detailsBody').querySelector('.outreach');

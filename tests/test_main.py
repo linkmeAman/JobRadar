@@ -835,6 +835,39 @@ class RejudgeTests(unittest.TestCase):
         extract.assert_not_called()
         connect.assert_called_once_with(read_only=True)
 
+    def test_changed_feedback_rejudges_once_without_alerting_old_jobs(self):
+        self.jobs = pd.concat(
+            [
+                self.jobs.iloc[[1]].assign(job_url=f"https://example.test/{label}")
+                for label in ("old", "fresh")
+            ],
+            ignore_index=True,
+        )
+        self.config["matching"]["minimum_score"] = 10
+        options = main._matching_options(self.config, self.python)
+        penalty = {"preferred_skills": [], "penalized_companies": ["cloudfern"]}
+        evaluated = market.add_action_scores(opportunity.score_jobs(
+            matcher.evaluate_jobs(self.jobs, self.python, feedback=penalty, **options)
+        ))
+        self.assertFalse(evaluated["matched"].any())
+        market.persist_evaluated(evaluated, 1)
+        ids = [dedupe.job_id_for(row) for _, row in self.jobs.iterrows()]
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE market_jobs SET first_seen_at = datetime('now', '-10 days') "
+                "WHERE job_id = ?", (ids[0],),
+            )
+        main._rejudge_stored(self.python, options, penalty, 7)
+        main._rejudge_stored(self.python, options, dedupe.feedback_adjustments(), 7)
+        self.assertEqual(self._rows("SELECT DISTINCT matched FROM market_jobs"), [(1,)])
+        self.assertEqual(list(dedupe.pending_notifications()["job_id"]), [ids[1]])
+        # Rejudging must not change the feedback, or every run would rejudge again.
+        dedupe.record_feedback(ids[1], "relevant")
+        main._rejudge_stored(self.python, options, dedupe.feedback_adjustments(), 7)
+        with patch.object(matcher, "evaluate_jobs", autospec=True) as evaluate:
+            main._rejudge_stored(self.python, options, dedupe.feedback_adjustments(), 7)
+        evaluate.assert_not_called()
+
     def test_changed_options_or_rule_bytes_trigger_rejudging_without_semantic_api(self):
         self._seed()
         with patch.object(

@@ -43,8 +43,9 @@ launchctl list | grep job-radar                    # 3 services; -15 only means 
    run.
 
 Before scraping, a normal run fingerprints the current profile's skills, primary
-languages, named roles and experience, the matching options, matcher/taxonomy
-bytes, and extractor version. When `runtime_state.judged_with` changes, it
+languages, named roles and experience, the matching options, the feedback
+(accepted skills and penalized companies), matcher/taxonomy bytes, and extractor
+version. A new decision causes one pass only when it changes that feedback. When `runtime_state.judged_with` changes, it
 rejudges jobs seen within 30 days and all currently matched jobs, in batches of
 200 using deterministic matching, opportunity scoring and action scoring. It
 uses stored description/country/remote/date values before raw payload values;

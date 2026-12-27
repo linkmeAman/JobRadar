@@ -221,6 +221,7 @@ def _rejudge_stored(
                     )
                 },
                 "options": options,
+                "feedback": feedback,
                 "extractor_version": market.EXTRACTOR_VERSION,
             },
             sort_keys=True,
