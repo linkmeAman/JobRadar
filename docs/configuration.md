@@ -17,6 +17,11 @@ loaded YAML structure: it replaces `resume.paths` with a comma-separated list.
 Keep personal absolute paths there rather than in the tracked `config.yaml`,
 which ships a generic relative placeholder.
 
+A CV uploaded in the UI with "Use as my CV" wins over `resume.paths` and
+`JOB_RADAR_RESUME_PATHS` for applications and the profile. The configured paths apply
+again when no uploaded CV is in use. `JOB_RADAR_APPLICATION_RESUME_PATH` still
+wins over both for the file that applications attach.
+
 Managed documents are not YAML configuration. Their metadata and reviewed
 keywords live in SQLite, while source files live under
 `JOB_RADAR_DOCUMENTS_PATH` (default `data/documents`).
@@ -311,7 +316,7 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_IMAP_HOST` | `imap.gmail.com` | Readonly job-alert mailbox import over TLS port 993. |
 | `JOB_RADAR_APPLICATION_EMAIL` | empty | Required candidate email for Playwright; keep in `.env`. |
 | `JOB_RADAR_APPLICATION_PHONE` | empty | Optional phone value when the form exposes it. |
-| `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the first existing `resume.paths` entry. |
+| `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the CV uploaded in the UI, else the first existing `resume.paths` entry. |
 | `JOB_RADAR_APPLICATION_STORAGE_STATE` | empty | Optional private Playwright storage state. |
 | `JOB_RADAR_APPLICATION_EVIDENCE_PATH` | config value | Optional private artifact-root override. |
 | `JOB_RADAR_APPLICATION_POLL_SECONDS` | `30` | Application worker idle poll interval. |

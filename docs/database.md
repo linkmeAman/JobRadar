@@ -44,7 +44,7 @@ SQLite's backup API and produces a consistent database image.
 | `audit_log` | Web mutation actor, action, job ID, JSON details, and time. |
 | `scraper_health` | Scrapling adaptive parser health events. |
 | `discovered_companies` | ATS provider/slug cache and discovery/scrape timestamps. |
-| `documents` | Uploaded-file metadata, processing state/error, content hash, and scraping opt-in flag. |
+| `documents` | Uploaded-file metadata, processing state/error, content hash, scraping opt-in flag, and when it was chosen as the CV. |
 | `document_keywords` | Extracted or manual phrases, extraction scores, and review-enabled flags. |
 | `schema_version` | Applied compatibility schema version records. |
 
@@ -142,6 +142,11 @@ Schema version 12 adds nullable `application_packets.resume_path` (the pinned
 file, such as a tailored PDF) and `resume_checks` (JSON with blocking `errors`,
 `warnings`, and job-skill `coverage`). Both are additive; older packets read
 them as empty.
+
+Schema version 13 adds nullable `documents.resume_set_at`: when the document was
+chosen as the CV. The CV in use is the processed row with the latest value whose
+file still exists. Null means not chosen, so older rows change nothing and older
+code ignores the column.
 
 ## Backup
 

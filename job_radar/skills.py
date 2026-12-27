@@ -20,20 +20,50 @@ TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
     "typescript": ("language", ("typescript",)),
     "java": ("language", ("java",)),
     "php": ("language", ("php",)),
+    "rust": ("language", ("rustlang", "rust-lang")),
+    "c++": ("language", ("c++",)),
+    "c#": ("language", ("c#", "csharp")),
+    "kotlin": ("language", ("kotlin",)),
+    "scala": ("language", ("scala",)),
+    "ruby": ("language", ("ruby on rails",)),
     "fastapi": ("framework", ("fastapi",)),
     "django": ("framework", ("django",)),
     "flask": ("framework", ("flask",)),
     "react": ("framework", ("react.js", "reactjs")),
     "next.js": ("framework", ("next.js", "nextjs")),
     "pydantic": ("framework", ("pydantic",)),
+    "node.js": ("framework", ("node.js", "nodejs")),
+    "express": ("framework", ("express.js", "expressjs")),
+    "nestjs": ("framework", ("nestjs", "nest.js")),
+    "spring boot": ("framework", ("spring boot", "springboot")),
+    "angular": ("framework", ("angularjs", "angular.js")),
+    "vue": ("framework", ("vue", "vue.js", "vuejs")),
+    "celery": ("framework", ("celery beat", "celery worker", "celery workers")),
+    "sqlalchemy": ("framework", ("sqlalchemy",)),
     "postgresql": ("database", ("postgresql", "postgres")),
     "mysql": ("database", ("mysql",)),
     "mongodb": ("database", ("mongodb",)),
     "redis": ("database", ("redis",)),
     "sql": ("database", ("sql",)),
+    "elasticsearch": ("database", ("elasticsearch", "elastic search")),
+    "dynamodb": ("database", ("dynamodb",)),
+    "cassandra": ("database", ("cassandra",)),
+    "sqlite": ("database", ("sqlite", "sqlite3")),
+    "snowflake": ("database", ("snowflake",)),
+    "bigquery": ("database", ("bigquery", "big query")),
+    "vector database": (
+        "database",
+        (
+            "vector database", "vector databases", "vector db", "vector store",
+            "pgvector", "pinecone", "qdrant", "weaviate", "milvus", "chromadb",
+        ),
+    ),
     "aws": ("cloud", ("aws", "amazon web services")),
     "azure": ("cloud", ("azure",)),
     "gcp": ("cloud", ("gcp", "google cloud platform")),
+    "s3": ("cloud", ("s3",)),
+    "ec2": ("cloud", ("ec2",)),
+    "aws lambda": ("cloud", ("aws lambda", "amazon lambda")),
     "docker": ("infrastructure", ("docker",)),
     "kubernetes": ("infrastructure", ("kubernetes", "k8s")),
     "terraform": ("infrastructure", ("terraform",)),
@@ -41,8 +71,15 @@ TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
     "nginx": ("infrastructure", ("nginx",)),
     "systemd": ("infrastructure", ("systemd",)),
     "ci/cd": ("infrastructure", ("ci/cd", "continuous integration")),
+    "ansible": ("infrastructure", ("ansible",)),
+    "helm": ("infrastructure", ("helm chart", "helm charts")),
+    "jenkins": ("infrastructure", ("jenkins",)),
+    "github actions": ("infrastructure", ("github actions",)),
+    "gitlab ci": ("infrastructure", ("gitlab ci", "gitlab-ci")),
     "kafka": ("messaging", ("kafka", "apache kafka")),
     "rabbitmq": ("messaging", ("rabbitmq",)),
+    "sqs": ("messaging", ("sqs",)),
+    "mqtt": ("messaging", ("mqtt",)),
     "grpc": ("architecture", ("grpc",)),
     "graphql": ("architecture", ("graphql",)),
     "rest api": (
@@ -59,6 +96,9 @@ TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
     "observability": ("observability", ("observability",)),
     "prometheus": ("observability", ("prometheus",)),
     "grafana": ("observability", ("grafana",)),
+    "datadog": ("observability", ("datadog",)),
+    "opentelemetry": ("observability", ("opentelemetry", "open telemetry")),
+    "elk stack": ("observability", ("elk stack", "kibana", "logstash")),
     "oauth": ("security", ("oauth", "oauth2")),
     "jwt": ("security", ("jwt", "json web token")),
     "rbac": (
@@ -67,6 +107,24 @@ TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "llm": ("ai", ("llm", "llms", "large language model", "large language models")),
     "machine learning": ("ai", ("machine learning",)),
+    "pytorch": ("ai", ("pytorch",)),
+    "tensorflow": ("ai", ("tensorflow",)),
+    "scikit-learn": ("ai", ("scikit-learn", "sklearn", "scikit learn")),
+    "langchain": ("ai", ("langchain",)),
+    "langgraph": ("ai", ("langgraph",)),
+    "rag": (
+        "ai", ("retrieval-augmented generation", "retrieval augmented generation")
+    ),
+    "openai api": ("ai", ("openai api", "openai apis", "openai sdk")),
+    "prompt engineering": ("ai", ("prompt engineering",)),
+    "mcp": ("ai", ("model context protocol",)),
+    "airflow": ("data", ("airflow",)),
+    "spark": ("data", ("apache spark", "pyspark", "spark sql")),
+    "pandas": ("data", ("pandas",)),
+    "numpy": ("data", ("numpy",)),
+    "etl": ("data", ("etl",)),
+    "raspberry pi": ("embedded", ("raspberry pi",)),
+    "iot": ("embedded", ("iot", "internet of things")),
 }
 
 # Terms that are also everyday English words count only in their technical
@@ -74,7 +132,25 @@ TAXONOMY: dict[str, tuple[str, tuple[str, ...]]] = {
 CASED_ALIASES: dict[str, tuple[str, str]] = {
     "go": ("Go", "to|above|beyond|ahead|live|back|through|over|out"),
     "react": ("React", "to|quickly|fast|swiftly|calmly"),
+    "rust": ("Rust", "belt|removal|proof|resistant|prevention"),
+    "ruby": ("Ruby", "red|tuesday"),
+    "angular": ("Angular", "momentum|velocity"),
+    "celery": ("Celery", "sticks?|juice|salt|root"),
+    "helm": ("Helm", "the|a|an|our|your|this|new|of"),
+    "spark": (
+        "Spark",
+        "joy|interest|curiosity|change|innovation|ideas?|conversations?|discussions?|"
+        "creativity|growth|engagement|collaboration|excitement|passion|imagination|"
+        "plugs?|the|a|an|new|your|our|their|meaningful|positive|real",
+    ),
+    "rag": ("RAG", "status|ratings?|reports?"),
+    "mcp": ("MCP", "certified|certifications?"),
+    "elk stack": ("ELK", "hunting"),
 }
+
+# Names too common in prose even when capitalised ("Express interest", "Lambda
+# School") also count as one whole item of a list ("Node.js, Express, Redis").
+LIST_ITEM_ALIASES: dict[str, str] = {"express": "Express", "aws lambda": "Lambda"}
 
 # Employer-facing spelling for canonical terms; unlisted terms read as-is.
 DISPLAY_NAMES: dict[str, str] = {
@@ -90,6 +166,22 @@ DISPLAY_NAMES: dict[str, str] = {
     "rest api": "REST APIs", "websocket": "WebSocket", "api design": "API design",
     "prometheus": "Prometheus", "grafana": "Grafana", "oauth": "OAuth",
     "jwt": "JWT", "rbac": "RBAC", "llm": "LLMs",
+    "rust": "Rust", "c++": "C++", "c#": "C#", "kotlin": "Kotlin", "scala": "Scala",
+    "ruby": "Ruby", "node.js": "Node.js", "express": "Express.js",
+    "nestjs": "NestJS", "spring boot": "Spring Boot", "angular": "Angular",
+    "vue": "Vue.js", "celery": "Celery", "sqlalchemy": "SQLAlchemy",
+    "elasticsearch": "Elasticsearch", "dynamodb": "DynamoDB",
+    "cassandra": "Cassandra", "sqlite": "SQLite", "snowflake": "Snowflake",
+    "bigquery": "BigQuery", "vector database": "vector databases", "s3": "S3",
+    "ec2": "EC2", "aws lambda": "AWS Lambda", "ansible": "Ansible", "helm": "Helm",
+    "jenkins": "Jenkins", "github actions": "GitHub Actions",
+    "gitlab ci": "GitLab CI", "sqs": "SQS", "mqtt": "MQTT", "datadog": "Datadog",
+    "opentelemetry": "OpenTelemetry", "elk stack": "ELK stack",
+    "pytorch": "PyTorch", "tensorflow": "TensorFlow",
+    "scikit-learn": "scikit-learn", "langchain": "LangChain",
+    "langgraph": "LangGraph", "rag": "RAG", "openai api": "OpenAI API",
+    "mcp": "MCP", "airflow": "Airflow", "spark": "Spark", "pandas": "pandas",
+    "numpy": "NumPy", "etl": "ETL", "raspberry pi": "Raspberry Pi", "iot": "IoT",
 }
 
 # Every accepted lowercase spelling (canonical term or alias) -> canonical term.
@@ -108,8 +200,10 @@ def term_pattern(term: str) -> re.Pattern[str]:
     case-insensitively, on alphanumeric token boundaries.
     """
     aliases = TAXONOMY.get(term, ("", (term,)))[1]
+    # "C++17" and "C#12" are versions of a name that ends in a symbol.
     parts = [
-        rf"(?i:(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9]))"
+        rf"(?i:(?<![A-Za-z0-9]){re.escape(alias)}"
+        rf"(?![A-Za-z{'0-9' if alias[-1].isalnum() else '+#'}]))"
         for alias in aliases
     ]
     if term in CASED_ALIASES:
@@ -117,6 +211,11 @@ def term_pattern(term: str) -> re.Pattern[str]:
         parts.append(
             rf"(?<![A-Za-z0-9.\-]){re.escape(cased)}(?![A-Za-z0-9\-])"
             rf"(?!\s+(?i:{verb_followers})\b)"
+        )
+    if term in LIST_ITEM_ALIASES:
+        parts.append(
+            rf"(?:^|(?<=[,/|;:(•\n])|(?<=[,/|;:(•] )){LIST_ITEM_ALIASES[term]}"
+            r"(?=\s*(?:[,/|;)•\n]|$)|\.(?:\s|$))"
         )
     return re.compile("|".join(parts))
 

@@ -154,14 +154,49 @@ def _packet_resume(packet_id: str) -> tuple[str, bytes]:
         ).resolve()
     except RuntimeError:
         configured = None
-    if not path.is_relative_to(allowed_root) and path != configured:
+    # Uploads stay downloadable after the owner switches to another CV.
+    if (
+        not path.is_relative_to(allowed_root)
+        and path != configured
+        and document_library.original_name(path) is None
+    ):
         raise ValueError("packet resume is outside the allowed locations")
     if not path.is_file():
         raise ValueError("packet resume file is missing; prepare it again")
     content = path.read_bytes()
     if hashlib.sha256(content).hexdigest() != packet["resume_hash"]:
         raise ValueError("resume file changed after the packet was prepared")
-    return path.name, content
+    return document_library.attachment_name(path), content
+
+
+def cv_profile() -> dict[str, Any]:
+    """Return what the current CV says, without its path or text."""
+    resume = main.load_config().get("resume") or {}
+    current = document_library.current_cv()
+    try:
+        profile = resume_profile.load_or_refresh(
+            document_library.resume_paths(resume),
+            resume.get("cache_path", "data/resume_profile.json"),
+            write_cache=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - an unreadable CV still shows the page
+        logging.warning("cv_profile=unavailable error=%s", type(exc).__name__)
+        profile = {}
+    source = str(profile.get("source_path") or "")
+    return {
+        "source": "uploaded" if current else "configured",
+        "file_name": (
+            (document_library.original_name(source) or Path(source).name)
+            if source else None
+        ),
+        "updated_at": current[2] if current else profile.get("updated_at"),
+        "skills": [market.display_name(term) for term in profile.get("skills", [])],
+        "roles": profile.get("roles", []),
+        "primary_languages": [
+            market.display_name(term) for term in profile.get("primary_languages", [])
+        ],
+        "years_of_experience": profile.get("years_of_experience"),
+    }
 
 
 def summary() -> dict[str, Any]:
@@ -711,7 +746,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("request body must be a JSON object")
         return value
 
-    def _uploaded_document(self) -> tuple[str, bytes]:
+    def _uploaded_document(self) -> tuple[str, bytes, bool]:
         content_type = self.headers.get("Content-Type", "")
         if not content_type.lower().startswith("multipart/form-data;"):
             raise ValueError("document upload must use multipart/form-data")
@@ -727,12 +762,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             ).encode("utf-8")
             + raw
         )
-        uploads = [
-            part
+        fields = [
+            (part.get_param("name", header="content-disposition"), part)
             for part in message.iter_parts()
             if part.get_content_disposition() == "form-data"
-            and part.get_param("name", header="content-disposition") == "document"
-            and part.get_filename()
+        ]
+        uploads = [
+            part for name, part in fields if name == "document" and part.get_filename()
         ]
         if len(uploads) != 1:
             raise ValueError("provide exactly one document upload")
@@ -740,7 +776,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         content = uploads[0].get_payload(decode=True)
         if not isinstance(content, bytes):
             raise ValueError("could not read uploaded document")
-        return filename, content
+        choices = [
+            (part.get_payload(decode=True) or b"").strip()
+            for name, part in fields
+            if name == "use_as_cv"
+        ]
+        if any(choice not in {b"true", b"false"} for choice in choices):
+            raise ValueError("use_as_cv must be true or false")
+        return filename, content, b"true" in choices
 
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
@@ -829,6 +872,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json(document_library.list_documents())
+            elif parsed.path == "/api/profile":
+                if not self._guard():
+                    return
+                self._json(cv_profile())
             elif parsed.path == "/api/application-queue":
                 if not self._guard():
                     return
@@ -883,8 +930,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self._guard(mutating=True):
                 return
             try:
-                filename, content = self._uploaded_document()
-                document = document_library.create_document(filename, content)
+                filename, content, use_as_cv = self._uploaded_document()
+                document = document_library.create_document(
+                    filename, content, use_as_cv=use_as_cv
+                )
                 self.server.document_executor.submit(
                     document_library.process_document,
                     document["document_id"],
@@ -896,6 +945,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         "document_id": document["document_id"],
                         "original_name": document["original_name"],
                         "size_bytes": document["size_bytes"],
+                        "use_as_cv": use_as_cv,
                     },
                 )
                 self._json(document, HTTPStatus.ACCEPTED)
@@ -952,9 +1002,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 config = main.load_config()
-                resume = config["resume"]
                 packet = application_packets.create_packet(
-                    parts[2], resume.get("paths") or resume["path"],
+                    parts[2], document_library.resume_paths(config["resume"]),
                     resume_version=str((self._body()).get("resume_version") or "") or None,
                     tailoring=config.get("resume_tailoring") or {},
                 )
@@ -1082,9 +1131,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 )
                 if result["decision"] == "apply":
                     config = main.load_config()
-                    resume = config["resume"]
                     result["application_packet"] = application_packets.create_packet(
-                        result["job_id"], resume.get("paths") or resume["path"],
+                        result["job_id"],
+                        document_library.resume_paths(config["resume"]),
                         tailoring=config.get("resume_tailoring") or {},
                     )
                 _audit("job_triaged", result["job_id"], body)
@@ -1097,14 +1146,18 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 body = self._body()
-                enabled = body.get("use_for_scraping")
+                field = "use_as_cv" if "use_as_cv" in body else "use_for_scraping"
+                enabled = body.get(field)
                 if not isinstance(enabled, bool):
-                    raise ValueError("use_for_scraping must be true or false")
-                document = document_library.set_document_enabled(parts[2], enabled)
+                    raise ValueError(f"{field} must be true or false")
+                update = (
+                    document_library.set_document_cv
+                    if field == "use_as_cv"
+                    else document_library.set_document_enabled
+                )
+                document = update(parts[2], enabled)
                 _audit(
-                    "document_updated",
-                    None,
-                    {"document_id": parts[2], "use_for_scraping": enabled},
+                    "document_updated", None, {"document_id": parts[2], field: enabled}
                 )
                 self._json(document)
             except (ValueError, sqlite3.Error) as exc:
@@ -1233,9 +1286,6 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 def run_server(host: str = "127.0.0.1", port: int = 8765) -> None:
     environment.load_env_file()
-    document_library.DOCUMENTS_DIR = Path(
-        os.environ.get("JOB_RADAR_DOCUMENTS_PATH", "data/documents")
-    )
     nonlocal_bind = host not in {"127.0.0.1", "localhost", "::1"}
     if nonlocal_bind:
         if os.environ.get("JOB_RADAR_ALLOW_NONLOCAL_UI") != "1":

@@ -428,7 +428,7 @@ def _callback_reply(data: str) -> str | None:
     action, job_id = parts[1], parts[2]
     try:
         if action in {"apply", "save", "reject"}:
-            from . import application_packets, main, market
+            from . import application_packets, document_library, main, market
 
             decision = {
                 "apply": "apply", "save": "save", "reject": "reject"
@@ -440,9 +440,8 @@ def _callback_reply(data: str) -> str | None:
             )
             if decision == "apply":
                 config = main.load_config()
-                resume = config["resume"]
                 application_packets.create_packet(
-                    result["job_id"], resume.get("paths") or resume["path"],
+                    result["job_id"], document_library.resume_paths(config["resume"]),
                     tailoring=config.get("resume_tailoring") or {},
                 )
                 return f"Application packet prepared: {result['job_id'][:12]}"

@@ -3,6 +3,15 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-27 — An uploaded CV drives everything
+
+- Documented "Use as my CV", its fallback order, the `use_as_cv` upload and patch
+  field, `GET /api/profile`, and original file names on attachments.
+- Documented schema version 13 (`documents.resume_set_at`), extractor version 4,
+  and profile version 5 (`primary_languages`, `named_roles`,
+  `years_of_experience`).
+- Documented searches for titles and languages outside the Python/Go role table.
+
 ## 2026-12-27 — Better mails and an application plan
 
 - Added `market-research.md`: how other tools work, what raises interview rates,

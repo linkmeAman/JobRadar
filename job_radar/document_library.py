@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sqlite3
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -21,7 +22,8 @@ LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
-DOCUMENTS_DIR = Path(os.environ.get("JOB_RADAR_DOCUMENTS_PATH", "data/documents"))
+# Tests set this; normally the environment decides, read after .env is loaded.
+DOCUMENTS_DIR: Path | None = None
 ALLOWED_TYPES = {
     ".pdf": "application/pdf",
     ".docx": (
@@ -35,9 +37,9 @@ _DOCUMENT_CONVERTERS: dict[str | None, Any] = {}
 _KEYWORD_MODEL: Any | None = None
 # A PDF text layer with at least this many real words skips Docling and OCR.
 MIN_TEXT_LAYER_WORDS = 30
-MAX_SKILL_KEYWORDS = 20
+MAX_SKILL_KEYWORDS = 60
 MAX_MODEL_KEYWORDS = 10
-MAX_EXTRACTED_KEYWORDS = 25
+MAX_EXTRACTED_KEYWORDS = 70
 SKILL_KEYWORD_SCORE = 1.0
 # Generic resume filler that KeyBERT tends to surface as "key" phrases.
 KEYWORD_FILLER_WORDS = frozenset(
@@ -90,6 +92,14 @@ ERROR_GENERIC = (
     "This document could not be processed. Check that the file opens "
     "correctly, then retry."
 )
+ERROR_CV_NO_SKILLS = (
+    "Job Radar found no skills it knows in this PDF, so it was not used as your "
+    "CV. Export the CV again as a PDF with selectable text, then upload it."
+)
+ERROR_CV_NOT_PDF = (
+    "Your CV must be a PDF, because applications attach it. Save it as PDF and "
+    "upload that, or untick \u201cUse as my CV\u201d."
+)
 
 
 ERROR_LEGACY = (
@@ -98,7 +108,7 @@ ERROR_LEGACY = (
 )
 _FRIENDLY_ERRORS = {
     ERROR_SCANNED_PDF_NO_OCR, ERROR_NO_TEXT, ERROR_TESSERACT_SETTING,
-    ERROR_CONVERTER_MISSING, ERROR_GENERIC,
+    ERROR_CONVERTER_MISSING, ERROR_GENERIC, ERROR_CV_NO_SKILLS,
 }
 
 
@@ -119,6 +129,12 @@ _COMMON_TESSERACT_COMMANDS = (
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _documents_dir() -> Path:
+    return DOCUMENTS_DIR or Path(
+        os.environ.get("JOB_RADAR_DOCUMENTS_PATH", "data/documents")
+    )
 
 
 def _connection(*, read_only: bool = False) -> sqlite3.Connection:
@@ -167,13 +183,21 @@ def _validate_document(filename: str, content: bytes) -> tuple[str, str]:
     return safe_name, suffix
 
 
-def create_document(filename: str, content: bytes) -> dict[str, Any]:
-    """Validate and persist an upload in the queued state."""
+def create_document(
+    filename: str, content: bytes, *, use_as_cv: bool = False
+) -> dict[str, Any]:
+    """Validate and persist an upload in the queued state.
+
+    A document marked as the CV takes effect only once processing succeeds.
+    """
     original_name, suffix = _validate_document(filename, content)
+    if use_as_cv and suffix != ".pdf":
+        raise ValueError(ERROR_CV_NOT_PDF)
     document_id = uuid.uuid4().hex
     stored_name = f"{document_id}{suffix}"
-    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    target = DOCUMENTS_DIR / stored_name
+    directory = _documents_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / stored_name
     target.write_bytes(content)
     now = _now()
     connection = _connection()
@@ -183,8 +207,9 @@ def create_document(filename: str, content: bytes) -> dict[str, Any]:
                 """
                 INSERT INTO documents(
                     document_id, original_name, stored_name, media_type,
-                    content_hash, size_bytes, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                    content_hash, size_bytes, status, created_at, updated_at,
+                    resume_set_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
                 """,
                 (
                     document_id,
@@ -195,6 +220,7 @@ def create_document(filename: str, content: bytes) -> dict[str, Any]:
                     len(content),
                     now,
                     now,
+                    now if use_as_cv else None,
                 ),
             )
     except Exception:
@@ -236,6 +262,11 @@ def _pdf_text_layer(path: Path) -> str:
             "PDF text layer unavailable for %s: %s", path.name, type(exc).__name__
         )
         return ""
+
+
+def _is_readable_cv(path: Path) -> bool:
+    """Whether the resume profile, which never uses OCR, would find any skill."""
+    return bool(skills.find_terms(_pdf_text_layer(path)))
 
 
 def _docling_converter(tesseract_command: str | None) -> Any:
@@ -414,7 +445,7 @@ def process_document(document_id: str) -> None:
     connection = _connection()
     try:
         row = connection.execute(
-            "SELECT stored_name FROM documents WHERE document_id = ?",
+            "SELECT stored_name, resume_set_at FROM documents WHERE document_id = ?",
             (document_id,),
         ).fetchone()
         if not row:
@@ -432,7 +463,10 @@ def process_document(document_id: str) -> None:
         connection.close()
 
     try:
-        text = _convert_document(DOCUMENTS_DIR / str(row[0]))
+        path = _documents_dir() / str(row[0])
+        if row[1] and not _is_readable_cv(path):
+            raise DocumentProcessingError(ERROR_CV_NO_SKILLS)
+        text = _convert_document(path)
         if not text.strip():
             raise DocumentProcessingError(ERROR_NO_TEXT)
         keywords = _extract_keywords(text)
@@ -553,7 +587,9 @@ def _keyword_rows(connection: sqlite3.Connection, document_id: str) -> list[dict
 
 
 def _document_from_row(
-    connection: sqlite3.Connection, row: sqlite3.Row | tuple[Any, ...]
+    connection: sqlite3.Connection,
+    row: sqlite3.Row | tuple[Any, ...],
+    current_cv: str | None,
 ) -> dict[str, Any]:
     item = {
         "document_id": row[0],
@@ -567,6 +603,7 @@ def _document_from_row(
         "created_at": row[8],
         "updated_at": row[9],
         "processed_at": row[10],
+        "is_current_cv": row[0] == current_cv,
     }
     item["keywords"] = _keyword_rows(connection, str(row[0]))
     return item
@@ -579,13 +616,86 @@ _DOCUMENT_SELECT = """
 """
 
 
+def _current_cv(connection: sqlite3.Connection) -> tuple[str, Path, str] | None:
+    """Return (document id, file, time chosen) of the uploaded CV in use."""
+    for document_id, stored_name, resume_set_at in connection.execute(
+        """
+        SELECT document_id, stored_name, resume_set_at FROM documents
+        WHERE resume_set_at IS NOT NULL AND processed_at IS NOT NULL
+        ORDER BY resume_set_at DESC
+        """
+    ):
+        path = (_documents_dir() / str(stored_name)).resolve()
+        if path.is_file():
+            return str(document_id), path, str(resume_set_at)
+    return None
+
+
+def current_cv() -> tuple[str, Path, str] | None:
+    """Return the uploaded CV in use without mutating state, or None."""
+    if not dedupe.DATABASE_PATH.is_file():
+        return None
+    connection = _connection(read_only=True)
+    try:
+        return _current_cv(connection)
+    except sqlite3.OperationalError as exc:
+        # An older database has no uploads yet; any other failure must not
+        # silently swap the CV that applications attach.
+        if "no such" in str(exc):
+            return None
+        raise
+    finally:
+        connection.close()
+
+
+def resume_paths(resume_config: dict[str, Any]) -> list[str]:
+    """Return the uploaded CV when one is in use, else the configured paths."""
+    if current := current_cv():
+        return [str(current[1])]
+    configured = resume_config.get("paths") or resume_config.get("path") or []
+    return [configured] if isinstance(configured, str) else list(configured)
+
+
+def original_name(path: str | Path) -> str | None:
+    """Return the uploaded name of a stored document file, else None."""
+    resolved = Path(path).expanduser().resolve()
+    if (
+        resolved.parent != _documents_dir().resolve()
+        or not dedupe.DATABASE_PATH.is_file()
+    ):
+        return None
+    connection = _connection(read_only=True)
+    try:
+        row = connection.execute(
+            "SELECT original_name FROM documents WHERE stored_name = ?",
+            (resolved.name,),
+        ).fetchone()
+    finally:
+        connection.close()
+    return str(row[0]) if row else None
+
+
+def attachment_name(path: str | Path) -> str:
+    """Return the plain ASCII file name an employer sees for a resume file."""
+    name = original_name(path)
+    if name is None:
+        return Path(path).name
+    plain = unicodedata.normalize("NFKD", Path(name).stem)
+    stem = re.sub(
+        r"[^A-Za-z0-9 ._()-]+", "_", plain.encode("ascii", "ignore").decode()
+    )[:100].strip(" ._-")
+    return f"{stem or 'Resume'}{Path(name).suffix.lower()}"
+
+
 def list_documents() -> list[dict[str, Any]]:
     connection = _connection()
     try:
+        current = _current_cv(connection)
+        current_id = current[0] if current else None
         rows = connection.execute(
             f"{_DOCUMENT_SELECT} ORDER BY created_at DESC"
         ).fetchall()
-        return [_document_from_row(connection, row) for row in rows]
+        return [_document_from_row(connection, row, current_id) for row in rows]
     finally:
         connection.close()
 
@@ -598,7 +708,8 @@ def get_document(document_id: str) -> dict[str, Any]:
         ).fetchone()
         if not row:
             raise ValueError("document not found")
-        return _document_from_row(connection, row)
+        current = _current_cv(connection)
+        return _document_from_row(connection, row, current[0] if current else None)
     finally:
         connection.close()
 
@@ -616,6 +727,36 @@ def set_document_enabled(document_id: str, enabled: bool) -> dict[str, Any]:
             )
             if cursor.rowcount != 1:
                 raise ValueError("document not found")
+    finally:
+        connection.close()
+    return get_document(document_id)
+
+
+def set_document_cv(document_id: str, use_as_cv: bool) -> dict[str, Any]:
+    """Use a processed PDF as the CV, or stop using it."""
+    connection = _connection()
+    try:
+        row = connection.execute(
+            "SELECT stored_name, processed_at FROM documents WHERE document_id = ?",
+            (document_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError("document not found")
+        if use_as_cv:
+            path = _documents_dir() / str(row[0])
+            if path.suffix != ".pdf":
+                raise ValueError(ERROR_CV_NOT_PDF)
+            if not row[1]:
+                raise ValueError("wait until this document is ready, then use it as your CV")
+            if not _is_readable_cv(path):
+                raise ValueError(ERROR_CV_NO_SKILLS)
+        now = _now()
+        with connection:
+            connection.execute(
+                "UPDATE documents SET resume_set_at = ?, updated_at = ? "
+                "WHERE document_id = ?",
+                (now if use_as_cv else None, now, document_id),
+            )
     finally:
         connection.close()
     return get_document(document_id)
@@ -739,7 +880,7 @@ def delete_document(document_id: str) -> None:
             )
     finally:
         connection.close()
-    (DOCUMENTS_DIR / str(row[0])).unlink(missing_ok=True)
+    (_documents_dir() / str(row[0])).unlink(missing_ok=True)
 
 
 def active_keywords() -> list[str]:

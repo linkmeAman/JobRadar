@@ -13,7 +13,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
-from . import auto_apply, resume_profile
+from . import auto_apply, document_library, resume_profile
 
 
 class BrowserWorkflowError(Exception):
@@ -93,7 +93,7 @@ def _candidate(settings: dict[str, Any]) -> dict[str, str]:
     resume_settings = settings.get("resume") or {}
     try:
         resume_path = resume_profile.application_resume_path(
-            resume_settings.get("paths") or resume_settings.get("path")
+            document_library.resume_paths(resume_settings)
         )
     except RuntimeError as exc:
         raise BrowserWorkflowError(str(exc)) from exc
@@ -227,6 +227,14 @@ def submit_playwright(
                 )
             candidate["resume"] = pinned_path
         _check_pinned_resume(packet, candidate["resume"])
+        resume_file: Any = candidate["resume"]
+        if document_library.original_name(resume_file):
+            # Uploads are stored under a random name that employers must not see.
+            resume_file = {
+                "name": document_library.attachment_name(resume_file),
+                "mimeType": "application/pdf",
+                "buffer": Path(resume_file).read_bytes(),
+            }
     except BrowserWorkflowError as exc:
         return _result(exc.status, str(exc))
 
@@ -271,7 +279,7 @@ def submit_playwright(
             upload = page.locator(selectors["resume"]).first
             if not upload.count():
                 raise BrowserWorkflowError("resume upload control is missing")
-            upload.set_input_files(candidate["resume"])
+            upload.set_input_files(resume_file)
             _fill_optional(page, selectors["cover_letter"], str(packet.get("introduction") or ""))
             _check_unknown_required_fields(page, selectors)
             submit = page.locator(selectors["submit"]).first

@@ -62,6 +62,59 @@ class SearchGeneratorTests(unittest.TestCase):
             "backend (python OR golang OR fastapi OR django OR aws)",
         )
 
+    def _terms(self, profile: dict) -> list[str]:
+        return [
+            search["search_term"]
+            for search in search_generator.generate_searches(
+                profile, self.settings, self.configured
+            )
+        ]
+
+    def test_python_and_go_searches_change_only_in_indeed_language_order(self) -> None:
+        profile = {
+            "roles": [
+                "backend engineer", "software engineer", "python backend engineer",
+                "golang backend engineer", "api engineer", "platform engineer",
+                "full stack engineer",
+            ],
+            "skills": ["python", "go", "javascript", "fastapi", "mysql", "aws"],
+        }
+        before = self._terms(profile)
+        after = self._terms(
+            {**profile, "named_roles": [], "primary_languages": ["go", "python"]}
+        )
+        self.assertEqual(before[:-1], [
+            "python backend engineer fastapi", "golang backend engineer aws",
+            "api engineer mysql", "platform engineer aws",
+        ])
+        self.assertEqual(after[:-1], before[:-1])
+        self.assertEqual(before[-1], "backend (python OR golang OR fastapi OR aws)")
+        self.assertEqual(after[-1], "backend (golang OR python OR fastapi OR aws)")
+
+    def test_named_roles_come_first_with_the_cv_languages_and_skills(self) -> None:
+        self.assertEqual(
+            self._terms({
+                "roles": ["data engineer", "backend engineer", "software engineer",
+                          "python backend engineer"],
+                "named_roles": ["data engineer"],
+                "primary_languages": ["python"],
+                "skills": ["python", "java", "sql", "airflow", "spark"],
+            })[0],
+            "data engineer python sql airflow",
+        )
+
+    def test_another_main_language_replaces_the_python_and_go_defaults(self) -> None:
+        terms = self._terms({
+            "roles": ["backend engineer", "software engineer", "java backend engineer"],
+            "named_roles": [],
+            "primary_languages": ["java"],
+            "skills": ["java", "spring boot"],
+        })
+        self.assertEqual(terms, [
+            "java backend engineer spring boot", "backend engineer java",
+            "software engineer java", "backend (java)",
+        ])
+
     def test_disabled_generation_returns_configured_searches(self) -> None:
         searches = search_generator.generate_searches(
             {"roles": [], "skills": []},
