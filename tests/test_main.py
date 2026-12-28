@@ -295,7 +295,6 @@ class MainTests(unittest.TestCase):
             "matcher.select_matches": evaluated,
             "dedupe.filter_new": evaluated,
             "automations.run_for_new_jobs": 0,
-            "auto_apply.enqueue_eligible": [],
             "dedupe.expire_pending": 0,
             "dedupe.pending_notifications": pd.DataFrame(),
             "dedupe.mark_notified": None,
@@ -585,7 +584,6 @@ class MainTests(unittest.TestCase):
             stack.enter_context(patch("job_radar.main.matcher.evaluate_jobs", return_value=evaluated))
             stack.enter_context(patch("job_radar.main.matcher.select_matches", return_value=evaluated))
             stack.enter_context(patch("job_radar.main.dedupe.filter_new", return_value=evaluated))
-            stack.enter_context(patch("job_radar.main.auto_apply.enqueue_eligible", return_value=[]))
             stack.enter_context(patch("job_radar.main.dedupe.expire_pending", return_value=0))
             stack.enter_context(
                 patch("job_radar.main.dedupe.pending_notifications", return_value=pd.DataFrame())

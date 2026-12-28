@@ -181,49 +181,9 @@ backups:
 
 applications:
   enabled: true
-  submission_mode: review_required
   stale_after_days: 7
   reminder_interval_hours: 24
   max_reminders_per_message: 10
-  autonomous:
-    # Automatic eligibility queueing is disabled by review_required mode. An
-    # approved packet may be consumed by the browser worker below.
-    enabled: true
-    backend: playwright
-    minimum_match_score: 9
-    minimum_opportunity_score: 60
-    max_queued_per_run: 3
-    allowed_sources:
-      - "ats:greenhouse"
-      - "ats:lever"
-      - "ats:ashby"
-      - "ats:smartrecruiters"
-      - cutshort
-      - hirist
-    webhook_timeout_seconds: 60
-    max_attempts: 4
-    retry_base_minutes: 15
-    lease_minutes: 30
-  playwright:
-    # Greenhouse public application forms are the first supported browser
-    # workflow. Keep the host allowlist narrow and stop on unknown fields.
-    headless: true
-    browser: chromium
-    timeout_ms: 30000
-    evidence_path: data/application-evidence
-    allowed_hosts:
-      - boards.greenhouse.io
-      - job-boards.greenhouse.io
-    selectors:
-      first_name: "#first_name"
-      last_name: "#last_name"
-      email: "#email"
-      phone: "#phone"
-      resume: "input[type='file']"
-      cover_letter: "#cover_letter_text"
-      submit: "#submit_app"
-    confirmation_selector: "#application_confirmation"
-    confirmation_url_fragments: [confirmation]
 
 semantic:
   # Optional second-stage scoring for borderline jobs. When enabled, only a

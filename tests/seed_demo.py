@@ -134,7 +134,8 @@ def _seed(root):
                 digest = hashlib.sha256(f"demo {number}".encode()).hexdigest()
                 _insert(connection, "application_packets",
                         "packet_id,job_id,status,resume_version,resume_hash,extractor_version,created_at,updated_at",
-                        [(packet_id, job_id, "draft", "Backend Engineer - Demo.pdf", digest,
+                        [(packet_id, job_id, "approved" if number else "draft",
+                          "Backend Engineer - Demo.pdf", digest,
                           market.EXTRACTOR_VERSION, created, created)])
                 items = [(packet_id, term, kinds[pos], evidence[pos],
                           f"Demo resume shows {market.display_name(term)} work."

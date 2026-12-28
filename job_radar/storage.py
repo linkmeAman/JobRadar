@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 
 # Raise this with every schema or index change: current databases skip migrate().
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 _TABLES = {
     "automations": """
@@ -258,41 +258,6 @@ _TABLES = {
             UNIQUE(update_id, part)
         )
     """,
-    "application_queue": """
-        CREATE TABLE IF NOT EXISTS application_queue (
-            job_id TEXT PRIMARY KEY,
-            status TEXT NOT NULL
-                CHECK(status IN ('queued', 'processing', 'retry', 'submitted',
-                                 'needs_review', 'failed', 'cancelled')),
-            priority INTEGER NOT NULL DEFAULT 0,
-            source TEXT NOT NULL DEFAULT 'manual',
-            attempts INTEGER NOT NULL DEFAULT 0,
-            available_at TEXT NOT NULL,
-            claimed_at TEXT,
-            claim_token TEXT,
-            submission_started_at TEXT,
-            last_error TEXT,
-            external_id TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(job_id) REFERENCES seen_jobs(job_id)
-        )
-    """,
-    "application_attempts": """
-        CREATE TABLE IF NOT EXISTS application_attempts (
-            attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            job_id TEXT NOT NULL,
-            attempt_number INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            message TEXT,
-            external_id TEXT,
-            screenshot_path TEXT,
-            trace_path TEXT,
-            error_ref TEXT,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(job_id) REFERENCES seen_jobs(job_id)
-        )
-    """,
     "market_jobs": """
         CREATE TABLE IF NOT EXISTS market_jobs (
             job_id TEXT PRIMARY KEY,
@@ -442,15 +407,6 @@ _MISSING_COLUMNS = {
         "resume_checks": "TEXT",
     },
     "documents": {"resume_set_at": "TEXT"},
-    "application_queue": {
-        "claim_token": "TEXT",
-        "submission_started_at": "TEXT",
-    },
-    "application_attempts": {
-        "screenshot_path": "TEXT",
-        "trace_path": "TEXT",
-        "error_ref": "TEXT",
-    },
     "provider_state": {
         "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
         "failure_alert_sent": "INTEGER NOT NULL DEFAULT 0",
@@ -492,12 +448,6 @@ def migrate(connection: sqlite3.Connection) -> None:
                     f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
                 )
     connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_application_queue_due
-        ON application_queue(status, available_at, priority DESC)
-        """
-    )
-    connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_market_jobs_today "
         "ON market_jobs(country_eligible, required_experience, action_priority DESC)"
     )
@@ -532,10 +482,7 @@ def migrate(connection: sqlite3.Connection) -> None:
         "WHEN 'interview' THEN 'technical_interview' ELSE status END"
     )
     connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_application_attempts_job
-        ON application_attempts(job_id, attempt_number)
-        """
+        "UPDATE application_packets SET status='approved' WHERE status='queued'"
     )
     connection.execute(
         """

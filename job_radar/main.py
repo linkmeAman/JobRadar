@@ -22,7 +22,6 @@ import yaml
 
 from . import (
     application_tracker,
-    auto_apply,
     automations,
     backup,
     dedupe,
@@ -69,18 +68,6 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         if not paths:
             raise ValueError("JOB_RADAR_RESUME_PATHS must contain a PDF path")
         config["resume"]["paths"] = paths
-    applications = config.setdefault("applications", {})
-    if "submission_mode" not in applications:
-        if (applications.get("autonomous") or {}).get("enabled", False):
-            logging.warning(
-                "legacy autonomous application setting detected; "
-                "defaulting to review_required"
-            )
-        applications["submission_mode"] = "review_required"
-    if applications["submission_mode"] not in {
-        "disabled", "review_required", "autonomous"
-    }:
-        raise ValueError("applications.submission_mode is invalid")
     market.digest_hours(config.get("notifications") or {})
     return config
 
@@ -587,7 +574,6 @@ def run(
             "sent_count": 0,
         }
         all_failed = False
-        application_queued_count = 0
         try:
             scraping = config["scraping"]
             max_age_days = int(scraping.get("max_posting_age_days", 14))
@@ -741,11 +727,6 @@ def run(
                     )
                 except Exception:
                     logging.exception("stored_descriptions=failed")
-            application_queued_count = len(
-                auto_apply.enqueue_eligible(
-                    new_jobs, config.get("applications", {})
-                )
-            )
             counts["expired_count"] = dedupe.expire_pending(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
@@ -874,7 +855,7 @@ def run(
 
         logging.info(
             "scraped=%d matched=%d new=%d pending=%d queued=%d "
-            "deferred=%d expired=%d sent=%d applications_queued=%d",
+            "deferred=%d expired=%d sent=%d",
             counts["scraped_count"],
             counts["matched_count"],
             counts["new_count"],
@@ -883,12 +864,10 @@ def run(
             counts["deferred_count"],
             counts["expired_count"],
             counts["sent_count"],
-            application_queued_count,
         )
         return {
             "run_id": run_id,
             **counts,
-            "application_queued_count": application_queued_count,
         }
 
 
@@ -1148,21 +1127,6 @@ def _parser() -> argparse.ArgumentParser:
         help="label one job as relevant, irrelevant, or applied",
     )
     parser.add_argument(
-        "--queue-application",
-        metavar="JOB_ID",
-        help="durably queue one stored job for the application worker",
-    )
-    parser.add_argument(
-        "--application-worker-once",
-        action="store_true",
-        help="process at most one due application queue item",
-    )
-    parser.add_argument(
-        "--retry-application",
-        metavar="JOB_ID",
-        help="requeue a needs-review, failed, or cancelled application",
-    )
-    parser.add_argument(
         "--record-mail-applications",
         type=_mail_days,
         metavar="DAYS",
@@ -1177,44 +1141,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.backfill_market:
         imported = market.backfill_seen_jobs()
         print(f"market_backfill imported={imported}")
-        return
-    if args.queue_application:
-        environment.load_env_file()
-        if load_config().get("applications", {}).get("submission_mode") != "autonomous":
-            raise SystemExit("application queue requires an approved packet")
-        queued_item = auto_apply.queue_job(args.queue_application, source="cli")
-        print(
-            "application_queued job_id={} status={}".format(
-                queued_item["job_id"], queued_item["status"]
-            )
-        )
-        return
-    if args.retry_application:
-        retried_item = auto_apply.retry_job(args.retry_application)
-        print(
-            "application_retried job_id={} status={}".format(
-                retried_item["job_id"], retried_item["status"]
-            )
-        )
-        return
-    if args.application_worker_once:
-        environment.load_env_file()
-        config = load_config()
-        settings = dict(config.get("applications", {}))
-        settings["resume"] = config.get("resume", {})
-        processed_item = auto_apply.process_one(
-            settings
-        )
-        if processed_item is None:
-            print("application_worker idle=true")
-        else:
-            print(
-                "application_worker job_id={} status={} attempts={}".format(
-                    processed_item["job_id"],
-                    processed_item["status"],
-                    processed_item["attempts"],
-                )
-            )
         return
     if args.record_mail_applications:
         environment.load_env_file()

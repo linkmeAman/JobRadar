@@ -1,4 +1,4 @@
-"""Long-running worker for the durable autonomous application queue."""
+"""Long-running Telegram command and import worker with run monitoring."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-from . import application_tracker, auto_apply, environment, job_import, scrape_state
+from . import application_tracker, environment, job_import, scrape_state
 from .main import _alert_once, load_config, worker_heartbeat_path
 
 STALE_SECONDS = 2 * 60 * 60
@@ -52,7 +52,6 @@ def run_forever() -> None:
             watchdog.check()
             config = load_config()
             settings = dict(config.get("applications", {}))
-            settings["resume"] = config.get("resume", {})
             if settings.get("enabled"):
                 try:
                     commands = application_tracker.process_telegram_commands()
@@ -60,15 +59,6 @@ def run_forever() -> None:
                         logging.info("application_commands=%d", commands)
                 except (RuntimeError, ValueError, sqlite3.Error) as exc:
                     logging.error("application_commands=failed error=%s", exc)
-            processed = auto_apply.process_one(settings)
-            if processed:
-                logging.info(
-                    "application_worker=processed job_id=%s status=%s attempts=%s",
-                    str(processed["job_id"])[:12],
-                    processed["status"],
-                    processed["attempts"],
-                )
-                continue
         except Exception:
             logging.exception("application_worker=failed")
         time.sleep(poll_seconds)

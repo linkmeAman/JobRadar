@@ -3,10 +3,12 @@
 Job Radar is a Python 3.14+ automation that builds searches from the latest
 resume, scrapes JobSpy providers independently, ranks listings by fit and
 opportunity quality, deduplicates them in SQLite, sends the strongest new
-matches through Telegram, and can feed a durable application worker. It runs
-to completion every 30 minutes under systemd. A small localhost-only UI is
+matches through Telegram, prepares application packets, and tracks replies. It
+runs to completion every 30 minutes under systemd. A small localhost-only UI is
 available for reports and manual triggers; there is no external database or
 Google Sheets integration.
+
+Job Radar never submits an application. The owner always presses Submit.
 
 ## Runtime flow
 
@@ -43,9 +45,7 @@ Radar/
 │   ├── search_generator.py    resume-derived search terms
 │   ├── dedupe.py              SQLite identity and delivery state
 │   ├── application_tracker.py Telegram commands and reminders
-│   ├── auto_apply.py          durable application outbox and backend dispatch
-│   ├── playwright_backend.py  allowlisted Greenhouse workflow and evidence
-│   ├── application_worker.py  asynchronous application consumer
+│   ├── application_worker.py  Telegram commands, imports, and run watchdog
 │   ├── opportunity.py         0-100 opportunity-quality ranking
 │   ├── notifier.py            Telegram Bot API transport
 │   ├── scrape_state.py        cooldowns, rotation, and run history
@@ -179,7 +179,7 @@ phone: the bottom bar and **More**) opens these views:
   you set, or after 7 days without contact. Results counts applications,
   replies, interviews, and offers, and shows percentages from 10 applications.
 - **Automations** runs saved filters on new jobs: alert, save, prepare, or hide.
-  A preview shows which current jobs match. Nothing is ever submitted for you.
+  A preview shows which current jobs match.
 - **Add a job** reads a screenshot, PDF, Word, Markdown, or text file, or pasted
   text. You complete a missing title or company there. Links are not opened.
 - **Skills in demand** shows 7/30/90-day backend and platform demand, description
@@ -232,8 +232,8 @@ browser requests at most 250 rows per API page.
 
 Optional, off by default. With `resume_tailoring.enabled: true`, choosing
 **Apply** builds a one-page or two-page PDF for that job from your private
-verified-facts file and pins it to the packet; after approval the worker
-uploads exactly that file. Tailoring only selects and orders lines you marked
+verified-facts file and pins it to the packet for you to download and upload
+when applying. Tailoring only selects and orders lines you marked
 `verified: true` — it never rewrites them, invents numbers, or adds a skill the
 job wants but your facts do not show. Built-in checks block hype words,
 placeholders, inflated "N years" claims, and text that does not survive PDF
@@ -383,44 +383,18 @@ job for any other reason does not count against its company.
 ## Application tracking and follow-ups
 
 An `Apply` triage decision creates an evidence packet from the text of the one
-resume file that will be uploaded. Every automatic match must be confirmed or
-downgraded before approval, the introduction may only name confirmed skills, and
-search keywords never count as experience. Only explicit packet approval can place the job in
-the durable `application_queue` while `submission_mode` is `review_required`.
-The independent worker claims one item at a time, requires the approved packet,
-and uses the configured backend. The first backend drives an allowlisted
-Greenhouse form with Playwright, requires an independent confirmation state,
-and records owner-only screenshots/traces plus a redacted error reference on
-failure. Temporary failures before the final click retry exponentially; an
-uncertain post-click state becomes `needs_review` to avoid duplicates.
+resume file you will use. Every automatic match must be confirmed or downgraded
+before approval, the introduction may only name confirmed skills, and search
+keywords never count as experience. Review the resume, message, and requirements,
+choose **Approve**, open the posting, send it yourself, then choose **I applied**.
+Draft and approved packets stay in **Applications > To finish** until recorded
+as applied. Preparing again after the resume changes rebuilds an approved packet
+as a fresh draft for review.
 
-Configure the backend only after it has the applicant profile, approved resume,
-and truthful screening answers:
-
-```dotenv
-JOB_RADAR_APPLICATION_FULL_NAME=Ada Lovelace
-JOB_RADAR_APPLICATION_EMAIL=ada@example.test
-JOB_RADAR_APPLICATION_RESUME_PATH=/private/path/to/resume.pdf
-# Optional legacy backend:
-# JOB_RADAR_APPLICATION_WEBHOOK_URL=https://private.example/apply
-# JOB_RADAR_APPLICATION_WEBHOOK_SECRET=replace_with_a_long_secret
-```
-
-Useful manual commands are:
-
-```bash
-python -m job_radar.main --backfill-market
-python -m job_radar.main --application-worker-once
-python -m job_radar.main --retry-application 1a2b3c4d5e6f
-```
-
-Direct `--queue-application` is accepted only when configuration explicitly
-selects `applications.submission_mode: autonomous`.
-
-The webhook receives `Idempotency-Key`, an optional HMAC-SHA256
-`X-Job-Radar-Signature`, job identity, source, URL, description, and scores. It
-must return JSON with `status` set to `submitted`, `needs_review`, `retry`, or
-`failed`; `external_id` and `message` are optional.
+`JOB_RADAR_APPLICATION_RESUME_PATH` can select the resume used for packet evidence;
+otherwise Job Radar uses the CV uploaded in the UI, then the first existing
+`resume.paths` entry. The independent worker handles Telegram commands and job
+imports, checks for stalled runs, and records its heartbeat.
 
 Every Telegram job alert includes a short ID:
 
@@ -602,7 +576,7 @@ python -m job_radar.main --dry-run
 Docker Compose is an alternative to the systemd services. The `scheduler`
 container runs one scrape every 30 minutes and creates a nightly SQLite backup,
 the `ui` container serves the dashboard on `127.0.0.1:8765`, and the
-`application-worker` consumes the SQLite application outbox.
+`application-worker` handles Telegram commands, job imports, and run monitoring.
 
 Prepare the mounted resume directory and credentials:
 

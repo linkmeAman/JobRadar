@@ -73,7 +73,7 @@ title/company fallbacks for older `seen_jobs` rows without market metadata.
 notification selection; importers call the same hook after adding a job.
 The runner uses a separate advisory lock, records completed actions after each
 success, and isolates failures without exposing exception text. Prepare calls
-the dashboard's packet builder and never queues or approves a submission.
+the dashboard's packet builder and leaves packet approval to the owner.
 Mock the notifier and packet builder in offline tests. Automatic hide must
 never write matcher feedback; notification selectors must exclude hidden jobs.
 
