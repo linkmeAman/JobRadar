@@ -623,7 +623,7 @@ class WebStateTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_today_keeps_company_caps_and_pending_delivery_rules(self) -> None:
+    def test_today_keeps_company_caps(self) -> None:
         jobs = pd.DataFrame([{
             "title": "Python Backend Engineer", "company": "Cedar Example",
             "site": "google", "job_url": f"https://example.test/digest/{index}",
@@ -636,15 +636,42 @@ class WebStateTests(unittest.TestCase):
         self.assertEqual(len(market.today()), 2)
         self.assertEqual(len(market.today(filters={"q": "Cedar"})), 4)
         job_id = dedupe.job_id_for(jobs.iloc[0])
-        self.assertEqual(market.today(pending_only=True)[0]["job_id"], job_id)
         dedupe.mark_notified(job_id)
-        pending = market.today(pending_only=True)
-        self.assertNotIn(job_id, {item["job_id"] for item in pending})
-        self.assertTrue(all(item["description"] for item in pending))
         self.assertEqual(market.today()[0]["job_id"], job_id)
         market.set_triage(job_id, "save")
         self.assertEqual(market.inbox_count(), 3)
         self.assertEqual(market.today_page(filters={"days": 7})["total"], 3)
+
+    def test_the_daily_pick_leads_the_inbox_only_when_asked(self) -> None:
+        jobs = pd.DataFrame([{
+            "title": "Python Backend Engineer", "company": f"Example {index}",
+            "site": "google", "job_url": f"https://example.test/top/{index}",
+            "description": "Required: Python. " * 10, "matched": True,
+            "country_eligible": True, "action_priority": 90 - index,
+        } for index in range(5)])
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        ids = [dedupe.job_id_for(row) for _, row in jobs.iterrows()]
+        market.mark_digest_sent("2026-08-22 09", [ids[3], ids[4]])
+
+        def listed(path: str) -> tuple[int | None, list[tuple[str, bool]]]:
+            page = json.load(offline_get(path))
+            return page.get("top"), [
+                (job["job_id"], job.get("top", False)) for job in page["items"]
+            ]
+
+        rest = [(job_id, False) for job_id in ids[:3]]
+        self.assertEqual(
+            listed("/api/today?limit=50&top=1"),
+            (2, [(ids[3], True), (ids[4], True), *rest]),
+        )
+        self.assertEqual(
+            listed("/api/today?limit=50"), (None, [(job_id, False) for job_id in ids])
+        )
+        market.set_triage(ids[3], "save")
+        self.assertEqual(
+            listed("/api/today?limit=50&top=1"), (2, [(ids[4], True), *rest])
+        )
 
     def test_document_upload_and_review_endpoints(self) -> None:
         boundary = "----job-radar-test"

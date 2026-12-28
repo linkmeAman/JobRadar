@@ -218,8 +218,9 @@ breakdowns.
   to. `limit` (default 8, maximum 50), `sort=newest`, and `days` are optional.
   Each item lists the `skills` its post names, required ones first, and a boolean
   `has_description`; it does not include `description`. The response has only
-  `items`, `limit`, and `total`. Internal alert/digest callers retain full
-  descriptions and their existing delivery filters, ordering, and company caps.
+  `items`, `limit`, and `total`. With `top=1` the undecided jobs of the last daily
+  pick come first, marked `"top": true` and on top of `limit`, and `top` says how many
+  jobs were picked. The digest uses its own pick, with full descriptions.
 - `GET /api/unfinished` returns the newest active jobs with a `save`,
   `apply`, or `network_first` decision (or an undecided draft packet) and no
   recorded application, plus the `total`. `limit` (default 3, maximum 50) is

@@ -28,13 +28,14 @@ market_intelligence:
 
 workflow:
   enabled: true
-  daily_capacity: 8
+  # The best new jobs to decide on, sent once at each digest hour.
+  daily_capacity: 3
   company_limit: 2
 
 notifications:
   mode: digest_urgent
-  # One digest at each hour, in `timezone`. An evening with nothing new sends none.
-  digest_hours: [9, 18]
+  # One pick of `workflow.daily_capacity` jobs at each hour, in `timezone`.
+  digest_hours: [9]
   timezone: Asia/Kolkata
   # Fresh matches at or above this score alert immediately, from any source.
   urgent_priority: 50

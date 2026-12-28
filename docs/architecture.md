@@ -95,9 +95,12 @@ per provider/search. `enrich.py` adds descriptions between two matching passes.
 After the run's jobs are stored, `main._describe_stored` spends the rest of the
 LinkedIn page budget on stored candidates and judges them with the same batch code as
 a rule change, so sightings, last-seen times, and run counts do not change. In `digest_urgent` mode, urgent selection reads the complete pending
-market queue so failed urgent sends can retry, while the 09:00 and 18:00 digests select
-only undelivered jobs and mark their slot (`daily_digest_date`, "date hour") only after Telegram accepts the
-message.
+market queue so failed urgent sends can retry, while the 09:00 digest
+picks the `workflow.daily_capacity` best undecided jobs first seen in the last three
+days (`market.pick_daily_top`): one per company, alerted or not, but never a hidden or
+expired job, a repeat of another listing, or a job picked before. It stores the pick
+(`daily_top`) and its slot (`daily_digest_date`, "date hour") only after Telegram accepts
+the message. The Inbox shows the same pick first.
 
 The opportunity score also carries two kinds of label, stored in
 `opportunity_reasons`. `reposted -10`: the same company, title, and place was first

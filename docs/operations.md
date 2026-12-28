@@ -91,8 +91,9 @@ providers, “new” is the number of new notification identities, “sent to yo
 the number of listings successfully delivered (including jobs listed in a
 digest), and “waiting” is the remaining pending notification backlog. A search
 can read many listings and still show “0 new” when providers return jobs already
-known to SQLite. The digests send normal matches at 09:00 and 18:00 IST; only
-fresh, eligible jobs above the urgent threshold are immediate.
+known to SQLite. The digest sends the top 3 undecided jobs at 09:00 IST; only
+fresh, eligible jobs above the urgent threshold are immediate. All others are in the
+Inbox and are not sent; after seven days they leave the waiting count.
 
 The `search_last_success:<provider>:<search>` keys in `runtime_state` decide how
 far back each search looks.

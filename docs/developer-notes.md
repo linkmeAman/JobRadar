@@ -37,8 +37,8 @@ launchctl list | grep job-radar                    # 3 services; -15 only means 
    so an unchanged board costs one small 304 response.
 4. Jobs are matched. Likely matches with no description get one
    (`enrich.py`) and are matched again.
-5. Fresh, eligible, high-priority jobs are sent at once. The rest wait for the
-   09:00 or 18:00 IST digest. Email, when configured, is a copy of Telegram.
+5. Fresh, eligible, high-priority jobs are sent at once. At 09:00 IST the digest
+   sends the top 3 still undecided. Email, when configured, is a copy of Telegram.
 6. The worker process separately warns after two awake hours without a completed
    run.
 
@@ -109,7 +109,7 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | A search or board counts as done only after its jobs are stored | Two reviews showed that a crash between fetching and storing lost those jobs for good. |
 | No separate "urgent claim" record | A crash after claiming blocked those alerts forever. The run lock already prevents doubles. |
 | Instant alerts start at priority 50 | An hour-old LinkedIn "Backend Engineer" without a description scores 50 (59 if remote), so the former 60 held it until 09:00. History shows at most 7 such jobs a day. |
-| The digest covers everything waiting, up to 50 | It used to send 8 a day while unsent jobs expired after 7 days; the first run alone left 80 waiting. Telegram lists 8, the email lists all. |
+| The digest is the top 3, alerted jobs included | Two days in, 184 matches were undecided and 8 of the best 10 had already been alerted, so a digest of undelivered jobs would offer the leftovers. The rest stays in the Inbox. |
 | Two LinkedIn searches and at most four job pages per run | Searches worked; job pages returned 429 quickly in every full test. A refusal pauses pages for 120 minutes, growing to 720. |
 | Missing descriptions are retried for 72 hours | In two days 90 of 107 matched LinkedIn jobs had no description, and 52 undescribed India jobs scored 5 with a cut of 6. Job pages pause for 2-12 hours after a refusal, so the first run rarely gets the text. |
 | Plain HTTP for Hirist, embedded JSON for Cutshort | Both return everything without a browser, which was the largest memory cost. |

@@ -421,7 +421,7 @@ def _command_reply(text: str) -> str | None:
         if command in {"/start", "/help"}:
             return (
                 "🤖 Job Radar commands\n"
-                "/today — show the next jobs to review\n"
+                "/today — show today's top jobs you have not decided on\n"
                 "/saved — show saved jobs\n"
                 "/applied <id> — record an application\n"
                 "/contacted <id> — reset follow-up clock\n"
@@ -433,8 +433,10 @@ def _command_reply(text: str) -> str | None:
         if command == "/today":
             from . import market
 
-            items = market.today(limit=8, company_limit=2, pending_only=True)
-            return market.format_digest(items, 0, "")
+            items = market.daily_top()["items"]
+            return market.format_digest(
+                items, 0, "", more=market.inbox_count() - len(items)
+            )
         if command == "/saved":
             from . import market
 

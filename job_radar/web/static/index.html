@@ -113,6 +113,7 @@
     .inbox { display:grid; flex:1; grid-template-columns:minmax(300px,42%) minmax(0,1fr); min-height:0; background:#fff; }
     .inbox.clear { grid-template-columns:1fr; }
     .inbox-list { overflow:auto; border-right:1px solid var(--line); }
+    .list-head { margin:0; padding:9px 16px; border-bottom:1px solid var(--line); background:var(--low); font-size:13px; font-weight:600; }
     .job-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 12px; width:100%; padding:13px 16px 13px 13px; border:0; border-bottom:1px solid var(--line); border-left:3px solid transparent; border-radius:0; background:#fff; text-align:left; }
     .job-row:focus-visible { outline-offset:-3px; }
     .job-row[aria-current=true] { border-left-color:var(--accent); background:var(--low); }
@@ -598,7 +599,7 @@
   </dialog>
 
   <script>
-    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, failed: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, todo: { items: [], total: 0 }, applicationsTotal: 0, start: null, settled: false, jobTotal: 0, page: 1, pages: 1, pageSize: 25, tab: '', job: null, packet: null, part: '' };
+    const state = { view: 'inbox', jobs: [], today: [], todayTotal: 0, top: 0, inboxTotal: null, filters: {}, options: { sources: [], skills: [] }, automations: [], rule: { filters: {} }, previewRequest: 0, loaded: {}, failed: {}, imports: [], importDrafts: {}, correcting: null, sending: [], selected: null, unfinished: { items: [], total: 0 }, sources: [], health: null, market: null, applications: [], queue: [], documents: [], profile: null, documentDrafts: {}, runs: [], triggers: [], funnel: null, todo: { items: [], total: 0 }, applicationsTotal: 0, start: null, settled: false, jobTotal: 0, page: 1, pages: 1, pageSize: 25, tab: '', job: null, packet: null, part: '' };
     const statusWords = { planned:'Planned', submitted:'Applied', recruiter_screen:'Recruiter call', assessment:'Test task', technical_interview:'Technical interview', hiring_manager:'Manager interview', final_interview:'Final interview', offer:'Offer', rejected:'Rejected', withdrawn:'You withdrew', ghosted:'No answer' };
     const $ = id => document.getElementById(id);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
@@ -935,7 +936,9 @@
       if (state.loaded.today && !items.length) setReading(false);
       // New jobs on top must not move the rows that are being read.
       const top = list.scrollTop && [...list.children].find(row => row.id && row.offsetTop + row.offsetHeight > list.offsetTop + list.scrollTop), at = top?.offsetTop;
-      draw('inboxList', 'today', () => items.map(job => { const hours = ageHours(job); return `<button class="job-row" id="row-${esc(job.job_id)}" data-action="select" data-id="${esc(job.job_id)}" aria-current="${job.job_id === state.selected}"><b>${esc(job.title || 'Untitled role')}</b><span class="age ${hours < 3 ? 'hot' : hours < 24 ? 'warm' : ''}">${ageText(hours)}</span><span class="where">${esc(job.company || 'Unknown company')} · ${esc(placeText(job))}</span><span class="end">${fitBadge(job)}<span>${esc(sourceName(job.site))}</span></span></button>`; }).join('') || (filtered() ? noMatches() : '<div class="empty">Inbox clear. New matches appear here after the next search.</div>'));
+      const lead = items.filter(job => job.top).length, rest = items.find(job => !job.top);
+      const heading = job => !state.top ? '' : lead && job === items[0] ? `<h2 class="list-head">Daily top ${state.top}${lead < state.top ? ` · ${lead} left` : ''}</h2>` : job === rest ? `<h2 class="list-head">${lead ? '' : `Daily top ${state.top} decided. `}More matches</h2>` : '';
+      draw('inboxList', 'today', () => items.map(job => { const hours = ageHours(job); return `${heading(job)}<button class="job-row" id="row-${esc(job.job_id)}" data-action="select" data-id="${esc(job.job_id)}" aria-current="${job.job_id === state.selected}"><b>${esc(job.title || 'Untitled role')}</b><span class="age ${hours < 3 ? 'hot' : hours < 24 ? 'warm' : ''}">${ageText(hours)}</span><span class="where">${esc(job.company || 'Unknown company')} · ${esc(placeText(job))}</span><span class="end">${fitBadge(job)}<span>${esc(sourceName(job.site))}</span></span></button>`; }).join('') || (filtered() ? noMatches() : '<div class="empty">Inbox clear. New matches appear here after the next search.</div>'));
       if (top && $(top.id)) list.scrollTop += $(top.id).offsetTop - at;
       renderPane(items.find(job => job.job_id === state.selected));
     }
@@ -1060,7 +1063,7 @@
       const id = state.job, listed = state.today.find(job => job.job_id === id);
       if (!id || answer.items.some(job => job.job_id === id)) return answer;
       const job = await loadJob(id, true).then(full => undecided(full) ? listed || full : null, () => null);
-      return job ? { ...answer, items:[job, ...answer.items], total:Math.max(answer.total ?? 0, answer.items.length + 1) } : answer;
+      return job ? { ...answer, items:[{ ...job, top:false }, ...answer.items], total:Math.max(answer.total ?? 0, answer.items.length + 1) } : answer;
     }
     const applied = (id, channel = 'cold') => decide(id, '/submitted', { method:'POST', body:JSON.stringify({ channel }) }, `Marked as applied. ${reminder(id)}`);
     const skip = (id, reason) => decide(id, '/triage', { method:'PATCH', body:JSON.stringify({ decision:'reject', reason }) }, reason === 'company' ? 'Skipped. Jobs from this company will rank lower.' : 'Skipped.');
@@ -1238,7 +1241,7 @@
     function showInboxTotal() { document.querySelectorAll('[data-inbox-count]').forEach(item => item.textContent = state.inboxTotal || ''); }
     function render() { renderPulse(); showInboxTotal(); if (state.view === 'automations') renderAutomations(); if (state.view === 'add') renderImports(); if (state.view === 'inbox') renderInbox(); if (state.view === 'market') renderMarket(); if (state.view === 'jobs') renderJobs(); if (state.view === 'applications') renderApplications(); if (state.view === 'documents') renderDocuments(); if (state.view === 'history') renderHistory(); applyPlace(); if ($('detailsDialog').open) drawSteps(); }
     function jobsPath() { const params=filterParams(state.filters); params.set('limit',state.pageSize); params.set('offset',(state.page-1)*state.pageSize); params.set('sort',$('jobSort').value); if($('jobState').value!=='all')params.set('status',$('jobState').value); if($('applicationState').value!=='all')params.set('application_status',$('applicationState').value); return `/api/jobs?${params}`; }
-    function todayPath() { const params=filterParams({ days:7, ...state.filters }); if(state.filters.days===0)params.delete('days'); params.set('limit','50'); params.set('sort',$('inboxSort').value); return `/api/today?${params}`; }
+    function todayPath() { const params=filterParams({ days:7, ...state.filters }); if(state.filters.days===0)params.delete('days'); params.set('limit','50'); params.set('sort',$('inboxSort').value); if(!filtered())params.set('top','1'); return `/api/today?${params}`; }
     function marketPath(){const params=new URLSearchParams({window:$('marketWindow').value});if($('marketRole').value)params.set('role_family',$('marketRole').value);return `/api/market/skills?${params}`;}
     // What each view needs: the part's name in the state, and its request.
     const parts = {
@@ -1255,7 +1258,8 @@
       state.loaded[name] = path; delete state.failed[name];
       if (name === 'today') {
         const before = state.today;
-        state.today = answer.items; state.todayTotal = Math.max(answer.total ?? 0, answer.items.length);
+        // The pick of the day stays in front, also of a job that the address adds.
+        state.today = [...answer.items.filter(job => job.top), ...answer.items.filter(job => !job.top)]; state.top = answer.top || 0; state.todayTotal = Math.max(answer.total ?? 0, answer.items.length);
         if (!filtered()) state.inboxTotal = state.todayTotal;
         // A kept list may miss the job in the address; only a new answer can tell that it is gone.
         if (fresh || !state.job) pickJob(before);

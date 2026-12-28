@@ -922,13 +922,22 @@ class RequestHandler(BaseHTTPRequestHandler):
                 query = parse_qs(parsed.query)
                 limit = int(query.get("limit", [8])[0])
                 newest = query.get("sort", ["priority"])[0] == "newest"
-                self._json(market.today_page(
+                page = market.today_page(
                     limit,
                     company_limit=5 if newest else 2,
                     newest_first=newest,
                     filters=job_filters.from_query(query),
                     include_description=False,
-                ))
+                )
+                if query.get("top") == ["1"]:
+                    top = market.daily_top()
+                    first = {job["job_id"] for job in top["items"]}
+                    page["top"] = top["picked"]
+                    page["items"] = [
+                        *({**job, "top": True} for job in top["items"]),
+                        *(job for job in page["items"] if job["job_id"] not in first),
+                    ]
+                self._json(page)
             elif parsed.path == "/api/inbox-count":
                 if not self._guard():
                     return

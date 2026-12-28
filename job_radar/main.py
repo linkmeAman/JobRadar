@@ -794,12 +794,9 @@ def run(
                 slot = market.digest_due(
                     hours=digest_hours, timezone_name=digest_timezone
                 )
-                # Everything waiting, so nothing expires unseen.
                 daily = (
-                    market.today(
-                        50,
-                        int(config.get("workflow", {}).get("company_limit", 2)),
-                        pending_only=True,
+                    market.pick_daily_top(
+                        int(config.get("workflow", {}).get("daily_capacity", 3))
                     )
                     if slot
                     else []
@@ -807,9 +804,6 @@ def run(
                 if slot and not daily and not slot.endswith(f" {digest_hours[0]:02}"):
                     market.mark_digest_sent(slot)  # Nothing new since the first digest.
                 elif slot:
-                    shown = daily[
-                        : int(config.get("workflow", {}).get("daily_capacity", 8))
-                    ]
                     followups = len(
                         application_tracker.stale_applications(
                             int(config.get("applications", {}).get("stale_after_days", 7))
@@ -817,17 +811,17 @@ def run(
                     )
                     notifier.send_text(
                         market.format_digest(
-                            shown,
+                            daily,
                             followups,
                             str(notification_settings.get("ui_url", "http://127.0.0.1:8765")),
-                            more=len(daily) - len(shown),
-                        )
+                            more=market.inbox_count() - len(daily),
+                        ),
+                        reply_markup=market.digest_buttons(daily),
                     )
-                    if not _email_jobs(daily, "Today's best jobs"):
-                        daily = shown  # The rest were never sent; keep them pending.
+                    _email_jobs(daily, "Today's best jobs")
                     # Mark the slot only after Telegram accepts the digest. A
                     # failed send must remain eligible for the next run.
-                    market.mark_digest_sent(slot)
+                    market.mark_digest_sent(slot, [str(item["job_id"]) for item in daily])
                     for item in daily:
                         try:
                             dedupe.mark_notified(str(item["job_id"]))

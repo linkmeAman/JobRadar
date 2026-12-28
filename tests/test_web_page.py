@@ -808,6 +808,50 @@ class DashboardPageTests(unittest.TestCase):
         self.assertEqual(chosen.get_attribute("data-id"), "d3")
         self.assertEqual(page.evaluate(places), [1500, 220])
 
+    def test_the_daily_pick_stands_above_the_other_jobs(self) -> None:
+        page, self.jobs = self.page, MANY[:5]
+        heads = page.locator(".list-head")
+
+        def answer(*top: str) -> None:
+            self.answers["/api/today"] = {
+                "items": [{**j, "top": True} for j in MANY[:5] if j["job_id"] in top]
+                + [j for j in MANY[:5] if j["job_id"] not in top],
+                "total": 5, "top": 3,
+            }
+
+        answer("d1", "e1")
+        page.goto(f"{ORIGIN}/#inbox")
+        page.wait_for_function("() => !loading")
+        self.assertEqual(
+            heads.all_text_contents(), ["Daily top 3 · 2 left", "More matches"]
+        )
+        rows = "[...document.querySelectorAll('.job-row')].map(row => row.dataset.id)"
+        self.assertEqual(page.evaluate(rows), ["d1", "e1", "a1", "b1", "c1"])
+        # J goes from the pick on to the other jobs, in the order on screen.
+        page.keyboard.press("j")
+        page.keyboard.press("j")
+        self.assertEqual(page.evaluate("state.selected"), "a1")
+
+        answer()
+        page.evaluate("refresh(true)")
+        self.assertEqual(
+            heads.all_text_contents(), ["Daily top 3 decided. More matches"]
+        )
+
+        def asked_top() -> Any:
+            return [q for _, path, q, _ in self.requests if path == "/api/today"][-1].get("top")
+
+        self.assertEqual(asked_top(), ["1"])
+
+        # A search shows its own results only.
+        del self.answers["/api/today"]
+        page.goto(f"{ORIGIN}/#inbox?q=kafka")
+        page.wait_for_function(
+            "() => !loading && (state.loaded.today || '').includes('q=kafka')"
+        )
+        self.assertEqual(heads.count(), 0)
+        self.assertIsNone(asked_top())
+
     def test_a_job_that_is_gone_gives_way_to_the_next_one(self) -> None:
         page, self.jobs = self.page, MANY[:5]
         chosen = page.locator(".job-row[aria-current=true]")

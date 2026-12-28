@@ -159,7 +159,7 @@ def test_hide_is_not_feedback_and_prevents_alerts(database):
     assert automations.run_for_new_jobs({}) == 1
     assert query("SELECT decision,reason,actor FROM job_triage") == [("reject", "other", "automation")]
     assert query("SELECT COUNT(*) FROM job_feedback") == [(0,)]
-    assert market.today(pending_only=True) == []
+    assert market.pick_daily_top() == []
     assert market.pending_urgent_jobs(threshold=0).empty
 
 

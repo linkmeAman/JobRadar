@@ -188,22 +188,23 @@ Discovered companies are merged with this list at run time.
 | `site_name` | `[linkedin, naukri]` | Production uses `[linkedin]`. Providers used for independent India sampling. |
 | `retention_days` | `30` | Detailed sighting retention; canonical jobs remain. |
 
-`workflow.daily_capacity` defaults to eight decisions and
-`workflow.company_limit` defaults to two roles from one company per day.
+`workflow.daily_capacity` (default 3) is how many jobs each digest picks, one per
+company. `workflow.company_limit` defaults to two immediate alerts from one company
+per run.
 
 `notifications.mode` is `digest_urgent` by default. `digest_hours`
-(default `[9]`, production `[9, 18]`) lists the hours of the daily digests in
+(default `[9]`) lists the hours of the daily digests in
 `timezone` (`Asia/Kolkata`); a lone `digest_hour: 9` still works. Each one is sent
 once a day. Only the latest hour that has passed counts, so a digest missed while
 the Mac slept is not sent on top of the next one. The first digest of the day is
-always sent; a later one only when jobs are waiting. Immediate delivery additionally
+always sent; a later one only when there are jobs to pick. Immediate delivery additionally
 requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 50). At most
 `matching.max_alerts_per_run` are sent per run.
 
 Telegram job cards include fit score, action priority, match reasons, source,
 posting age, and experience when available. Their inline actions are backed by
 the same triage/application state as the local UI. `/help`, `/today`, and
-`/saved` provide compact command views; `/today` reads the undelivered queue,
+`/saved` provide compact command views; `/today` lists the undecided jobs of the last pick,
 while `/saved` reads jobs whose triage decision is `save`. Telegram link
 previews are disabled for Job Radar messages to keep cards readable on mobile.
 
