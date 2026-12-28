@@ -194,7 +194,7 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(market.prune_sightings(180, force=True), 1)
         self.assertEqual(market.prune_sightings(180), 0)
 
-    def test_new_title_only_linkedin_match_is_alerted_at_the_shipped_threshold(self) -> None:
+    def test_only_a_strong_described_match_is_alerted_at_the_shipped_threshold(self) -> None:
         config = yaml.safe_load(
             (Path(__file__).parents[1] / "config.yaml").read_text(encoding="utf-8")
         )
@@ -203,12 +203,17 @@ class MarketTests(unittest.TestCase):
             pd.DataFrame(
                 [
                     {
-                        "title": "Backend Engineer",
+                        "title": title,
                         "site": "linkedin",
-                        "match_score": 8,
+                        "match_score": score,
+                        "description": text,
                         "country_eligible": True,
                         "date_posted": "2026-08-22T02:30:00+00:00",
                     }
+                    for title, score, text in (
+                        ("Python Backend Engineer", 15, "Python and APIs. " * 10),
+                        ("Backend Engineer", 8, None),
+                    )
                 ]
             ),
             now=now,
@@ -216,7 +221,7 @@ class MarketTests(unittest.TestCase):
         urgent = market.urgent_jobs(
             jobs, config["notifications"]["urgent_priority"], now=now
         )
-        self.assertEqual(len(urgent), 1)
+        self.assertEqual(urgent["title"].tolist(), ["Python Backend Engineer"])
 
     def test_digest_is_sent_once_a_day_and_counts_the_rest(self) -> None:
         before = datetime(2026, 8, 22, 3, 29, tzinfo=timezone.utc)
