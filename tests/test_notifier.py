@@ -167,6 +167,17 @@ class NotifierTests(unittest.TestCase):
             post.call_args.kwargs["json"]["text"],
         )
 
+    def test_a_text_too_long_for_telegram_is_cut_not_refused(self) -> None:
+        with patch.object(
+            notifier, "get_credentials", return_value=("token", "1")
+        ), patch.object(notifier, "_send_message") as send:
+            notifier.send_text("📡 " + "x" * 9000)
+            notifier.send_text("short")
+        sent = send.call_args_list[0].args[2]
+        self.assertLessEqual(len(sent.encode("utf-16-le")) // 2, 4096)
+        self.assertTrue(sent.endswith("…"))
+        self.assertEqual(send.call_args_list[1].args[2], "short")
+
     def test_fetch_updates_uses_persisted_offset(self) -> None:
         response = FakeResponse(
             200,

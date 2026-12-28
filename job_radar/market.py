@@ -484,19 +484,13 @@ def today(
     limit: int = 8,
     company_limit: int = 2,
     *,
-    pending_only: bool = False,
     newest_first: bool = False,
     max_age_days: int | None = None,
     filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return a stable, bounded daily decision queue.
-
-    The local Today view includes every unreviewed match.  Digest delivery can
-    opt into ``pending_only`` so a job already delivered in an earlier digest
-    cannot displace an older pending notification.
-    """
+    """Return a stable, bounded list of every unreviewed match."""
     return today_page(
-        limit, company_limit, pending_only=pending_only, newest_first=newest_first,
+        limit, company_limit, newest_first=newest_first,
         max_age_days=max_age_days, filters=filters,
     )["items"]
 
@@ -505,20 +499,23 @@ def today_page(
     limit: int = 8,
     company_limit: int = 2,
     *,
-    pending_only: bool = False,
     newest_first: bool = False,
     max_age_days: int | None = None,
     filters: dict[str, Any] | None = None,
     include_description: bool = True,
+    only: Sequence[str] | None = None,
+    exclude: Sequence[str] | None = None,
 ) -> dict[str, Any]:
+    """Return unreviewed matches: just the `only` jobs, or none of the `exclude`
+    jobs. Both serve the daily pick, which has no hidden, expired, or repeated ones."""
     filters = job_filters.normalize(filters)
     filter_sql, parameters = job_filters.where(filters)
     limit = max(1, min(limit, 50))
     delivery_join = ""
     delivery_filter = ""
-    if pending_only:
+    if only is not None or exclude is not None:
         delivery_join = "JOIN seen_jobs s ON s.job_id = m.job_id"
-        delivery_filter = " AND s.notified_at IS NULL AND s.expired_at IS NULL AND s.is_active = 1"
+        delivery_filter = " AND s.expired_at IS NULL AND s.is_active = 1"
     cutoff = (
         (_now() - timedelta(days=max_age_days)).isoformat() if max_age_days else ""
     )
@@ -537,8 +534,12 @@ def today_page(
             WHERE {job_filters.INBOX_WHERE} {delivery_filter}
               AND {filter_sql}"""
         if cutoff:
-            conditions += " AND m.first_seen_at >= ?"
+            conditions += " AND julianday(m.first_seen_at) >= julianday(?)"
             parameters.append(cutoff)
+        for operator, ids in (("IN", only), ("NOT IN", exclude)):
+            if ids is not None:
+                conditions += f" AND m.job_id {operator} ({','.join('?' * len(ids))})"
+                parameters.extend(ids)
         total = connection.execute(
             f"SELECT COUNT(*) {conditions}", parameters
         ).fetchone()[0]
@@ -872,31 +873,72 @@ def digest_due(*, hours: Sequence[int] = (9,), timezone_name: str = "Asia/Kolkat
     return slot if slot > handled else None
 
 
-def mark_digest_sent(slot: str) -> None:
+def mark_digest_sent(slot: str, top: Sequence[str] | None = None) -> None:
+    """Close this slot and, when jobs were picked for it, remember them."""
+    values = [("daily_digest_date", slot)]
+    if top is not None:
+        earlier = [job_id for pick in _daily_picks() for job_id in pick]
+        # Picks reach back three days, so this never runs out of memory of them.
+        values.append(("daily_top", json.dumps([list(top), earlier[:200]])))
     connection = _connection()
     try:
         with connection:
-            connection.execute("INSERT INTO runtime_state(key,value) VALUES('daily_digest_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (slot,))
+            connection.executemany("INSERT INTO runtime_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", values)
     finally:
         connection.close()
+
+
+def _daily_picks() -> list[list[str]]:
+    """Return the jobs picked last, then the ones picked before them."""
+    connection = _connection()
+    try:
+        row = connection.execute("SELECT value FROM runtime_state WHERE key='daily_top'").fetchone()
+    finally:
+        connection.close()
+    return json.loads(row[0]) if row else [[], []]
+
+
+def pick_daily_top(limit: int = 3) -> list[dict[str, Any]]:
+    """Choose the best recent undecided jobs, one per company, never one twice.
+
+    Jobs that were already alerted count too: the best ones usually were.
+    """
+    earlier = [job_id for pick in _daily_picks() for job_id in pick]
+    return today_page(limit, 1, max_age_days=3, exclude=earlier)["items"]
+
+
+def daily_top() -> dict[str, Any]:
+    """Return how many jobs were picked last and the ones still undecided."""
+    picked = _daily_picks()[0]
+    items = today_page(50, 50, only=picked, include_description=False)["items"]
+    return {"picked": len(picked), "items": items}
 
 
 def format_digest(
     items: list[dict[str, Any]], followups: int, ui_url: str, more: int = 0
 ) -> str:
-    lines = [
-        f"📡 Job Radar today: {len(items)} decisions · "
-        f"{followups} follow-ups due"
-    ]
-    for number, item in enumerate(items[:8], start=1):
+    lines = [f"📡 Your top {len(items)} for today" if items else "📡 No top jobs left for today"]
+    for number, item in enumerate(items, start=1):
         lines.extend(_format_job_list_item(number, item))
-    if not items:
-        lines.append("No eligible unreviewed jobs are waiting.")
-    if more:
-        lines.append(f"➕ {more} more in the email and dashboard inbox")
+    if followups:
+        lines.append(f"📩 {followups} follow-ups due")
+    if more > 0:
+        lines.append(f"➕ {more} more in the dashboard Inbox")
     if ui_url:
         lines.append(f"📊 Dashboard: {ui_url}")
     return "\n".join(lines)
+
+
+def digest_buttons(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return one row of decisions per listed job."""
+    rows = [
+        [
+            {"text": f"{icon} {number} {label}", "callback_data": f"jr:{action}:{str(item['job_id'])[:12]}"}
+            for icon, label, action in (("✅", "Prepare", "apply"), ("💾", "Save", "save"), ("⏭️", "Skip", "skip"))
+        ]
+        for number, item in enumerate(items, start=1)
+    ]
+    return {"inline_keyboard": rows} if rows else None
 
 
 def set_triage(job_id_or_prefix: str, decision: str, *, reason: str | None = None, notes: str = "", actor: str = "web") -> dict[str, Any]:

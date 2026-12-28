@@ -15,7 +15,7 @@ resume PDFs
   -> deterministic, optional semantic, and opportunity-quality scoring
 -> URL-aware deduplication
 -> ranked Telegram notifications
-  -> durable asynchronous application queue
+  -> prepared application packets for owner review
   -> application follow-up tracking
   -> run history
 ```
@@ -34,11 +34,9 @@ flowchart LR
     match --> db[SQLite dedupe and pending queue]
     db --> market[market trends and Today queue]
     market --> telegram[daily digest and urgent alerts]
-    db --> outbox[application outbox]
-    outbox --> gate[approved packet gate]
-    gate --> browser[Playwright Greenhouse backend]
-    browser --> verify[confirmation verifier and evidence]
-    verify --> apps[application status]
+    db --> packet[Resume, message, and evidence review]
+    packet --> owner[Owner approves and submits on the posting]
+    owner --> apps[application status]
     telegram --> apps[Application status and reminders]
     main --> history[scrape_runs and health state]
     main --> backup[nightly SQLite backup]
@@ -60,9 +58,7 @@ matcher.py              deterministic relevance and eligibility rules
 semantic.py             optional borderline embedding score
 dedupe.py               job identity, delivery state, and feedback
 application_tracker.py  Telegram commands and follow-up reminders
-auto_apply.py            application outbox, approval gate, retries, leases, dispatch
-playwright_backend.py    Greenhouse browser submission and failure evidence
-application_worker.py    independent asynchronous queue consumer
+application_worker.py    Telegram commands, job imports, run watchdog, heartbeat
 market.py                 market storage, local extraction, triage, and trends
 application_packets.py    truthful evidence packets and approval gate
 funnel.py                 stage conversion and cohort analytics
@@ -222,8 +218,8 @@ failure streak separately from the all-provider outage streak, so a provider
 can trigger a Telegram degradation alert even while other sources succeed.
 
 Every search reads the newest page and looks back only to its last success,
-stored per search/provider in `runtime_state`. Digest delivery selects only pending
-`seen_jobs`, marks its slot (09:00 or 18:00) only after Telegram accepts the message, and
+stored per search/provider in `runtime_state`. The daily digest picks the top 3
+undecided jobs, marks its slot (09:00) only after Telegram accepts the message, and
 counts delivered listings rather than digest messages.
 
 ## Scheduling

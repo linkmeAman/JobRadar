@@ -188,22 +188,23 @@ Discovered companies are merged with this list at run time.
 | `site_name` | `[linkedin, naukri]` | Production uses `[linkedin]`. Providers used for independent India sampling. |
 | `retention_days` | `30` | Detailed sighting retention; canonical jobs remain. |
 
-`workflow.daily_capacity` defaults to eight decisions and
-`workflow.company_limit` defaults to two roles from one company per day.
+`workflow.daily_capacity` (default 3) is how many jobs each digest picks, one per
+company. `workflow.company_limit` defaults to two immediate alerts from one company
+per run.
 
 `notifications.mode` is `digest_urgent` by default. `digest_hours`
-(default `[9]`, production `[9, 18]`) lists the hours of the daily digests in
+(default `[9]`) lists the hours of the daily digests in
 `timezone` (`Asia/Kolkata`); a lone `digest_hour: 9` still works. Each one is sent
 once a day. Only the latest hour that has passed counts, so a digest missed while
 the Mac slept is not sent on top of the next one. The first digest of the day is
-always sent; a later one only when jobs are waiting. Immediate delivery additionally
+always sent; a later one only when there are jobs to pick. Immediate delivery additionally
 requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 50). At most
 `matching.max_alerts_per_run` are sent per run.
 
 Telegram job cards include fit score, action priority, match reasons, source,
 posting age, and experience when available. Their inline actions are backed by
 the same triage/application state as the local UI. `/help`, `/today`, and
-`/saved` provide compact command views; `/today` reads the undelivered queue,
+`/saved` provide compact command views; `/today` lists the undecided jobs of the last pick,
 while `/saved` reads jobs whose triage decision is `save`. Telegram link
 previews are disabled for Job Radar messages to keep cards readable on mobile.
 
@@ -220,47 +221,14 @@ its own candidates, then for stored ones (see [Sources](sources.md)).
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` when section is used | Enables command polling and reminder checks. |
-| `submission_mode` | `review_required` | `disabled`, approval-gated `review_required`, or explicit `autonomous`. |
 | `stale_after_days` | `7` | No-contact age before an active application is stale. |
 | `reminder_interval_hours` | `24` | Minimum interval between reminder checks. |
 | `max_reminders_per_message` | `10` | Maximum application rows in one reminder. |
 
-`applications.autonomous` controls worker policy and retry behavior. Automatic
-eligibility queueing runs only in explicit `autonomous` submission mode;
-approved packets may still be consumed by the worker in `review_required` mode.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `enabled` | `false` | Queue policy and worker processing. |
-| `minimum_match_score` | `9` | Minimum resume-fit score for automatic queueing. |
-| `minimum_opportunity_score` | `60` | Minimum 0-100 quality score. |
-| `max_queued_per_run` | `3` | Maximum new automatic queue entries per scrape. |
-| `allowed_sources` | empty | Exact source allowlist; empty permits all sources. |
-| `backend` | `playwright` | `playwright` for the allowlisted Greenhouse browser workflow or `webhook` for the legacy private backend. |
-| `webhook_timeout_seconds` | `60` | Private webhook backend timeout. |
-| `max_attempts` | `4` | Attempts before a retryable item becomes failed. |
-| `retry_base_minutes` | `15` | Exponential retry base interval. |
-| `lease_minutes` | `30` | Processing lease before abandoned work is reclaimed. |
-
-`applications.playwright` controls the first browser workflow. It does not
-enable automatic eligibility queueing while `submission_mode` remains
-`review_required`; an explicitly approved packet may still be processed by the
-worker. The default exact host allowlist is `boards.greenhouse.io` and
-`job-boards.greenhouse.io`. With this backend, approving a packet for any other
-host queues nothing and answers with the link to apply by hand. Selectors and the confirmation selector are
-configurable, but unknown visible required form fields are never guessed or
-auto-filled.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `headless` | `true` | Run Chromium without a visible window. |
-| `browser` | `chromium` | Playwright browser type. |
-| `timeout_ms` | `30000` | Navigation and form-action timeout. |
-| `evidence_path` | `data/application-evidence` | Owner-only screenshot/trace root. |
-| `allowed_hosts` | Greenhouse public hosts | Exact HTTPS hosts eligible for browser submission. |
-| `selectors` | Greenhouse selectors | Standard field and submit-control selectors. |
-| `confirmation_selector` | `#application_confirmation` | Positive DOM confirmation signal. |
-| `confirmation_url_fragments` | `[confirmation]` | Additional positive URL fragments. |
+Application settings control tracking and reminders. Packet approval records
+owner review; open the posting to send the application yourself, then choose
+**I applied**. Old submission settings are accepted when loading an older
+configuration and have no effect.
 
 ### `monitoring`
 
@@ -316,18 +284,11 @@ of title, company, and description text per candidate.
 | `JOB_RADAR_BACKUP_PATH` | `data/backups` | Docker scheduler backup destination. |
 | `JOB_RADAR_BACKUP_RETENTION_DAYS` | `14` | Docker backup retention. |
 | `JOB_RADAR_SQLITE_WAL` | `1` | Set to `0` to skip requesting SQLite WAL mode. |
-| `JOB_RADAR_APPLICATION_WEBHOOK_URL` | empty | Legacy private backend; used only when `backend: webhook`. |
-| `JOB_RADAR_APPLICATION_WEBHOOK_SECRET` | empty | Optional HMAC-SHA256 signing secret. |
-| `JOB_RADAR_APPLICATION_FULL_NAME` | empty | Required candidate name for Playwright; keep in `.env`. |
 | `JOB_RADAR_SMTP_USER` / `JOB_RADAR_SMTP_PASSWORD` | empty | SMTP account for alert email; email is off without both. |
 | `JOB_RADAR_EMAIL_TO` / `JOB_RADAR_SMTP_HOST` | SMTP user / `smtp.gmail.com` | Alert recipient and TLS (port 465) server. |
 | `JOB_RADAR_IMAP_HOST` | `imap.gmail.com` | Readonly job-alert and application mail over TLS port 993. |
-| `JOB_RADAR_APPLICATION_EMAIL` | empty | Required candidate email for Playwright; keep in `.env`. |
-| `JOB_RADAR_APPLICATION_PHONE` | empty | Optional phone value when the form exposes it. |
-| `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and uploads use only this file, else the CV uploaded in the UI, else the first existing `resume.paths` entry. |
-| `JOB_RADAR_APPLICATION_STORAGE_STATE` | empty | Optional private Playwright storage state. |
-| `JOB_RADAR_APPLICATION_EVIDENCE_PATH` | config value | Optional private artifact-root override. |
-| `JOB_RADAR_APPLICATION_POLL_SECONDS` | `30` | Application worker idle poll interval. |
+| `JOB_RADAR_APPLICATION_RESUME_PATH` | empty | Optional application resume; packet evidence and downloads use only this file, else the CV uploaded in the UI, else the first existing `resume.paths` entry. |
+| `JOB_RADAR_APPLICATION_POLL_SECONDS` | `30` | Telegram command and watchdog poll interval. |
 | `GOOGLE_CSE_KEY` / `GOOGLE_CSE_ID` | empty | Optional Google Programmable Search credentials for reliable ATS discovery. |
 
 ATS discovery prefers Google Programmable Search when both CSE values are set,

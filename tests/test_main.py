@@ -295,13 +295,13 @@ class MainTests(unittest.TestCase):
             "matcher.select_matches": evaluated,
             "dedupe.filter_new": evaluated,
             "automations.run_for_new_jobs": 0,
-            "auto_apply.enqueue_eligible": [],
             "dedupe.expire_pending": 0,
             "dedupe.pending_notifications": pd.DataFrame(),
             "dedupe.mark_notified": None,
             "market.pending_urgent_jobs": urgent,
             "market.digest_due": "2026-08-22 09" if waiting else None,
-            "market.today": waiting,
+            "market.pick_daily_top": waiting,
+            "market.inbox_count": 184,
             "market.mark_digest_sent": None,
             "notifier.send_text": None,
             "emailer.send_jobs": True,
@@ -497,26 +497,50 @@ class MainTests(unittest.TestCase):
             process.assert_called_once_with([])
             self.assertEqual(commit_uids.call_count, int(error is None))
 
-    def test_digest_marks_only_what_was_really_sent(self) -> None:
-        waiting = [
+    def test_the_daily_pick_goes_out_with_buttons_and_is_remembered(self) -> None:
+        picked = [
             {"job_id": str(number), "title": "Engineer", "company": "Acme"}
-            for number in range(20)
+            for number in range(3)
         ]
-        for emailed, marked in ((True, 20), (False, 8)):
+        for emailed in (True, False):
             with self.subTest(emailed=emailed):
+                order: list[str] = []
+
+                def step(name: str, result: object = None):
+                    return lambda *_args, **_kwargs: (order.append(name), result)[1]
+
                 calls = self._deliver(
                     pd.DataFrame(columns=["job_id"]),
-                    waiting,
-                    **{"emailer.send_jobs": emailed},
+                    picked,
+                    **{
+                        "notifier.send_text": step("telegram"),
+                        "market.mark_digest_sent": step("remember"),
+                        "emailer.send_jobs": step("email", emailed),
+                    },
                 )
+                # A crash while mailing must not send the message twice.
+                # The first email step belongs to the immediate alerts.
+                self.assertEqual(order[1:], ["telegram", "remember", "email"])
                 self.assertNotIn("error", calls)
-                self.assertEqual(calls["dedupe.mark_notified"].call_count, marked)
-                self.assertIn("12 more", calls["notifier.send_text"].call_args.args[0])
+                calls["market.pick_daily_top"].assert_called_once_with(3)
+                message = calls["notifier.send_text"].call_args
+                self.assertIn("181 more", message.args[0])
+                self.assertEqual(
+                    len(message.kwargs["reply_markup"]["inline_keyboard"]), 3
+                )
+                self.assertEqual(calls["emailer.send_jobs"].call_args.args[0], picked)
+                calls["market.mark_digest_sent"].assert_called_once_with(
+                    "2026-08-22 09", ["0", "1", "2"]
+                )
+                self.assertEqual(calls["dedupe.mark_notified"].call_count, 3)
 
     def test_empty_evening_digest_is_skipped_but_an_empty_morning_one_is_sent(self) -> None:
         config = _config()
         config["notifications"] = {"mode": "digest_urgent", "digest_hours": [9, 18]}
-        for slot, sent in (("2026-08-22 09", 1), ("2026-08-22 18", 0)):
+        for slot, sent, marked in (
+            ("2026-08-22 09", 1, ("2026-08-22 09", [])),
+            ("2026-08-22 18", 0, ("2026-08-22 18",)),
+        ):
             with self.subTest(slot=slot):
                 calls = self._deliver(
                     pd.DataFrame(columns=["job_id"]), [],
@@ -524,7 +548,7 @@ class MainTests(unittest.TestCase):
                 )
                 self.assertNotIn("error", calls)
                 self.assertEqual(calls["notifier.send_text"].call_count, sent)
-                calls["market.mark_digest_sent"].assert_called_once_with(slot)
+                calls["market.mark_digest_sent"].assert_called_once_with(*marked)
                 self.assertEqual(
                     calls["market.digest_due"].call_args.kwargs["hours"], [9, 18]
                 )
@@ -572,7 +596,6 @@ class MainTests(unittest.TestCase):
             stack.enter_context(patch("job_radar.main.matcher.evaluate_jobs", return_value=evaluated))
             stack.enter_context(patch("job_radar.main.matcher.select_matches", return_value=evaluated))
             stack.enter_context(patch("job_radar.main.dedupe.filter_new", return_value=evaluated))
-            stack.enter_context(patch("job_radar.main.auto_apply.enqueue_eligible", return_value=[]))
             stack.enter_context(patch("job_radar.main.dedupe.expire_pending", return_value=0))
             stack.enter_context(
                 patch("job_radar.main.dedupe.pending_notifications", return_value=pd.DataFrame())
@@ -583,7 +606,10 @@ class MainTests(unittest.TestCase):
             stack.enter_context(patch(
                 "job_radar.main.market.digest_due", return_value="2026-08-22 09"
             ))
-            today = stack.enter_context(patch("job_radar.main.market.today", return_value=[]))
+            pick = stack.enter_context(
+                patch("job_radar.main.market.pick_daily_top", return_value=[])
+            )
+            stack.enter_context(patch("job_radar.main.market.inbox_count", return_value=0))
             stack.enter_context(
                 patch(
                     "job_radar.main.notifier.send_text",
@@ -595,7 +621,7 @@ class MainTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Telegram unavailable"):
                 main.run()
 
-        today.assert_called_once_with(50, 2, pending_only=True)
+        pick.assert_called_once_with(3)
         mark_digest.assert_not_called()
 
     def test_urgent_delivery_passes_workflow_company_limit(self) -> None:

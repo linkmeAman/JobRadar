@@ -3,6 +3,20 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-28 — Three jobs a day
+
+- Documented the daily top 3 (`workflow.daily_capacity`, one digest at 09:00), its order
+  and limits, `top=1` on `GET /api/today`, and the new meaning of `/today` in Telegram.
+
+## 2026-12-28 — Owner submits every application
+
+- Replaced application backend, queue, retry, and browser-artifact instructions with
+  the prepare, review, approve, open posting, and **I applied** flow.
+- Documented schema version 16: queued packets become approved, and existing queue
+  and attempt tables remain untouched as history while new databases omit them.
+- Updated the worker's command, import, watchdog, and heartbeat role, removed unused
+  application settings, and described Playwright as a web UI test dependency.
+
 ## 2026-12-28 — Side panel and tabs
 
 - Described the job panel, the three prepare steps, and the Applications tabs in the

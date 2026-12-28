@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from unittest.mock import mock_open, patch
 
 import yaml
 
@@ -107,6 +108,18 @@ class ConfigTests(unittest.TestCase):
         self.assertGreaterEqual(
             applications["reminder_interval_hours"], 24
         )
-        self.assertEqual(applications["autonomous"]["backend"], "playwright")
-        self.assertTrue(applications["playwright"]["headless"])
-        self.assertIn("boards.greenhouse.io", applications["playwright"]["allowed_hosts"])
+
+    def test_old_submission_config_loads_without_effect(self) -> None:
+        config = {
+            "resume": {}, "scraping": {}, "matching": {}, "searches": [],
+            "applications": {
+                "submission_mode": "obsolete-value",
+                "autonomous": {"enabled": True},
+                "playwright": {"allowed_hosts": ["forms.example.test"]},
+            },
+        }
+        with (
+            patch.object(Path, "open", mock_open(read_data=yaml.safe_dump(config))),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            self.assertEqual(main.load_config(), config)

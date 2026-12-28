@@ -148,7 +148,7 @@ class MarketTests(unittest.TestCase):
             dedupe.job_id_for(jobs.iloc[0]), "reject",
             reason="other", actor="automation",
         )
-        self.assertEqual(market.today(pending_only=True), [])
+        self.assertEqual(market.pick_daily_top(), [])
         self.assertTrue(market.pending_urgent_jobs(50).empty)
         self.assertTrue(market.without_hidden_jobs(dedupe.pending_notifications()).empty)
         connection = sqlite3.connect(dedupe.DATABASE_PATH)
@@ -265,14 +265,86 @@ class MarketTests(unittest.TestCase):
             ):
                 market.digest_hours({"digest_hours": wrong})
 
-    def test_pending_today_excludes_already_delivered_jobs(self) -> None:
-        jobs = self._jobs(1)
+    def _stored(self, count: int, **changes) -> list[str]:
+        """Store matches of different companies, the best one first."""
+        jobs = self._jobs(count).assign(
+            company=[f"Invented {number}" for number in range(count)],
+            action_priority=[90 - number for number in range(count)],
+            **changes,
+        )
         dedupe.filter_new(jobs)
         market.persist_evaluated(jobs, 1)
-        self.assertEqual(len(market.today(pending_only=True)), 1)
-        dedupe.mark_notified(dedupe.job_id_for(jobs.iloc[0]))
-        self.assertEqual(market.today(pending_only=True), [])
-        self.assertEqual(len(market.today()), 1)
+        return [dedupe.job_id_for(row) for _, row in jobs.iterrows()]
+
+    def _pick(self, slot: str) -> list[str]:
+        picked = [str(job["job_id"]) for job in market.pick_daily_top()]
+        market.mark_digest_sent(slot, picked)
+        return picked
+
+    def test_the_daily_pick_takes_the_best_undecided_jobs_once(self) -> None:
+        ids = self._stored(8)
+        dedupe.mark_notified(ids[0])  # Alerted, but not decided yet.
+        market.set_triage(ids[1], "save")
+        self.assertEqual(market.daily_top(), {"picked": 0, "items": []})
+        self.assertEqual(self._pick("2026-08-22 09"), [ids[0], ids[2], ids[3]])
+        market.set_triage(ids[2], "reject", reason="stack")
+        top = market.daily_top()
+        self.assertEqual(top["picked"], 3)
+        self.assertEqual([job["job_id"] for job in top["items"]], [ids[0], ids[3]])
+        dedupe.set_active(ids[3], False)
+        self.assertEqual([job["job_id"] for job in market.daily_top()["items"]], ids[:1])
+        # The two left over are not offered again, on the next day or later.
+        self.assertEqual(self._pick("2026-08-23 09"), ids[4:7])
+        self.assertEqual(self._pick("2026-08-24 09"), ids[7:])
+        self.assertEqual(self._pick("2026-08-25 09"), [])
+
+    def test_the_daily_pick_leaves_out_repeats_hidden_and_old_jobs(self) -> None:
+        old = self._jobs(1).assign(company="Invented Old", job_url="https://example.test/old")
+        dedupe.filter_new(old)
+        market.persist_evaluated(
+            old, 1, now=datetime.now(timezone.utc) - timedelta(days=4)
+        )
+        ids = self._stored(4)
+        dedupe.set_active(ids[0], False)
+        connection = sqlite3.connect(dedupe.DATABASE_PATH)
+        try:
+            with connection:
+                connection.execute(
+                    "UPDATE seen_jobs SET expired_at=CURRENT_TIMESTAMP WHERE job_id=?",
+                    (ids[1],),
+                )
+        finally:
+            connection.close()
+        self.assertEqual(self._pick("2026-08-22 09"), ids[2:])
+
+    def test_the_daily_pick_offers_one_job_per_company(self) -> None:
+        self._stored(3)
+        same = self._jobs(3).assign(
+            company="Invented 0", action_priority=95,
+            job_url=[f"https://example.test/same/{number}" for number in range(3)],
+        )
+        dedupe.filter_new(same)
+        market.persist_evaluated(same, 2)
+        companies = [job["company"] for job in market.pick_daily_top()]
+        self.assertEqual(companies, ["Invented 0", "Invented 1", "Invented 2"])
+
+    def test_the_digest_message_has_three_decisions_per_job(self) -> None:
+        self._stored(3)
+        items = market.pick_daily_top()
+        text = market.format_digest(items, 2, "", more=181)
+        self.assertTrue(text.startswith("📡 Your top 3 for today\n1. "))
+        self.assertIn("2 follow-ups due", text)
+        self.assertIn("181 more in the dashboard", text)
+        markup = market.digest_buttons(items)
+        assert markup is not None
+        rows = markup["inline_keyboard"]
+        self.assertEqual(
+            [button["callback_data"] for button in rows[1]],
+            [f"jr:{action}:{items[1]['job_id'][:12]}" for action in ("apply", "save", "skip")],
+        )
+        self.assertEqual(len(rows), 3)
+        self.assertIn("No top jobs left", market.format_digest([], 0, ""))
+        self.assertIsNone(market.digest_buttons([]))
 
     def test_saved_jobs_are_available_for_telegram_command(self) -> None:
         jobs = self._jobs(1)
@@ -423,7 +495,7 @@ class MarketTests(unittest.TestCase):
         jobs = market.rank(jobs)
         dedupe.filter_new(jobs)
         market.persist_evaluated(jobs, 1)
-        listed = market.today(pending_only=True)
+        listed = market.pick_daily_top()
         self.assertEqual(
             [job["company"] for job in listed], ["Invented Quay", "Invented Harbor"]
         )

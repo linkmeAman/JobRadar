@@ -48,7 +48,7 @@ of the tools below is shown to solve those, and all of them cost more memory.
 | Firecrawl Local (November 2026) ✔ | Unlimited locally | Light, but sends blocked pages to its cloud unless `FIRECRAWL_CLOUD=off`; first choice if a site ever needs a crawler |
 | Crawl4AI | Unlimited, Apache 2.0 | Asks for 4 GB in Docker |
 | Scrapling, Camoufox | Unlimited | Built to get past bot checks; not wanted here |
-| Playwright | Unlimited | Already used for Greenhouse forms |
+| Playwright | Unlimited | Used only for offline web UI tests |
 | Jina Reader | 20 pages a minute without a key | Fallback for reading one page |
 | Apify | $5 credit a month | Pays someone else to scrape LinkedIn; same terms problem |
 
@@ -71,7 +71,7 @@ Answering and recording those comes before more matches.
 | 5 | Tailored resume per job | Built; **owner** marks the true bullets in `resumes/facts.yaml` |
 | 6 | Read job-alert mails, Naukri invites, and recruiter replies | On since 27 December 2026. **Owner**: recreate the LinkedIn alert, whose mails stopped on 10 December, and add Instahyre |
 | 7 | Record applications made elsewhere (Cutshort, Indeed) from their mails, and update their status | Next; replies are announced on Telegram but not yet linked to an application |
-| 8 | Form filling on Ashby and Lever | Use Simplify's free extension first. The Greenhouse worker runs without a window and closes it, so stopping before Submit needs a visible browser handed to the owner |
+| 8 | Form filling on Ashby and Lever | Use Simplify's free extension beside Job Radar; the owner reviews the form and presses Submit |
 | 9 | More boards: Workable, Recruitee XML, Teamtailor RSS; Workday only as a trial, because its route is undocumented | After a week of data. Keep a source only if it brings at least 3 matches a week that no other source has |
 
 Not planned: automatic connection requests or messages, Naukri bots, CAPTCHA

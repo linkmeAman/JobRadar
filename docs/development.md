@@ -25,6 +25,9 @@ mypy job_radar/environment.py job_radar/matcher.py job_radar/resume_profile.py
 pytest -q
 ```
 
+Playwright is in the `dev` extra for `tests/test_web_page.py` only; the runtime
+does not need it. Install its Chromium browser locally before running that test.
+
 ## Focused tests
 
 Examples:

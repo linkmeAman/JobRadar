@@ -126,11 +126,19 @@ def mark_applied(
                     """,
                     (job_id, timestamp),
                 )
-            # The form filler must not apply a second time.
+            # Its prepared packet must not ask to be sent again.
             connection.execute(
-                """UPDATE application_queue SET status = 'cancelled', updated_at = ?
-                   WHERE job_id = ? AND status IN ('queued', 'retry')""",
-                (_now().isoformat(), job_id),
+                """UPDATE application_packets
+                   SET status = 'submitted', submitted_at = ?, updated_at = ?
+                   WHERE job_id = ? AND status != 'submitted'""",
+                (timestamp, timestamp, job_id),
+            )
+            connection.execute(
+                """UPDATE applications SET packet_id = (
+                       SELECT packet_id FROM application_packets p
+                       WHERE p.job_id = applications.job_id)
+                   WHERE job_id = ? AND packet_id IS NULL""",
+                (job_id,),
             )
     finally:
         connection.close()
@@ -421,7 +429,7 @@ def _command_reply(text: str) -> str | None:
         if command in {"/start", "/help"}:
             return (
                 "🤖 Job Radar commands\n"
-                "/today — show the next jobs to review\n"
+                "/today — show today's top jobs you have not decided on\n"
                 "/saved — show saved jobs\n"
                 "/applied <id> — record an application\n"
                 "/contacted <id> — reset follow-up clock\n"
@@ -433,8 +441,10 @@ def _command_reply(text: str) -> str | None:
         if command == "/today":
             from . import market
 
-            items = market.today(limit=8, company_limit=2, pending_only=True)
-            return market.format_digest(items, 0, "")
+            items = market.daily_top()["items"]
+            return market.format_digest(
+                items, 0, "", more=market.inbox_count() - len(items)
+            )
         if command == "/saved":
             from . import market
 

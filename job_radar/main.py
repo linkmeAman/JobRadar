@@ -22,7 +22,6 @@ import yaml
 
 from . import (
     application_tracker,
-    auto_apply,
     automations,
     backup,
     dedupe,
@@ -69,18 +68,6 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         if not paths:
             raise ValueError("JOB_RADAR_RESUME_PATHS must contain a PDF path")
         config["resume"]["paths"] = paths
-    applications = config.setdefault("applications", {})
-    if "submission_mode" not in applications:
-        if (applications.get("autonomous") or {}).get("enabled", False):
-            logging.warning(
-                "legacy autonomous application setting detected; "
-                "defaulting to review_required"
-            )
-        applications["submission_mode"] = "review_required"
-    if applications["submission_mode"] not in {
-        "disabled", "review_required", "autonomous"
-    }:
-        raise ValueError("applications.submission_mode is invalid")
     market.digest_hours(config.get("notifications") or {})
     return config
 
@@ -587,7 +574,6 @@ def run(
             "sent_count": 0,
         }
         all_failed = False
-        application_queued_count = 0
         try:
             scraping = config["scraping"]
             max_age_days = int(scraping.get("max_posting_age_days", 14))
@@ -741,11 +727,6 @@ def run(
                     )
                 except Exception:
                     logging.exception("stored_descriptions=failed")
-            application_queued_count = len(
-                auto_apply.enqueue_eligible(
-                    new_jobs, config.get("applications", {})
-                )
-            )
             counts["expired_count"] = dedupe.expire_pending(
                 int(config["matching"].get("pending_expiry_days", 7))
             )
@@ -794,12 +775,9 @@ def run(
                 slot = market.digest_due(
                     hours=digest_hours, timezone_name=digest_timezone
                 )
-                # Everything waiting, so nothing expires unseen.
                 daily = (
-                    market.today(
-                        50,
-                        int(config.get("workflow", {}).get("company_limit", 2)),
-                        pending_only=True,
+                    market.pick_daily_top(
+                        int(config.get("workflow", {}).get("daily_capacity", 3))
                     )
                     if slot
                     else []
@@ -807,9 +785,6 @@ def run(
                 if slot and not daily and not slot.endswith(f" {digest_hours[0]:02}"):
                     market.mark_digest_sent(slot)  # Nothing new since the first digest.
                 elif slot:
-                    shown = daily[
-                        : int(config.get("workflow", {}).get("daily_capacity", 8))
-                    ]
                     followups = len(
                         application_tracker.stale_applications(
                             int(config.get("applications", {}).get("stale_after_days", 7))
@@ -817,17 +792,17 @@ def run(
                     )
                     notifier.send_text(
                         market.format_digest(
-                            shown,
+                            daily,
                             followups,
                             str(notification_settings.get("ui_url", "http://127.0.0.1:8765")),
-                            more=len(daily) - len(shown),
-                        )
+                            more=market.inbox_count() - len(daily),
+                        ),
+                        reply_markup=market.digest_buttons(daily),
                     )
-                    if not _email_jobs(daily, "Today's best jobs"):
-                        daily = shown  # The rest were never sent; keep them pending.
                     # Mark the slot only after Telegram accepts the digest. A
                     # failed send must remain eligible for the next run.
-                    market.mark_digest_sent(slot)
+                    market.mark_digest_sent(slot, [str(item["job_id"]) for item in daily])
+                    _email_jobs(daily, "Today's best jobs")
                     for item in daily:
                         try:
                             dedupe.mark_notified(str(item["job_id"]))
@@ -880,7 +855,7 @@ def run(
 
         logging.info(
             "scraped=%d matched=%d new=%d pending=%d queued=%d "
-            "deferred=%d expired=%d sent=%d applications_queued=%d",
+            "deferred=%d expired=%d sent=%d",
             counts["scraped_count"],
             counts["matched_count"],
             counts["new_count"],
@@ -889,12 +864,10 @@ def run(
             counts["deferred_count"],
             counts["expired_count"],
             counts["sent_count"],
-            application_queued_count,
         )
         return {
             "run_id": run_id,
             **counts,
-            "application_queued_count": application_queued_count,
         }
 
 
@@ -1154,21 +1127,6 @@ def _parser() -> argparse.ArgumentParser:
         help="label one job as relevant, irrelevant, or applied",
     )
     parser.add_argument(
-        "--queue-application",
-        metavar="JOB_ID",
-        help="durably queue one stored job for the application worker",
-    )
-    parser.add_argument(
-        "--application-worker-once",
-        action="store_true",
-        help="process at most one due application queue item",
-    )
-    parser.add_argument(
-        "--retry-application",
-        metavar="JOB_ID",
-        help="requeue a needs-review, failed, or cancelled application",
-    )
-    parser.add_argument(
         "--record-mail-applications",
         type=_mail_days,
         metavar="DAYS",
@@ -1183,44 +1141,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.backfill_market:
         imported = market.backfill_seen_jobs()
         print(f"market_backfill imported={imported}")
-        return
-    if args.queue_application:
-        environment.load_env_file()
-        if load_config().get("applications", {}).get("submission_mode") != "autonomous":
-            raise SystemExit("application queue requires an approved packet")
-        queued_item = auto_apply.queue_job(args.queue_application, source="cli")
-        print(
-            "application_queued job_id={} status={}".format(
-                queued_item["job_id"], queued_item["status"]
-            )
-        )
-        return
-    if args.retry_application:
-        retried_item = auto_apply.retry_job(args.retry_application)
-        print(
-            "application_retried job_id={} status={}".format(
-                retried_item["job_id"], retried_item["status"]
-            )
-        )
-        return
-    if args.application_worker_once:
-        environment.load_env_file()
-        config = load_config()
-        settings = dict(config.get("applications", {}))
-        settings["resume"] = config.get("resume", {})
-        processed_item = auto_apply.process_one(
-            settings
-        )
-        if processed_item is None:
-            print("application_worker idle=true")
-        else:
-            print(
-                "application_worker job_id={} status={} attempts={}".format(
-                    processed_item["job_id"],
-                    processed_item["status"],
-                    processed_item["attempts"],
-                )
-            )
         return
     if args.record_mail_applications:
         environment.load_env_file()
