@@ -195,8 +195,8 @@ errors, then set `resume_tailoring.enabled: true`. Restart the UI and worker
 (`docs/macos-services.md`). In the packet view, use **Download resume** to read
 the exact PDF before approving.
 
-If you replace the resume file after approving, choose **Apply** (or prepare the
-packet) again. It becomes a fresh draft built against the new file; review and
+If you replace the resume file after approving, choose **Build again from my resume**
+in the packet, or prepare it again. It becomes a fresh draft built against the new file; review and
 approve it again before applying.
 
 **Prepare** on Telegram sends the pinned resume PDF, the introduction, the apply link,
@@ -230,6 +230,9 @@ for plist in deploy/macos/*.plist; do plutil -lint "$plist"; done
 cp deploy/macos/*.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.job-radar.application-worker.plist
 ```
+
+When an update raises `SCHEMA_VERSION`, stop all three agents before changing the
+files (`launchctl bootout`), so no old process writes to the upgraded database.
 
 After updating code, force both agents to load it and trigger an immediate
 scrape:

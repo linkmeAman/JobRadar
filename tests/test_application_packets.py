@@ -87,6 +87,23 @@ class ApplicationPacketTests(unittest.TestCase):
         stored = application_packets.get_packet(packet["packet_id"])
         self.assertEqual(stored["status"], "submitted")
 
+    def test_i_applied_anywhere_closes_the_prepared_packet(self) -> None:
+        packet = self._packet()
+        # Telegram, the CLI, and the dashboard stage list all end here.
+        application_packets.application_tracker.mark_applied(self.job_id)
+        closed = application_packets.get_packet(packet["packet_id"])
+        self.assertEqual(closed["status"], "submitted")
+        application_packets.application_tracker.mark_applied(self.job_id)
+        again = application_packets.approve_packet(packet["packet_id"])
+        self.assertEqual(
+            (again["status"], again["submitted_at"]), ("submitted", closed["submitted_at"])
+        )
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            self.assertEqual(
+                connection.execute("SELECT packet_id FROM applications").fetchall(),
+                [(packet["packet_id"],)],
+            )
+
     def test_matches_start_unconfirmed_and_record_the_resume_file(self) -> None:
         packet = self._packet()
         items = {item["normalized_term"]: item for item in packet["items"]}

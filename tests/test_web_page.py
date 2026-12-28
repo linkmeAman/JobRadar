@@ -496,6 +496,8 @@ class DashboardPageTests(unittest.TestCase):
         )
         expect(footer.get_by_role("button", name="I applied")).to_be_visible()
         expect(footer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+        # The way forward when the resume file was replaced after approving.
+        expect(page.get_by_role("button", name="Build again from my resume")).to_be_visible()
 
     def test_build_again_locks_the_screen_and_shows_the_new_text(self) -> None:
         page = self.page

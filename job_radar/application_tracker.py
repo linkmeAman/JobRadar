@@ -126,6 +126,20 @@ def mark_applied(
                     """,
                     (job_id, timestamp),
                 )
+            # Its prepared packet must not ask to be sent again.
+            connection.execute(
+                """UPDATE application_packets
+                   SET status = 'submitted', submitted_at = ?, updated_at = ?
+                   WHERE job_id = ? AND status != 'submitted'""",
+                (timestamp, timestamp, job_id),
+            )
+            connection.execute(
+                """UPDATE applications SET packet_id = (
+                       SELECT packet_id FROM application_packets p
+                       WHERE p.job_id = applications.job_id)
+                   WHERE job_id = ? AND packet_id IS NULL""",
+                (job_id,),
+            )
     finally:
         connection.close()
     dedupe.record_feedback(job_id, "applied", source="application")

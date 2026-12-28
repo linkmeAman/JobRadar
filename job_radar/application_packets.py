@@ -423,15 +423,10 @@ def mark_manually_submitted(
 ) -> dict[str, Any]:
     job_id = market.resolve_market_job_id(job_id_or_prefix)
     change = application_tracker.mark_applied(job_id, channel=channel, now=when)
-    now = when.isoformat() if when else _now()
     connection = _connection()
     try:
-        with connection:
-            row = connection.execute("SELECT packet_id FROM application_packets WHERE job_id=?", (job_id,)).fetchone()
-            packet_id = str(row[0]) if row else None
-            if packet_id:
-                connection.execute("UPDATE application_packets SET status='submitted',submitted_at=?,updated_at=? WHERE packet_id=?", (now, now, packet_id))
-                connection.execute("UPDATE applications SET packet_id=? WHERE job_id=?", (packet_id, job_id))
+        row = connection.execute("SELECT packet_id FROM application_packets WHERE job_id=?", (job_id,)).fetchone()
+        packet_id = str(row[0]) if row else None
     finally:
         connection.close()
     return {"job_id": change.job_id, "application_status": change.status, "packet_id": packet_id}
