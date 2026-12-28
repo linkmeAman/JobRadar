@@ -38,7 +38,7 @@ notifications:
   digest_hours: [9]
   timezone: Asia/Kolkata
   # Fresh matches at or above this score alert immediately, from any source.
-  urgent_priority: 50
+  urgent_priority: 80
   ui_url: http://127.0.0.1:8765
 
 

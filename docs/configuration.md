@@ -198,7 +198,7 @@ per run.
 once a day. Only the latest hour that has passed counts, so a digest missed while
 the Mac slept is not sent on top of the next one. The first digest of the day is
 always sent; a later one only when there are jobs to pick. Immediate delivery additionally
-requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 50). At most
+requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 80). At most
 `matching.max_alerts_per_run` are sent per run.
 
 Telegram job cards include fit score, action priority, match reasons, source,

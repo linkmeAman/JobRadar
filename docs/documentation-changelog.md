@@ -3,6 +3,10 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-28 — Fewer single alerts
+
+- Instant alerts start at priority 80 instead of 50 (`notifications.urgent_priority`).
+
 ## 2026-12-28 — Three jobs a day
 
 - Documented the daily top 3 (`workflow.daily_capacity`, one digest at 09:00), its order
