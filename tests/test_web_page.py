@@ -47,7 +47,6 @@ ANSWERS = {
     "/health": {"last_completed_at": None},
     "/api/inbox-count": {"total": 7},
     "/api/unfinished": {"items": [], "total": 0},
-    "/api/application-queue": [],
     "/api/applications/funnel": {},
     "/api/market/skills": {"items": [], "jobs": 4},
     "/api/documents": [], "/api/runs": [], "/api/triggers": [], "/api/sources": [],
@@ -443,7 +442,7 @@ class DashboardPageTests(unittest.TestCase):
 
         page.goto("about:blank")
         self.answers["/api/application-packets/p1/approve"] = {
-            **PACKET, "status": "queued",
+            **PACKET, "status": "approved",
         }
         self.answers["/api/unfinished"] = {
             "items": [job("b2", packet_id="p1")], "total": 1,
@@ -471,8 +470,32 @@ class DashboardPageTests(unittest.TestCase):
         self.wait_held(f"{path}/approve")
         expect(page.locator("#approveButton")).to_be_disabled()
         self.release()
-        page.get_by_text("Approved, waiting to be sent").wait_for()
+        page.locator("#detailsSub").get_by_text("Approved", exact=True).wait_for()
         self.assertEqual(self.asked(f"{path}/approve"), 1)
+
+    def test_approved_packet_keeps_manual_submission_actions(self) -> None:
+        page = self.page
+        posting = "https://jobs.example.test/role"
+        self.answers["/api/unfinished"] = {
+            "items": [job("b2", packet_id="p1", job_url=posting)], "total": 1,
+        }
+        self.answers["/api/application-packets/p1"] = {
+            **PACKET, "status": "approved", "job_url": posting,
+        }
+        page.goto(f"{ORIGIN}/#applications?tab=finish")
+        row = page.locator(".app-row", has_text="Role b2")
+        expect(row.get_by_role("button", name="I applied", exact=False)).to_be_visible()
+        row.locator("summary").click()
+        expect(row.get_by_role("link", name="Open posting", exact=False)).to_be_visible()
+        row.get_by_role("button", name="View application", exact=False).click()
+        expect(page.locator("#detailsSub")).to_contain_text("Approved")
+        expect(page.locator("#detailsBody")).to_contain_text("send it yourself")
+        footer = page.locator("#detailsFoot")
+        expect(footer.get_by_role("link", name="Open posting")).to_have_attribute(
+            "href", posting
+        )
+        expect(footer.get_by_role("button", name="I applied")).to_be_visible()
+        expect(footer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
 
     def test_build_again_locks_the_screen_and_shows_the_new_text(self) -> None:
         page = self.page
@@ -528,17 +551,12 @@ class DashboardPageTests(unittest.TestCase):
         self.answers["/api/unfinished"] = {
             "items": [job("saved"), job("ready", packet_id="p1")], "total": 2,
         }
-        self.answers["/api/application-queue"] = [
-            {"job_id": "stuck", "title": "Role stuck", "company": "Example Labs",
-             "status": "needs_review", "last_error": "webhook HTTP 500"},
-            {"job_id": "late", "title": "Role late", "status": "cancelled"},
-        ]
         page.goto(f"{ORIGIN}/#applications")
         page.get_by_text("Applied 24 days ago, no reply").wait_for()
         page.wait_for_function("() => !loading")
         expect(page.locator("#tab-follow")).to_have_attribute("aria-selected", "true")
         expected = {
-            "finish": ["stuck", "saved", "ready", "someday"], "follow": ["late"],
+            "finish": ["saved", "ready", "someday"], "follow": ["late"],
             "waiting": ["fresh", "planned-for-later"], "interviews": ["talking", "won"],
             "closed": ["no", "silent"],
         }
@@ -903,7 +921,7 @@ class DashboardPageTests(unittest.TestCase):
         page = self.page
         self.hold = {
             "/health", "/api/unfinished", "/api/filter-options", "/api/profile",
-            "/api/jobs/a1", "/api/application-queue",
+            "/api/jobs/a1",
         }
         applied = "2026-01-02T00:00:00+00:00"
         self.jobs = [{**JOB, "application_status": "submitted", "applied_at": applied}]
@@ -1047,7 +1065,7 @@ class DashboardPageTests(unittest.TestCase):
             "history": ["sourcesTable", "runsTable"],
         }
         self.hold = {
-            "/api/today", "/api/jobs", "/api/application-queue", "/api/automations",
+            "/api/today", "/api/jobs", "/api/automations",
             "/api/applications/funnel", "/api/job-imports", "/api/market/skills",
             "/api/documents", "/api/profile", "/api/runs", "/api/triggers",
             "/api/sources",

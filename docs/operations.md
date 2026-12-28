@@ -173,19 +173,18 @@ resume PDF does not stop searches; the last saved profile is used.
 ## Local helper scripts
 
 `run-scraper.sh`, `run-ui.sh`, and `run-application-worker.sh` start the local
-scraper, UI, and durable application worker using the project virtual
+scraper, UI, and Telegram/import worker using the project virtual
 environment and log under `data/`. Inspect the scripts before using them on
 another machine because they are local convenience wrappers, not the portable
 deployment interface.
 
-### Application browser worker
+### Prepare and record an application
 
-The worker consumes a queue row only when it resolves to an application packet
-with a non-null approval timestamp and `approved`/`queued` status. The checked-
-in default remains `applications.submission_mode: review_required`; create and
-review a packet in the UI, confirm or downgrade every matched requirement, then
-use **Approve and queue**. Automatic score-based queueing remains unavailable in
-that mode.
+Create and review a packet in the UI. Confirm or downgrade every matched
+requirement, review the message and resume, then choose **Approve**. Open the
+posting, send the application yourself, then choose **I applied**. Draft and
+approved packets remain under **Applications > To finish** with **Open posting**
+and **I applied** actions.
 
 To tailor resumes per job, copy `docs/resume-facts.example.yaml` to
 `resumes/facts.yaml` (or set `JOB_RADAR_RESUME_FACTS_PATH`), fill it with true
@@ -195,43 +194,18 @@ errors, then set `resume_tailoring.enabled: true`. Restart the UI and worker
 (`docs/macos-services.md`). In the packet view, use **Download resume** to read
 the exact PDF before approving.
 
-If you replace the resume file after approving, the browser backend refuses to
-upload it and the row becomes `needs_review`. Choose **Apply** (or create the
-packet) again to rebuild it against the new file, review it, approve it, and
-retry the queue row.
+If you replace the resume file after approving, choose **Apply** (or prepare the
+packet) again. It becomes a fresh draft built against the new file; review and
+approve it again before applying.
 
 **Prepare** on Telegram sends the pinned resume PDF, the introduction, the apply link,
 and an **I applied** button. A tailored resume that failed its checks is replaced by
 your normal one, with a note. If preparing fails, the job stays in the Inbox and the
 answer says why.
 
-Approval queues the form filler only for its supported sites; elsewhere apply by hand
-with the link shown. When a queued application stops as `needs_review` or `failed`,
-Telegram sends one notice with the reason and link.
-
-The first browser backend is the allowlisted Greenhouse public application
-form. Install the Playwright Chromium runtime in the same environment used by
-the worker:
-
-```bash
-.venv/bin/python -m playwright install chromium
-```
-
-Set candidate values and, if needed, a private storage state in `.env`. Never
-commit those values or the storage-state JSON. Browser failures create an
-owner-only `data/application-evidence/<job-id>/attempt-NN/` directory containing
-`failure.png` and `trace.zip` when capture succeeds. The queue/API exposes
-relative artifact paths and an opaque `app-...` error reference; it does not
-persist raw browser errors, cookies, headers, or page bodies.
-
-An unknown required question, changed selector, CAPTCHA/MFA/session expiry, or
-missing confirmation becomes `needs_review`. A temporary failure before the
-final click can retry with the configured exponential delay. The worker marks
-the attempt immediately before clicking submit; if that attempt's lease later
-expires, recovery moves it to `needs_review` to avoid a duplicate submission.
-Inspect the trace with Playwright's trace viewer only from the private machine,
-and verify the employer site manually before using **Retry** on an ambiguous
-attempt.
+The independent worker polls Telegram commands, imports jobs in a background
+thread, checks for stalled runs, and records a heartbeat. It sleeps for
+`JOB_RADAR_APPLICATION_POLL_SECONDS` between polls (30 seconds by default).
 
 ## macOS LaunchAgents
 
@@ -245,7 +219,7 @@ live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 |---|---|---|
 | `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
 | `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 900-second interval. |
-| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` durable application queue and Telegram command worker. |
+| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` Telegram command, job import, and run watchdog worker. |
 
 The agents call repository wrapper scripts and write stdout/stderr under
 `data/`. Validate and install updated definitions with:
@@ -277,16 +251,6 @@ curl -fsS http://127.0.0.1:8765/health
 
 The scraper is a run-to-completion agent, so `state = not running` with a last
 exit code of zero is healthy between intervals. The UI should remain running.
-
-Only the application worker uses a browser. If it reports a missing executable:
-
-```bash
-.venv/bin/patchright install chromium
-```
-
-The browser is stored in the user's `~/Library/Caches/ms-playwright` directory.
-Reinstall it after Patchright upgrades when the expected browser revision
-changes.
 
 ## Docker
 

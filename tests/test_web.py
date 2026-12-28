@@ -20,7 +20,6 @@ from fpdf import FPDF
 
 from job_radar import (
     application_packets,
-    auto_apply,
     dedupe,
     document_library,
     market,
@@ -218,93 +217,6 @@ class WebStateTests(unittest.TestCase):
             web_server.server_close()
             thread.join(timeout=2)
 
-    def test_application_queue_http_endpoints(self) -> None:
-        try:
-            web_server = server.JobRadarServer(("127.0.0.1", 0))
-        except PermissionError:
-            self.skipTest("local TCP sockets are unavailable in this sandbox")
-        thread = Thread(target=web_server.serve_forever, daemon=True)
-        thread.start()
-        base_url = f"http://127.0.0.1:{web_server.server_address[1]}"
-        job_id = server.jobs()[0]["job_id"]
-        try:
-            # Direct queueing is an explicit autonomous-mode operation. The
-            # normal config is review_required, so make this contract explicit
-            # instead of coupling the test to the repository config file.
-            with patch.object(
-                server.main,
-                "load_config",
-                return_value={"applications": {"submission_mode": "autonomous"}},
-            ):
-                request = Request(
-                    f"{base_url}/api/jobs/{job_id}/application-queue",
-                    data=b"{}",
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                )
-                with urlopen(request) as response:
-                    self.assertEqual(response.status, 202)
-                    queued = json.loads(response.read())
-            self.assertEqual(queued["status"], "queued")
-            self.assertEqual(queued["source"], "web")
-
-            with urlopen(f"{base_url}/api/application-queue") as response:
-                queue = json.loads(response.read())
-            self.assertEqual(len(queue), 1)
-            self.assertEqual(queue[0]["job_id"], job_id)
-
-            processed = auto_apply.process_one(
-                {"autonomous": {"enabled": True}}
-            )
-            assert processed is not None
-            self.assertEqual(processed["status"], "needs_review")
-
-            request = Request(
-                f"{base_url}/api/jobs/{job_id}/application-queue/retry",
-                data=b"{}",
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
-            with urlopen(request) as response:
-                self.assertEqual(response.status, 202)
-                retried = json.loads(response.read())
-            self.assertEqual(retried["status"], "queued")
-            self.assertEqual(retried["attempts"], 0)
-        finally:
-            web_server.shutdown()
-            web_server.server_close()
-            thread.join(timeout=2)
-
-    def test_direct_application_queue_requires_autonomous_mode(self) -> None:
-        try:
-            web_server = server.JobRadarServer(("127.0.0.1", 0))
-        except PermissionError:
-            self.skipTest("local TCP sockets are unavailable in this sandbox")
-        thread = Thread(target=web_server.serve_forever, daemon=True)
-        thread.start()
-        base_url = f"http://{web_server.server_address[0]}:{web_server.server_address[1]}"
-        job_id = server.jobs()[0]["job_id"]
-        try:
-            request = Request(
-                f"{base_url}/api/jobs/{job_id}/application-queue",
-                data=b"{}",
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
-            with patch.object(
-                server.main,
-                "load_config",
-                return_value={"applications": {"submission_mode": "review_required"}},
-            ):
-                with self.assertRaises(HTTPError) as context:
-                    urlopen(request)
-            self.assertEqual(context.exception.code, 400)
-            self.assertIn("autonomous", context.exception.read().decode("utf-8"))
-        finally:
-            web_server.shutdown()
-            web_server.server_close()
-            thread.join(timeout=2)
-
     def test_unfinished_lists_undone_decisions_until_applied(self) -> None:
         rows = market.add_action_scores(pd.DataFrame([
             {
@@ -383,12 +295,36 @@ class WebStateTests(unittest.TestCase):
             web_server.server_close()
             thread.join(timeout=2)
 
-    def test_static_ui_exposes_opportunity_and_queue_controls(self) -> None:
+    def test_unfinished_keeps_approved_packets_until_manually_submitted(self) -> None:
+        frame = pd.DataFrame([{
+            "title": "Platform Engineer", "company": "Example Labs",
+            "site": "manual", "job_url": "https://example.test/approved",
+            "description": "Build services.",
+        }])
+        dedupe.filter_new(frame)
+        market.persist_evaluated(frame, 1)
+        job_id = dedupe.job_id_for(frame.iloc[0])
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                """INSERT INTO application_packets
+                   (packet_id,job_id,status,extractor_version,created_at,updated_at)
+                   VALUES ('approved-packet',?,'approved',1,CURRENT_TIMESTAMP,
+                           CURRENT_TIMESTAMP)""", (job_id,),
+            )
+        page = json.load(offline_get("/api/unfinished"))
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["items"][0]["packet_id"], "approved-packet")
+        self.assertEqual(page["items"][0]["job_url"], frame.iloc[0]["job_url"])
+        application_packets.mark_manually_submitted(job_id)
+        self.assertEqual(json.load(offline_get("/api/unfinished"))["total"], 0)
+
+    def test_static_ui_exposes_preparation_controls(self) -> None:
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.assertEqual(html.count("window.prompt("), 1)
         self.assertNotIn("window.confirm(", html)
         self.assertIn("Prepare application", html)
-        self.assertIn("/api/application-queue", html)
+        self.assertIn('>Approve</button>', html)
+        self.assertIn("Approve, open the posting, send it yourself", html)
         self.assertIn("Job description", html)
         self.assertIn("What Job Radar reads from your CV", html)
         self.assertIn('id="useAsCv" type="checkbox" checked', html)

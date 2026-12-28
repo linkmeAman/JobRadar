@@ -23,7 +23,6 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .. import (
     application_packets,
     application_tracker,
-    auto_apply,
     automations,
     dedupe,
     document_library,
@@ -586,7 +585,7 @@ def unfinished(limit: int = 3) -> dict[str, Any]:
             LEFT JOIN applications a ON a.job_id = m.job_id
             WHERE a.job_id IS NULL
               AND (t.decision IN ('save', 'apply', 'network_first')
-                   OR (t.job_id IS NULL AND p.status = 'draft'))
+                   OR (t.job_id IS NULL AND p.status IN ('draft', 'approved')))
             ORDER BY COALESCE(t.updated_at, p.updated_at) DESC, m.job_id
             LIMIT ?
             """,
@@ -994,16 +993,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json(cv_profile())
-            elif parsed.path == "/api/application-queue":
-                if not self._guard():
-                    return
-                query = parse_qs(parsed.query)
-                self._json(
-                    auto_apply.list_queue(
-                        limit=int(query.get("limit", [250])[0]),
-                        status=query.get("status", [None])[0],
-                    )
-                )
             elif (
                 parsed.path.startswith("/api/application-packets/")
                 and parsed.path.endswith("/resume")
@@ -1165,9 +1154,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self._guard(mutating=True):
                 return
             try:
-                packet = application_packets.approve_packet(
-                    parts[2], main.load_config().get("applications") or {}
-                )
+                packet = application_packets.approve_packet(parts[2])
                 _audit("application_packet_approved", packet["job_id"], {"packet_id": packet["packet_id"]})
                 self._json(packet, HTTPStatus.ACCEPTED)
             except (ValueError, sqlite3.Error) as exc:
@@ -1205,39 +1192,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                 )
                 _audit("application_manually_submitted", result["job_id"], result)
                 self._json(result, HTTPStatus.CREATED)
-            except (ValueError, sqlite3.Error) as exc:
-                self._error(str(exc))
-            return
-        if (
-            len(parts) == 5
-            and parts[:2] == ["api", "jobs"]
-            and parts[3:] == ["application-queue", "retry"]
-        ):
-            if not self._guard(mutating=True):
-                return
-            try:
-                item = auto_apply.retry_job(parts[2])
-                _audit("application_retried", item["job_id"], {})
-                self._json(item, HTTPStatus.ACCEPTED)
-            except (ValueError, sqlite3.Error) as exc:
-                self._error(str(exc))
-            return
-        if (
-            len(parts) == 4
-            and parts[:2] == ["api", "jobs"]
-            and parts[3] == "application-queue"
-        ):
-            if not self._guard(mutating=True):
-                return
-            try:
-                if str(main.load_config().get("applications", {}).get("submission_mode", "review_required")) != "autonomous":
-                    raise ValueError(
-                        "direct application queueing requires "
-                        "applications.submission_mode: autonomous"
-                    )
-                item = auto_apply.queue_job(parts[2], source="web")
-                _audit("application_queued", item["job_id"], {})
-                self._json(item, HTTPStatus.ACCEPTED)
             except (ValueError, sqlite3.Error) as exc:
                 self._error(str(exc))
             return

@@ -12,7 +12,6 @@ from typing import Any, Iterable
 
 from . import (
     application_tracker,
-    auto_apply,
     dedupe,
     document_library,
     market,
@@ -180,25 +179,17 @@ def _requirements(
 
 
 def _rebuildable(
-    connection: sqlite3.Connection,
-    job_id: str,
     existing: tuple[Any, ...],
     resume_hash: str,
 ) -> bool:
-    """Whether a stored packet no longer reflects the resume it would upload."""
+    """Whether a stored packet no longer reflects the selected resume."""
     _packet_id, status, stored_hash, extractor_version = existing
     if status == "draft":
         return (
             stored_hash != resume_hash
             or extractor_version != market.EXTRACTOR_VERSION
         )
-    if status not in {"approved", "queued"} or stored_hash == resume_hash:
-        return False
-    queue = connection.execute(
-        "SELECT status FROM application_queue WHERE job_id=?", (job_id,)
-    ).fetchone()
-    # Never pull an approval out from under an active or finished submission.
-    return not queue or queue[0] in {"needs_review", "failed", "cancelled"}
+    return status == "approved" and stored_hash != resume_hash
 
 
 def create_packet(
@@ -210,11 +201,10 @@ def create_packet(
 ) -> dict[str, Any]:
     """Create one idempotent draft using only verifiable local evidence.
 
-    Evidence comes only from the resume file that will be uploaded, and the
+    Evidence comes only from the resume file selected for the owner to upload; the
     packet records that file's path and hash. With tailoring enabled, that file
     is a per-job resume built from verified facts. A packet prepared against a
-    different resume is rebuilt as a fresh draft unless a submission is active
-    or done.
+    different resume is rebuilt as a fresh draft unless it is already submitted.
     """
     job_id = market.resolve_market_job_id(job_id_or_prefix)
     tailoring_settings = resume_builder.settings_with_defaults(tailoring)
@@ -234,7 +224,7 @@ def create_packet(
             " FROM application_packets WHERE job_id=?",
             (job_id,),
         ).fetchone()
-        if existing and not _rebuildable(connection, job_id, existing, resume_hash):
+        if existing and not _rebuildable(existing, resume_hash):
             return get_packet(str(existing[0]))
         job = connection.execute("SELECT title,company,description FROM market_jobs WHERE job_id=?", (job_id,)).fetchone()
         requirements = _requirements(connection, job_id, job[2]) if job else []
@@ -408,70 +398,24 @@ def update_packet(packet_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return get_packet(packet_id)
 
 
-def _queue_approved(packet: dict[str, Any], settings: dict[str, Any]) -> str | None:
-    """Queue an approved packet when safe; otherwise say what the owner must do."""
-    job_id = packet["job_id"]
-    link = str(packet.get("job_url") or "")
-    backend = str((settings.get("autonomous") or {}).get("backend", "webhook"))
-    if backend.strip().lower() == "playwright" and not (
-        auto_apply.form_filler_supports(link, settings)
-    ):
-        return f"Approved. Apply by hand, this site has no form filler: {link}".strip()
+def approve_packet(packet_id: str) -> dict[str, Any]:
+    """Approve a reviewed packet for the owner to submit."""
+    packet = get_packet(packet_id)
+    if packet["status"] in {"approved", "submitted"}:
+        return packet
+    if packet["status"] != "draft":
+        raise ValueError("packet cannot be approved")
+    problems = approval_problems(packet)
+    if problems:
+        raise ValueError("packet is not ready to approve: " + "; ".join(problems))
+    now = _now()
     connection = _connection()
     try:
-        row = connection.execute(
-            "SELECT status FROM application_queue WHERE job_id=?", (job_id,)
-        ).fetchone()
-        applied = connection.execute(
-            "SELECT 1 FROM applications WHERE job_id=? AND status!='planned'", (job_id,)
-        ).fetchone()
+        with connection:
+            connection.execute("UPDATE application_packets SET status='approved',approved_at=?,updated_at=? WHERE packet_id=?", (now, now, packet_id))
     finally:
         connection.close()
-    if applied:
-        return "Not queued: you already applied to this job."
-    if row and row[0] in {"needs_review", "failed", "cancelled"}:
-        if auto_apply.submission_may_have_started(job_id):
-            return (
-                "Not queued again: this application may already have been sent. "
-                f"Check it by hand: {link}"
-            ).strip()
-        auto_apply.retry_job(job_id)
-    elif not row:
-        auto_apply.queue_job(job_id, source="packet_approval")
-    return None
-
-
-def approve_packet(packet_id: str, settings: dict[str, Any]) -> dict[str, Any]:
-    """Approve once and only then hand the job to the durable worker queue.
-
-    ``settings`` is the ``applications`` configuration. The returned ``notice``
-    is set when the packet was approved but not queued.
-    """
-    packet = get_packet(packet_id)
-    if packet["status"] == "submitted":
-        return {**packet, "notice": None}
-    if packet["status"] not in {"draft", "approved", "queued"}:
-        raise ValueError("packet cannot be approved")
-    now = _now()
-    if packet["status"] == "draft":
-        problems = approval_problems(packet)
-        if problems:
-            raise ValueError("packet is not ready to approve: " + "; ".join(problems))
-        connection = _connection()
-        try:
-            with connection:
-                connection.execute("UPDATE application_packets SET status='approved',approved_at=?,updated_at=? WHERE packet_id=?", (now, now, packet_id))
-        finally:
-            connection.close()
-    notice = _queue_approved(packet, settings)
-    if notice is None:
-        connection = _connection()
-        try:
-            with connection:
-                connection.execute("UPDATE application_packets SET status='queued',updated_at=? WHERE packet_id=?", (_now(), packet_id))
-        finally:
-            connection.close()
-    return {**get_packet(packet_id), "notice": notice}
+    return get_packet(packet_id)
 
 
 def mark_manually_submitted(

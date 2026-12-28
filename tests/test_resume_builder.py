@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pandas as pd
 import yaml
 
-from job_radar import application_packets, dedupe, market, playwright_backend
+from job_radar import application_packets, dedupe, market
 from job_radar import resume_builder as rb
 from job_radar.web import server
 
@@ -302,7 +302,7 @@ class TailoredPacketTests(unittest.TestCase):
         self.tailoring["max_pages"] = 0
         packet = self.confirm(self.packet())
         with self.assertRaisesRegex(ValueError, "tailored resume check failed"):
-            application_packets.approve_packet(packet["packet_id"], {})
+            application_packets.approve_packet(packet["packet_id"])
 
     def test_missing_facts_file_is_an_explicit_error(self) -> None:
         self.facts_path.unlink()
@@ -333,23 +333,6 @@ class TailoredPacketTests(unittest.TestCase):
                 connection.close()
             with self.assertRaisesRegex(ValueError, "outside the allowed"):
                 server._packet_resume(packet["packet_id"])
-
-    def test_browser_backend_uploads_the_pinned_tailored_file(self) -> None:
-        packet = self.packet()
-        candidate = {"resume": str(self.root / "default.pdf")}
-        with patch.object(playwright_backend, "_candidate", return_value=candidate):
-            settings = {"playwright": {"evidence_path": str(self.root / "evidence")}}
-            item = {"job_id": self.job_id, "attempts": 1, "packet": packet}
-
-            def stop_before_browser(*_args):
-                raise RuntimeError("browser should not launch in this test")
-
-            with patch.object(
-                playwright_backend, "_attempt_paths", side_effect=stop_before_browser
-            ):
-                with self.assertRaisesRegex(RuntimeError, "browser should not launch"):
-                    playwright_backend.submit_playwright(item, settings)
-        self.assertEqual(candidate["resume"], packet["resume_path"])
 
 
 SAMPLE_RESUME_TEXT = """Ada Lovelace

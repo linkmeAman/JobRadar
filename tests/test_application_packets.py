@@ -11,9 +11,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from job_radar import application_packets, application_tracker, dedupe, market
+from job_radar import application_packets, dedupe, market
 
-SETTINGS = {"autonomous": {"backend": "playwright"}}
 RESUME_TEXT = (
     "Backend engineer. Built Python services on AWS with Docker and SQL databases. "
     "Designed internal tools, wrote tests, reviewed code, and supported releases "
@@ -55,46 +54,31 @@ class ApplicationPacketTests(unittest.TestCase):
         ]
         return application_packets.update_packet(packet["packet_id"], {"items": items})
 
-    def test_packet_uses_exact_evidence_and_does_not_queue_before_approval(self) -> None:
+    def test_packet_uses_exact_evidence_and_starts_as_draft(self) -> None:
         packet = self._packet()
         items = {item["normalized_term"]: item for item in packet["items"]}
         self.assertEqual(items["python"]["evidence_status"], "supported")
         self.assertTrue(items["python"]["evidence_excerpt"])
         self.assertEqual(items["kubernetes"]["evidence_status"], "related")
-        connection = sqlite3.connect(dedupe.DATABASE_PATH)
-        try:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM application_queue").fetchone()[0], 0)
-        finally:
-            connection.close()
+        self.assertEqual(packet["status"], "draft")
 
-    def test_approval_is_idempotent_and_is_only_queue_transition(self) -> None:
+    def test_approval_is_idempotent_and_leaves_submission_to_the_owner(self) -> None:
         packet = self._confirm_matches(self._packet())
-        first = application_packets.approve_packet(packet["packet_id"], SETTINGS)
-        second = application_packets.approve_packet(packet["packet_id"], SETTINGS)
-        self.assertEqual(first["status"], "queued")
-        self.assertEqual(second["status"], "queued")
+        first = application_packets.approve_packet(packet["packet_id"])
+        second = application_packets.approve_packet(packet["packet_id"])
+        self.assertEqual(first["status"], "approved")
+        self.assertIsNotNone(first["approved_at"])
+        self.assertIsNone(first["submitted_at"])
+        self.assertEqual(first, second)
+        self.assertNotIn("notice", first)
         connection = sqlite3.connect(dedupe.DATABASE_PATH)
         try:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM application_queue").fetchone()[0], 1)
-        finally:
-            connection.close()
-
-    def test_approval_repairs_a_queue_interrupted_after_approval(self) -> None:
-        packet = self._packet()
-        connection = sqlite3.connect(dedupe.DATABASE_PATH)
-        try:
-            connection.execute(
-                "UPDATE application_packets SET status='approved', approved_at=? WHERE packet_id=?",
-                ("2026-08-22T00:00:00+00:00", packet["packet_id"]),
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM applications").fetchone()[0],
+                0,
             )
-            connection.commit()
         finally:
             connection.close()
-
-        repaired = application_packets.approve_packet(packet["packet_id"], SETTINGS)
-
-        self.assertEqual(repaired["status"], "queued")
-        self.assertEqual(len(application_packets.auto_apply.list_queue()), 1)
 
     def test_manual_submission_records_canonical_stage(self) -> None:
         packet = self._packet()
@@ -120,13 +104,15 @@ class ApplicationPacketTests(unittest.TestCase):
         packet = self._packet()
 
         with self.assertRaisesRegex(ValueError, "confirm or downgrade .*Python"):
-            application_packets.approve_packet(packet["packet_id"], SETTINGS)
-        self.assertEqual(application_packets.auto_apply.list_queue(), [])
+            application_packets.approve_packet(packet["packet_id"])
+        self.assertEqual(
+            application_packets.get_packet(packet["packet_id"])["status"], "draft"
+        )
 
         approved = application_packets.approve_packet(
-            self._confirm_matches(packet)["packet_id"], SETTINGS
+            self._confirm_matches(packet)["packet_id"]
         )
-        self.assertEqual(approved["status"], "queued")
+        self.assertEqual(approved["status"], "approved")
 
     def test_introduction_uses_clean_title_and_employer_spelling(self) -> None:
         introduction = application_packets._introduction(
@@ -178,7 +164,7 @@ class ApplicationPacketTests(unittest.TestCase):
                     packet["packet_id"], {"introduction": text}
                 )
                 with self.assertRaisesRegex(ValueError, reason):
-                    application_packets.approve_packet(packet["packet_id"], SETTINGS)
+                    application_packets.approve_packet(packet["packet_id"])
 
     def test_everyday_words_and_search_keywords_are_not_resume_evidence(self) -> None:
         text = "Led the go-live of billing. Helped the team react to incidents."
@@ -203,7 +189,7 @@ class ApplicationPacketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no readable text"):
             self._packet(text="   ")
 
-    def test_changed_resume_rebuilds_a_draft_but_not_an_active_submission(self) -> None:
+    def test_changed_resume_rebuilds_draft_and_approved_packets(self) -> None:
         first = self._confirm_matches(self._packet())
         self.resume.write_bytes(b"offline resume v2")
 
@@ -215,11 +201,16 @@ class ApplicationPacketTests(unittest.TestCase):
             "a rebuilt packet must be reviewed again",
         )
 
-        queued = application_packets.approve_packet(
-            self._confirm_matches(rebuilt)["packet_id"], SETTINGS
+        approved = application_packets.approve_packet(
+            self._confirm_matches(rebuilt)["packet_id"]
         )
         self.resume.write_bytes(b"offline resume v3")
-        self.assertEqual(self._packet()["status"], queued["status"])
+        fresh = self._packet()
+        self.assertEqual(fresh["packet_id"], approved["packet_id"])
+        self.assertEqual(fresh["status"], "draft")
+        self.assertNotEqual(fresh["resume_hash"], approved["resume_hash"])
+        self.assertIsNone(fresh["approved_at"])
+        self.assertFalse(any(item["confirmed"] for item in fresh["items"]))
 
     def test_legacy_packet_without_resume_hash_must_be_prepared_again(self) -> None:
         packet = self._confirm_matches(self._packet())
@@ -231,54 +222,16 @@ class ApplicationPacketTests(unittest.TestCase):
             connection.close()
 
         with self.assertRaisesRegex(ValueError, "not tied to a resume file"):
-            application_packets.approve_packet(packet["packet_id"], SETTINGS)
+            application_packets.approve_packet(packet["packet_id"])
         self.assertTrue(self._packet()["resume_hash"])
 
-    def _queue_status(self, *update: str) -> str | None:
-        connection = sqlite3.connect(dedupe.DATABASE_PATH)
-        try:
-            if update:
-                connection.execute(*update)
-                connection.commit()
-            row = connection.execute("SELECT status FROM application_queue").fetchone()
-        finally:
-            connection.close()
-        return row[0] if row else None
+    def test_submitted_packet_is_unchanged_by_approval_or_resume_changes(self) -> None:
+        packet = self._packet()
+        application_packets.mark_manually_submitted(self.job_id)
+        submitted = application_packets.get_packet(packet["packet_id"])
 
-    def test_unsupported_site_is_approved_to_apply_by_hand(self) -> None:
-        packet = self._confirm_matches(self._packet())
-        other = {**SETTINGS, "playwright": {"allowed_hosts": ["forms.example"]}}
-
-        approved = application_packets.approve_packet(packet["packet_id"], other)
-
-        self.assertEqual(approved["status"], "approved")
-        self.assertIn("by hand", approved["notice"])
-        self.assertIn("https://boards.greenhouse.io/acme/jobs/1", approved["notice"])
-        self.assertIsNone(self._queue_status())
-
-    def test_approving_again_requeues_only_what_was_never_sent(self) -> None:
-        packet_id = self._confirm_matches(self._packet())["packet_id"]
-        application_packets.approve_packet(packet_id, SETTINGS)
-        for status in ("needs_review", "failed", "cancelled"):
-            self._queue_status(f"UPDATE application_queue SET status='{status}'")
-            again = application_packets.approve_packet(packet_id, SETTINGS)
-            self.assertIsNone(again["notice"])
-            self.assertEqual(self._queue_status(), "queued")
-        for status in ("processing", "submitted"):
-            self._queue_status(f"UPDATE application_queue SET status='{status}'")
-            application_packets.approve_packet(packet_id, SETTINGS)
-            self.assertEqual(self._queue_status(), status)
-        self._queue_status(
-            "UPDATE application_queue SET status='needs_review',"
-            " submission_started_at='2026-08-22T00:00:00+00:00'"
+        self.assertEqual(
+            application_packets.approve_packet(packet["packet_id"]), submitted
         )
-        blocked = application_packets.approve_packet(packet_id, SETTINGS)
-        self.assertIn("may already have been sent", blocked["notice"])
-        self.assertEqual(self._queue_status(), "needs_review")
-
-    def test_applied_job_is_not_queued(self) -> None:
-        packet = self._confirm_matches(self._packet())
-        application_tracker.mark_applied(self.job_id)
-        approved = application_packets.approve_packet(packet["packet_id"], SETTINGS)
-        self.assertIn("already applied", approved["notice"])
-        self.assertIsNone(self._queue_status())
+        self.resume.write_bytes(b"offline resume v2")
+        self.assertEqual(self._packet(), submitted)

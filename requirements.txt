@@ -4,7 +4,6 @@ numpy>=2.3
 pandas>=3.0
 PyYAML==6.0.3
 requests==2.34.2
-playwright>=1.52,<2
 markdownify>=0.14.1,<0.15
 tls-client>=1.0.1,<2.0.0
 pypdf==6.15.0

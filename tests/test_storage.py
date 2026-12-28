@@ -36,27 +36,38 @@ class StorageTests(unittest.TestCase):
             self.assertIn("description_snapshot", columns)
             self.assertIn("next_follow_up_at", columns)
             self.assertIn("description", seen_columns)
-            queue_columns = {
-                row[1]
-                for row in connection.execute("PRAGMA table_info(application_queue)")
-            }
-            attempt_columns = {
-                row[1]
-                for row in connection.execute(
-                    "PRAGMA table_info(application_attempts)"
+            tables = {
+                row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-            self.assertIn("submission_started_at", queue_columns)
-            self.assertIn("claim_token", queue_columns)
-            self.assertIn("screenshot_path", attempt_columns)
-            self.assertIn("trace_path", attempt_columns)
-            self.assertIn("error_ref", attempt_columns)
+            self.assertNotIn("application_queue", tables)
+            self.assertNotIn("application_attempts", tables)
         finally:
             connection.close()
         self.assertEqual(storage.integrity_check(self.database), "ok")
 
-    def test_legacy_application_packets_gain_resume_hash_and_keep_rows(self) -> None:
+    def test_legacy_queued_packet_is_approved_and_queue_history_is_untouched(
+        self,
+    ) -> None:
         connection = sqlite3.connect(self.database)
+        connection.executescript(
+            """CREATE TABLE schema_version (version INTEGER PRIMARY KEY,
+                                           applied_at TEXT NOT NULL);
+               INSERT INTO schema_version VALUES (15, 'now');
+               CREATE TABLE application_queue (job_id TEXT PRIMARY KEY,
+                                               status TEXT NOT NULL);
+               CREATE INDEX idx_application_queue_due ON application_queue(status);
+               INSERT INTO application_queue VALUES ('j1', 'queued');
+               CREATE TABLE application_attempts (attempt_id INTEGER PRIMARY KEY,
+                                                  job_id TEXT, message TEXT);
+               INSERT INTO application_attempts VALUES (1, 'j1', 'old attempt');"""
+        )
+        history_schema = connection.execute(
+            "SELECT name, sql FROM sqlite_master WHERE name LIKE 'application_q%' "
+            "OR name LIKE 'application_attempt%' OR name='idx_application_queue_due' "
+            "ORDER BY name"
+        ).fetchall()
         connection.execute(
             """CREATE TABLE application_packets (
                 packet_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, status TEXT NOT NULL,
@@ -77,9 +88,27 @@ class StorageTests(unittest.TestCase):
             row = connection.execute(
                 "SELECT status, resume_hash FROM application_packets WHERE packet_id='p1'"
             ).fetchone()
+            self.assertEqual(connection.execute(
+                "SELECT * FROM application_queue"
+            ).fetchall(), [("j1", "queued")])
+            self.assertEqual(connection.execute(
+                "SELECT * FROM application_attempts"
+            ).fetchall(), [(1, "j1", "old attempt")])
+            self.assertEqual(connection.execute(
+                "SELECT name, sql FROM sqlite_master "
+                "WHERE name LIKE 'application_q%' OR name LIKE 'application_attempt%' "
+                "OR name='idx_application_queue_due' ORDER BY name"
+            ).fetchall(), history_schema)
+            self.assertEqual(connection.execute(
+                "SELECT MAX(version) FROM schema_version"
+            ).fetchone()[0], 16)
+            storage.migrate(connection)
+            self.assertEqual(connection.execute(
+                "SELECT * FROM application_queue"
+            ).fetchall(), [("j1", "queued")])
         finally:
             connection.close()
-        self.assertEqual(row, ("queued", None))
+        self.assertEqual(row, ("approved", None))
 
     def test_legacy_schema_gains_automation_tables_without_changing_jobs(self) -> None:
         connection = storage.connect(self.database)
@@ -165,16 +194,4 @@ class StorageTests(unittest.TestCase):
         self.assertIn("notification_payload", seen)
         self.assertIn("normalized_company", seen)
         self.assertIn("description", seen)
-        connection = storage.connect(self.database)
-        try:
-            self.assertIn(
-                "submission_started_at",
-                {row[1] for row in connection.execute("PRAGMA table_info(application_queue)")},
-            )
-            self.assertIn(
-                "error_ref",
-                {row[1] for row in connection.execute("PRAGMA table_info(application_attempts)")},
-            )
-        finally:
-            connection.close()
         self.assertIn("notes", applications)

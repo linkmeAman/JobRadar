@@ -2,8 +2,8 @@
 
 Audit date: 2026-08-25. Scope: the whole repository with emphasis on the
 scraping pipeline (`job_radar/scraper.py`, `job_radar/sources/*`), the local
-web UI (`job_radar/web/`), outbound integrations (Telegram, OpenAI,
-application webhook), persistence (`storage.py`, `backup.py`), and deployment
+web UI (`job_radar/web/`), outbound integrations (Telegram, OpenAI),
+persistence (`storage.py`, `backup.py`), and deployment
 artifacts (`Dockerfile`, `docker-compose.yml`, `deploy/`).
 
 Every finding below was verified against source before being listed. Items in
@@ -25,7 +25,7 @@ prove.
 - Where: `job_radar/sources/discovery.py::_google_cse_site_search`.
 - Issue: the API key traveled as a `key=` URL query parameter. `requests` exceptions embed the full request URL, so a failed CSE call could persist the key into `provider_state.last_status`, `scrape_runs.provider_status`/`error`, and Telegram degradation alerts.
 - Fix: the key now travels in the `X-goog-api-key` header so it can never appear in URLs or exception messages.
-- Defense in depth: `scrape_state.redact_secrets()` masks configured secret values (`TELEGRAM_BOT_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_CSE_KEY`, `JOB_RADAR_UI_TOKEN`, `JOB_RADAR_APPLICATION_WEBHOOK_SECRET`) in every persisted failure message, run record, and degradation alert payload.
+- Defense in depth: `scrape_state.redact_secrets()` masks configured secret values (`TELEGRAM_BOT_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_CSE_KEY`, `JOB_RADAR_UI_TOKEN`) in every persisted failure message, run record, and degradation alert payload.
 - Tests: `tests/test_discovery.py::test_google_cse_uses_header_not_url_for_api_key`, three redaction tests in `tests/test_scrape_state.py`.
 
 ### 3. DNS rebinding defeats the same-origin check (Medium when no UI token) — fixed
@@ -64,17 +64,11 @@ prove.
 
 ## Verified safe (no change needed)
 
-- **SQL injection**: every query across `storage.py`, `web/server.py`, `dedupe.py`, `auto_apply.py`, `document_library.py`, `scrape_state.py` uses parameter binding; dynamic SQL fragments are built only from whitelisted literals (status/sort/family enums), never user input.
+- **SQL injection**: every query across `storage.py`, `web/server.py`, `dedupe.py`, `document_library.py`, `scrape_state.py` uses parameter binding; dynamic SQL fragments are built only from whitelisted literals (status/sort/family enums), never user input.
 - **UI XSS**: `index.html` escapes every interpolation through `esc()`, which also escapes quotes for attribute contexts, and restricts links via `safeUrl()` to `http(s)` schemes. Scraped titles/companies/descriptions cannot inject markup.
 - **Upload handling**: filenames reduced to basename, stored under generated UUID names with extension allowlist, 25 MiB upload cap, DOCX zip-bomb guard (100 MiB uncompressed), PDF magic-byte check, UTF-8 validation.
 - **Token comparison**: bearer check uses `hmac.compare_digest`; token never logged; Telegram errors are sanitized before raising.
 - **Telegram injection**: messages are sent without `parse_mode`, so scraped content cannot inject Markdown/HTML; callback data contains only bounded job-id prefixes.
-- **Webhook worker**: HMAC-SHA256 signature over the exact body, idempotency key, bounded retries with exponential backoff, lease recovery; target URL comes only from operator env config.
-- **Playwright application worker**: the browser path requires an approved
-  packet, uses an exact HTTPS host allowlist, rejects unknown required fields,
-  verifies an explicit confirmation state, stores only relative owner-only
-  artifact paths plus opaque redacted error references, and fences uncertain
-  post-click attempts from automatic lease retries.
 - **Semantic scoring privacy**: matches documented bounds exactly (roles/skills summary + ≤4,000 chars per candidate, ≤10 jobs/run, disabled by default); API key sent via Authorization header.
 - **Git hygiene**: no secrets, databases, logs, or resumes tracked.
 

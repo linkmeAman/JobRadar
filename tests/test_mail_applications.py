@@ -19,7 +19,6 @@ import pandas as pd
 from job_radar import (
     application_packets,
     application_tracker,
-    auto_apply,
     dedupe,
     job_import,
     mail_applications,
@@ -256,12 +255,6 @@ class MailApplicationsTests(unittest.TestCase):
             self._rows("SELECT * FROM applications"),
             self._rows("SELECT * FROM application_events"),
         ))
-
-    def test_recorded_job_leaves_the_form_filler_queue(self) -> None:
-        job_id = self._job()
-        auto_apply.queue_job(job_id)
-        self._process(_mail(THANKS))
-        self.assertEqual(auto_apply.get_queue_item(job_id)["status"], "cancelled")
 
     def test_rejection_suggests_and_changes_only_after_the_tap(self) -> None:
         job_id = self._job()

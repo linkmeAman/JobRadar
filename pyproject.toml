@@ -13,7 +13,6 @@ dependencies = [
   "pandas>=3.0",
   "PyYAML==6.0.3",
   "requests==2.34.2",
-  "playwright>=1.52,<2",
   "markdownify>=0.13.1,<0.14.0",
   "tls-client>=1.0.1,<2.0.0",
   "pypdf==6.14.2",
@@ -30,6 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "playwright>=1.52,<2",
   "mypy>=1.17,<2",
   "pytest>=9,<10",
   "ruff>=0.12,<1",

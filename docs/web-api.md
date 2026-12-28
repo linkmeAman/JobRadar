@@ -221,7 +221,7 @@ breakdowns.
   `items`, `limit`, and `total`. Internal alert/digest callers retain full
   descriptions and their existing delivery filters, ordering, and company caps.
 - `GET /api/unfinished` returns the newest active jobs with a `save`,
-  `apply`, or `network_first` decision (or an undecided draft packet) and no
+  `apply`, or `network_first` decision (or an undecided draft or approved packet) and no
   recorded application, plus the `total`. `limit` (default 3, maximum 50) is
   optional. The Inbox shows them as "Finish these" and Applications under "To
   finish". Opening or preparing a job never records an application.
@@ -238,14 +238,9 @@ breakdowns.
   counts applications with a recorded reply, any interview stage, or a rejection.
 - `POST /api/jobs/{job_id}/application-packet` creates an idempotent draft.
 - `GET|PATCH /api/application-packets/{packet_id}` reads or edits a draft.
-- `POST /api/application-packets/{packet_id}/approve` is the only review-mode
-  transition into the application queue. Its response adds `notice`: null when the
-  packet was queued, otherwise why it was not. With the Playwright backend only
-  hosts in `applications.playwright.allowed_hosts` are queued; elsewhere the packet
-  stays `approved` and `notice` holds the link to apply by hand. Approving again
-  requeues a `needs_review`, `failed`, or `cancelled` row, but never one that was
-  submitted, may already have been sent, or whose job is recorded as applied. It
-  returns `400` with every reason
+- `POST /api/application-packets/{packet_id}/approve` moves a draft to
+  `approved` and returns the packet. Repeating it for an approved or submitted
+  packet is idempotent. It returns `400` with every reason
   when a matched requirement is unconfirmed, the introduction names a skill
   without confirmed evidence or contains a placeholder, or the packet is not
   tied to a resume file, or a tailored-resume check failed. Packet responses
@@ -267,31 +262,11 @@ breakdowns.
   for a sent application, otherwise null. Nothing is stored or sent. An unknown
   job returns `400`.
 - `POST /api/jobs/{job_id}/submitted` records a manual submission and channel.
-  Recording an application anywhere cancels its waiting queue row, so the form filler
-  cannot apply a second time.
   Applications recorded from mail use the site as channel, such as `greenhouse`.
 
-### Application queue
-
-`GET /api/application-queue` returns up to 250 queue rows by default. Optional
-query parameters are `status` and `limit` (maximum 1,000).
-
-The Applications page lists unsent rows under "To finish" and offers "Try again"
-only for `needs_review`, `failed`, and `cancelled` items. A submitted
-queue row has a null `last_error`; the backend response message remains
-available in `application_attempts` for auditing. Browser attempts additionally
-expose relative `screenshot_path`, `trace_path`, and opaque `error_ref` values;
-these references never contain raw page content or credentials.
-
-`POST /api/jobs/{job_id}/application-queue` is retained only for explicit
-`autonomous` mode. Review mode rejects it; packet approval queues instead.
-
-After fixing a review or terminal failure,
-`POST /api/jobs/{job_id}/application-queue/retry` explicitly returns it to the
-queued state. Submitted or currently processing jobs cannot be retried. A
-post-click confirmation ambiguity is intentionally `needs_review`; verify the
-employer site before retrying so an already-submitted application is not
-duplicated.
+Draft and approved packets that have not been applied remain in
+`GET /api/unfinished` and **Applications > To finish**. The owner opens the
+posting, sends the application, and chooses **I applied** to record it.
 
 ### Document library
 
