@@ -5,7 +5,9 @@ changes should also be recorded in normal version-control history.
 
 ## 2026-12-28 — Fewer single alerts
 
-- Instant alerts start at priority 80 instead of 50 (`notifications.urgent_priority`).
+- Instant alerts start at priority 70 instead of 50 (`notifications.urgent_priority`),
+  after a few hours at 80. Corrected the alert counts in the developer notes: the first
+  ones had counted the jobs inside the digest as single alerts.
 
 ## 2026-12-28 — Three jobs a day
 
