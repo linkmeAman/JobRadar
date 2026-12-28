@@ -206,7 +206,7 @@ and panels are part of the page address, so reload and Back work there too.
 Every evaluated listing is stored before resume filtering. Requirement
 extraction is local, token-aware, evidence-backed, and versioned. Alerts
 go to Telegram and, when configured, [email](docs/operations.md#email-alerts).
-Fresh, eligible jobs at priority 80+ from any source alert immediately. At 09:00
+Fresh, eligible jobs at priority 70+ from any source alert immediately. At 09:00
 Asia/Kolkata you get the day's top 3: the best undecided jobs of the last three days,
 one per company, with Prepare, Save, and Skip for each. They also lead the Inbox; every
 other match stays below them and in All jobs. Every search reads the newest page

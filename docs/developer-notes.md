@@ -108,7 +108,7 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | 20 MB response limit | Five Lever boards and one Ashby board are larger than 5 MB. |
 | A search or board counts as done only after its jobs are stored | Two reviews showed that a crash between fetching and storing lost those jobs for good. |
 | No separate "urgent claim" record | A crash after claiming blocked those alerts forever. The run lock already prevents doubles. |
-| Instant alerts start at priority 80 | At 50 they came to 82 on 27 December 2026 and 57 by 10:00 the next day; at 80 it would have been 6 and 5. A job judged by its title alone scores about 50, so it now waits in the Inbox until its description is read. |
+| Instant alerts start at priority 70 | At 50 there were 38 on 27 December 2026 and 19 by 10:30 the next day, besides the digest. Of all jobs sent on those days 10 and 15 scored 70 or more, 2 and 5 scored 80 or more. A job judged by its title alone scores about 50, so it waits in the Inbox until its description is read. |
 | The digest is the top 3, alerted jobs included | Two days in, 184 matches were undecided and 8 of the best 10 had already been alerted, so a digest of undelivered jobs would offer the leftovers. The rest stays in the Inbox. |
 | Two LinkedIn searches and at most four job pages per run | Searches worked; job pages returned 429 quickly in every full test. A refusal pauses pages for 120 minutes, growing to 720. |
 | Missing descriptions are retried for 72 hours | In two days 90 of 107 matched LinkedIn jobs had no description, and 52 undescribed India jobs scored 5 with a cut of 6. Job pages pause for 2-12 hours after a refusal, so the first run rarely gets the text. |
