@@ -799,10 +799,10 @@ def run(
                         ),
                         reply_markup=market.digest_buttons(daily),
                     )
-                    _email_jobs(daily, "Today's best jobs")
                     # Mark the slot only after Telegram accepts the digest. A
                     # failed send must remain eligible for the next run.
                     market.mark_digest_sent(slot, [str(item["job_id"]) for item in daily])
+                    _email_jobs(daily, "Today's best jobs")
                     for item in daily:
                         try:
                             dedupe.mark_notified(str(item["job_id"]))

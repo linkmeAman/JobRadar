@@ -850,6 +850,11 @@ class DashboardPageTests(unittest.TestCase):
         page.keyboard.press("j")
         self.assertEqual(page.evaluate("state.selected"), "a1")
 
+        page.evaluate("forgetJob('d1'); renderInbox()")
+        self.assertEqual(
+            heads.all_text_contents(), ["Daily top 3 · 1 left", "More matches"]
+        )
+
         answer()
         page.evaluate("refresh(true)")
         self.assertEqual(

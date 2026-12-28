@@ -504,11 +504,23 @@ class MainTests(unittest.TestCase):
         ]
         for emailed in (True, False):
             with self.subTest(emailed=emailed):
+                order: list[str] = []
+
+                def step(name: str, result: object = None):
+                    return lambda *_args, **_kwargs: (order.append(name), result)[1]
+
                 calls = self._deliver(
                     pd.DataFrame(columns=["job_id"]),
                     picked,
-                    **{"emailer.send_jobs": emailed},
+                    **{
+                        "notifier.send_text": step("telegram"),
+                        "market.mark_digest_sent": step("remember"),
+                        "emailer.send_jobs": step("email", emailed),
+                    },
                 )
+                # A crash while mailing must not send the message twice.
+                # The first email step belongs to the immediate alerts.
+                self.assertEqual(order[1:], ["telegram", "remember", "email"])
                 self.assertNotIn("error", calls)
                 calls["market.pick_daily_top"].assert_called_once_with(3)
                 message = calls["notifier.send_text"].call_args

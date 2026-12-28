@@ -506,14 +506,14 @@ def today_page(
     only: Sequence[str] | None = None,
     exclude: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Return unreviewed matches: just the `only` jobs, or for the daily pick none
-    of the `exclude` jobs and no opening that is hidden, expired, or a repeat."""
+    """Return unreviewed matches: just the `only` jobs, or none of the `exclude`
+    jobs. Both serve the daily pick, which has no hidden, expired, or repeated ones."""
     filters = job_filters.normalize(filters)
     filter_sql, parameters = job_filters.where(filters)
     limit = max(1, min(limit, 50))
     delivery_join = ""
     delivery_filter = ""
-    if exclude is not None:
+    if only is not None or exclude is not None:
         delivery_join = "JOIN seen_jobs s ON s.job_id = m.job_id"
         delivery_filter = " AND s.expired_at IS NULL AND s.is_active = 1"
     cutoff = (
@@ -534,7 +534,7 @@ def today_page(
             WHERE {job_filters.INBOX_WHERE} {delivery_filter}
               AND {filter_sql}"""
         if cutoff:
-            conditions += " AND m.first_seen_at >= ?"
+            conditions += " AND julianday(m.first_seen_at) >= julianday(?)"
             parameters.append(cutoff)
         for operator, ids in (("IN", only), ("NOT IN", exclude)):
             if ids is not None:
@@ -917,7 +917,7 @@ def daily_top() -> dict[str, Any]:
 def format_digest(
     items: list[dict[str, Any]], followups: int, ui_url: str, more: int = 0
 ) -> str:
-    lines = [f"📡 Your top {len(items)} for today" if items else "📡 Nothing to decide today"]
+    lines = [f"📡 Your top {len(items)} for today" if items else "📡 No top jobs left for today"]
     for number, item in enumerate(items, start=1):
         lines.extend(_format_job_list_item(number, item))
     if followups:

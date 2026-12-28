@@ -291,6 +291,8 @@ class MarketTests(unittest.TestCase):
         top = market.daily_top()
         self.assertEqual(top["picked"], 3)
         self.assertEqual([job["job_id"] for job in top["items"]], [ids[0], ids[3]])
+        dedupe.set_active(ids[3], False)
+        self.assertEqual([job["job_id"] for job in market.daily_top()["items"]], ids[:1])
         # The two left over are not offered again, on the next day or later.
         self.assertEqual(self._pick("2026-08-23 09"), ids[4:7])
         self.assertEqual(self._pick("2026-08-24 09"), ids[7:])
@@ -341,7 +343,7 @@ class MarketTests(unittest.TestCase):
             [f"jr:{action}:{items[1]['job_id'][:12]}" for action in ("apply", "save", "skip")],
         )
         self.assertEqual(len(rows), 3)
-        self.assertIn("Nothing to decide", market.format_digest([], 0, ""))
+        self.assertIn("No top jobs left", market.format_digest([], 0, ""))
         self.assertIsNone(market.digest_buttons([]))
 
     def test_saved_jobs_are_available_for_telegram_command(self) -> None:

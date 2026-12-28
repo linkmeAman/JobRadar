@@ -25,6 +25,8 @@ MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 TELEGRAM_DOCUMENT_URL = "https://api.telegram.org/bot{token}/sendDocument"
 TELEGRAM_CALLBACK_URL = "https://api.telegram.org/bot{token}/answerCallbackQuery"
 SEND_DELAY_SECONDS = 0.3
+# Telegram refuses more than 4096, where an emoji counts as two.
+MAX_TEXT_LENGTH = 4000
 MAX_SEND_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 1.0
 # Unsent jobs stay pending, so a long pause is left to the next run.
@@ -350,6 +352,8 @@ def send_all(
 def send_text(text: str, *, reply_markup: dict[str, Any] | None = None) -> None:
     """Send one non-job message to the configured Telegram chat."""
     token, chat_id = get_credentials()
+    if len(text) > MAX_TEXT_LENGTH:
+        text = text[: MAX_TEXT_LENGTH - 1] + "…"
     _send_message(
         TELEGRAM_API_URL.format(token=token),
         chat_id,
