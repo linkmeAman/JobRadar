@@ -20,6 +20,8 @@ overview; these documents explain the contracts behind it.
   retention, and recovery.
 - [Web API](web-api.md): endpoints, authentication, request bodies, responses,
   and rate limits.
+- [Automatic applications](auto-apply.md): Greenhouse submission, saved answers,
+  the on/off switch, limits, confirmation, and stop conditions.
 - [Operations](operations.md): installation, scheduling, monitoring, backup,
   recovery, and troubleshooting runbook.
 - [macOS services](macos-services.md): quick reference for restarting,

@@ -8,7 +8,11 @@ runs to completion every 30 minutes under systemd. A small localhost-only UI is
 available for reports and manual triggers; there is no external database or
 Google Sheets integration.
 
-Job Radar never submits an application. The owner always presses Submit.
+Job Radar can apply to suitable Greenhouse jobs by itself using saved answers,
+the resume, and a cover letter. It uses rules, never guesses, and records an
+application only after confirmation. Enable or disable it under
+**Applications > Applied for you**; it starts off. See
+[automatic applications](docs/auto-apply.md) for setup, limits, and stop reasons.
 
 ## Runtime flow
 
@@ -174,8 +178,10 @@ phone: the bottom bar and **More**) opens these views:
 - **All jobs** holds every stored job, with job-state and application-state
   filters, sorting by newest/match/company, and pagination. A row opens the job
   in a panel on the right.
-- **Applications** has six tabs: To finish, Follow up, Waiting for a reply,
-  Interviews, Closed, and Results. An application needs a follow-up on the date
+- **Applications** has seven tabs: To finish, Follow up, Waiting for a reply,
+  Interviews, Closed, Results, and Applied for you. The last controls automatic
+  Greenhouse applications, saves missing answers, and shows results. An
+  application needs a follow-up on the date
   you set, or after 7 days without contact. Results counts applications,
   replies, interviews, and offers, and shows percentages from 10 applications.
 - **Automations** runs saved filters on new jobs: alert, save, prepare, or hide.
@@ -382,8 +388,8 @@ job for any other reason does not count against its company.
 
 ## Application tracking and follow-ups
 
-An `Apply` triage decision creates an evidence packet from the text of the one
-resume file you will use. Every automatic match must be confirmed or downgraded
+For manual applications, an `Apply` triage decision creates an evidence packet
+from the text of the one resume file you will use. Every automatic match must be confirmed or downgraded
 before approval, the introduction may only name confirmed skills, and search
 keywords never count as experience. Review the resume, message, and requirements,
 choose **Approve**, open the posting, send it yourself, then choose **I applied**.
@@ -395,6 +401,13 @@ as a fresh draft for review.
 otherwise Job Radar uses the CV uploaded in the UI, then the first existing
 `resume.paths` entry. The independent worker handles Telegram commands and job
 imports, checks for stalled runs, and records its heartbeat.
+It also checks for automatic applications every 30 seconds when switched on.
+Private details live in `resumes/answers.yaml`; answers saved in the UI live in
+`resumes/saved-answers.json`. Defaults limit automatic applications to ten per
+day, jobs at priority 50+, and jobs no more than three days old. Unknown or
+blocked answers and unsupported or unfinishable forms are skipped and reported;
+uncertain submissions are not sent again. A confirmed submission sends one
+Telegram message. See [the contract](docs/auto-apply.md).
 
 Every Telegram job alert includes a short ID:
 

@@ -25,8 +25,11 @@ mypy job_radar/environment.py job_radar/matcher.py job_radar/resume_profile.py
 pytest -q
 ```
 
-Playwright is in the `dev` extra for `tests/test_web_page.py` only; the runtime
-does not need it. Install its Chromium browser locally before running that test.
+The page tests in `tests/test_web_page.py` use Playwright with intercepted
+requests. Install its Chromium browser locally before running those tests.
+Automatic Greenhouse applications also need the browser runtime used by
+`greenhouse_form.py`; see [automatic applications](auto-apply.md). Keep tests
+offline and mock `auto_apply` in web endpoint tests.
 
 ## Focused tests
 

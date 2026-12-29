@@ -4,6 +4,10 @@ Job Radar is a Python 3.14+ job-search workflow. It combines resume-aligned
 discovery with an independent backend/platform market sample, stores every
 evaluated listing, prioritizes a daily decision queue, prepares local evidence
 packets, and tracks the complete hiring funnel in SQLite.
+When enabled, it also submits suitable Greenhouse applications from saved
+answers, a resume, and a cover letter without an AI model. Confirmation gates
+application recording; unknown answers stop a job. See
+[automatic applications](docs/auto-apply.md).
 
 ## Runtime flow
 
@@ -35,8 +39,11 @@ flowchart LR
     db --> market[market trends and Today queue]
     market --> telegram[daily digest and urgent alerts]
     db --> packet[Resume, message, and evidence review]
-    packet --> owner[Owner approves and submits on the posting]
+    packet --> owner[Manual flow: owner approves and submits]
     owner --> apps[application status]
+    db --> auto[Saved answers and Greenhouse form]
+    auto --> confirmed[Confirmed submission and one Telegram result]
+    confirmed --> apps
     telegram --> apps[Application status and reminders]
     main --> history[scrape_runs and health state]
     main --> backup[nightly SQLite backup]
@@ -61,6 +68,9 @@ application_tracker.py  Telegram commands and follow-up reminders
 application_worker.py    Telegram commands, job imports, run watchdog, heartbeat
 market.py                 market storage, local extraction, triage, and trends
 application_packets.py    truthful evidence packets and approval gate
+auto_apply.py             automatic application selection, controls, and execution
+form_answers.py           validated saved answers and deterministic form matching
+greenhouse_form.py        Greenhouse browser form and confirmation checks
 funnel.py                 stage conversion and cohort analytics
 opportunity.py           freshness and direct-source opportunity ranking
 notifier.py             Telegram Bot API transport and formatting
@@ -139,6 +149,7 @@ after the configured retention period.
 - `application_events`: append-only application transition history;
 - `dedupe_events`: duplicate detections used by metrics;
 - `audit_log`: UI mutation records;
+- `form_runs`: automatic application progress, reasons, and sent answers (schema 17);
 - `schema_version`: migration version;
 - `provider_state`: result state, rate-limit cooldowns, and zero-result streaks;
 - `runtime_state`: search/source cursors, Telegram offset, and reminders;
@@ -211,6 +222,13 @@ and every mutation is recorded in `audit_log`. Job collections use bounded
 server-side search, filters, sorting, and pagination. `/health` reports database
 readiness, the latest run, and degraded providers; `/api/metrics` supports local
 monitoring.
+
+**Applications > Applied for you** switches automatic applications on or off,
+shows missing setup details and unknown questions, and lists outcomes with
+sent answers behind a disclosure. Answer values are excluded from the audit
+log and browser session storage. The application worker checks every 30 seconds;
+default limits are priority 50+, ten per day, and jobs at most three days old.
+Private answers are in `resumes/answers.yaml` and `resumes/saved-answers.json`.
 
 The nightly backup unit writes timestamped SQLite copies to `data/backups` and
 retains the configured number of days. Monitoring tracks each provider's

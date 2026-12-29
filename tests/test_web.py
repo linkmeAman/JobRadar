@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -18,6 +19,7 @@ from urllib.request import Request, urlopen
 import pandas as pd
 from fpdf import FPDF
 
+import job_radar
 from job_radar import (
     application_packets,
     dedupe,
@@ -35,13 +37,22 @@ class ImmediateExecutor:
 
 
 def offline_get(path, headers=None):
-    request = f"GET {path} HTTP/1.1\r\nHost: localhost\r\n"
-    request += "".join(f"{key}: {value}\r\n" for key, value in (headers or {}).items())
+    return offline_request(path, headers)
+
+
+def offline_request(path, headers=None, *, method="GET", body=b""):
+    request = f"{method} {path} HTTP/1.1\r\n"
+    fields = {"Host": "localhost", "Content-Length": str(len(body)), **(headers or {})}
+    request += "".join(f"{key}: {value}\r\n" for key, value in fields.items())
     connection = Mock()
-    connection.makefile.return_value = io.BytesIO((request + "\r\n").encode())
+    connection.makefile.return_value = io.BytesIO(
+        (request + "\r\n").encode() + body
+    )
     output = io.BytesIO()
     connection.sendall.side_effect = output.write
-    server.RequestHandler(connection, ("127.0.0.1", 0), object())
+    server.RequestHandler(
+        connection, ("127.0.0.1", 0), SimpleNamespace(allowed_hosts={"localhost"})
+    )
     connection.makefile.return_value = io.BytesIO(output.getvalue())
     response = http.client.HTTPResponse(connection)
     response.begin()
@@ -95,6 +106,121 @@ class WebStateTests(unittest.TestCase):
         self.assertEqual(server.summary()["active"], 0)
         self.assertEqual(server.summary()["pending"], 0)
         self.assertEqual(server.jobs(status="inactive")[0]["status"], "inactive")
+
+    def test_auto_apply_routes_and_audit_omit_answer_values(self) -> None:
+        core = Mock()
+        overview = {"on": False, "problems": [], "runs": [], "questions": []}
+        core.overview.return_value = overview
+        config = {"auto_apply": {"minimum_priority": 50}}
+        with (
+            patch.object(job_radar, "auto_apply", core, create=True),
+            patch.object(server.main, "load_config", return_value=config),
+        ):
+            response = offline_get("/api/auto-apply")
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(json.load(response), overview)
+            core.overview.assert_called_once_with(config)
+            for on in (True, False):
+                response = offline_request(
+                    "/api/auto-apply", method="POST",
+                    body=json.dumps({"on": on}).encode(),
+                )
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response), {"ok": True})
+                core.turn.assert_called_with(config, on)
+            for value in ("asha@example.com", ["One", "Two"], False):
+                response = offline_request(
+                    "/api/auto-apply/answers", method="POST",
+                    body=json.dumps({"question_id": "q1", "value": value}).encode(),
+                )
+                self.assertEqual(response.status, 200)
+                response.read()
+                core.save_answer.assert_called_with(config, "q1", value)
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            rows = connection.execute(
+                "SELECT action, details FROM audit_log ORDER BY rowid"
+            ).fetchall()
+        self.assertEqual(rows, [
+            ("auto_apply_turned", '{"on": true}'),
+            ("auto_apply_turned", '{"on": false}'),
+            *[("auto_apply_answer_saved", '{"question_id": "q1"}')] * 3,
+        ])
+
+    def test_auto_apply_rejects_bad_bodies_and_core_value_errors(self) -> None:
+        core = Mock()
+        with (
+            patch.object(job_radar, "auto_apply", core, create=True),
+            patch.object(server.main, "load_config", return_value={}),
+            patch.object(server, "_audit") as audit,
+        ):
+            invalid = [
+                ("/api/auto-apply", body) for body in
+                ({}, {"on": 1}, {"on": "true"}, {"on": True, "extra": 1})
+            ] + [
+                ("/api/auto-apply/answers", body) for body in
+                ({}, {"question_id": "q1"}, {"question_id": 1, "value": "yes"},
+                 {"question_id": "", "value": "yes"},
+                 {"question_id": "q1", "value": None},
+                 {"question_id": "q1", "value": 1},
+                 {"question_id": "q1", "value": [True]},
+                 {"question_id": "q1", "value": {}, "extra": 1})
+            ]
+            for path, body in invalid:
+                with self.subTest(path=path, body=body):
+                    response = offline_request(
+                        path, method="POST", body=json.dumps(body).encode()
+                    )
+                    self.assertEqual(response.status, 400)
+                    self.assertIn("error", json.load(response))
+            core.assert_not_called()
+            core.turn.assert_not_called()
+            core.save_answer.assert_not_called()
+            for path, payload, function in (
+                ("/api/auto-apply", {"on": True}, core.turn),
+                ("/api/auto-apply/answers",
+                 {"question_id": "unknown", "value": "yes"}, core.save_answer),
+                ("/api/auto-apply", None, core.overview),
+            ):
+                function.side_effect = ValueError("Missing required details")
+                response = offline_request(
+                    path, method="GET" if payload is None else "POST",
+                    body=b"" if payload is None else json.dumps(payload).encode(),
+                )
+                self.assertEqual(response.status, 400)
+                self.assertEqual(json.load(response), {
+                    "error": "Missing required details",
+                })
+            audit.assert_not_called()
+
+    def test_auto_apply_guards_and_body_limit_run_before_core(self) -> None:
+        core = Mock()
+        with (
+            patch.object(job_radar, "auto_apply", core, create=True),
+            patch.object(server.main, "load_config") as load_config,
+            patch.object(server, "_audit") as audit,
+            patch.dict(os.environ, {"JOB_RADAR_UI_TOKEN": "example-token"}),
+        ):
+            auth = {"Authorization": "Bearer example-token"}
+            for path, method, body in (
+                ("/api/auto-apply", "GET", b""),
+                ("/api/auto-apply", "POST", b'{"on":true}'),
+                ("/api/auto-apply/answers", "POST",
+                 b'{"question_id":"q1","value":"Asha Example"}'),
+            ):
+                cases = [({}, 401), ({**auth, "Host": "evil.test"}, 403)]
+                if method == "POST":
+                    cases += [({**auth, "Origin": "https://evil.test"}, 403),
+                              ({**auth, "Content-Length": "10001"}, 400)]
+                for headers, expected in cases:
+                    response = offline_request(
+                        path, headers, method=method, body=body
+                    )
+                    self.assertEqual(response.status, expected)
+                    response.read()
+            load_config.assert_not_called()
+            self.assertEqual(core.mock_calls, [])
+            audit.assert_not_called()
 
     def test_trigger_history_records_successful_ui_run(self) -> None:
         with patch(
@@ -338,7 +464,8 @@ class WebStateTests(unittest.TestCase):
             "/api/filter-options", "/api/automations/preview", "/api/job-imports",
         ):
             self.assertIn(endpoint, html)
-        self.assertIn("Automations never submit an application", html)
+        self.assertIn("Applied for you", html)
+        self.assertIn("/api/auto-apply", html)
 
     def test_static_ui_loads_nothing_from_outside(self) -> None:
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")

@@ -169,6 +169,11 @@
     .tabs button:hover { color:var(--ink); }
     .tabs button[aria-selected=true] { border-bottom-color:var(--accent); color:var(--deep); font-weight:600; }
     .tabs button:focus-visible { outline-offset:-3px; }
+    .auto-apply { overflow-wrap:anywhere; }
+    .auto-apply form { margin-bottom:16px; }
+    .auto-apply fieldset { min-width:0; margin:0; }
+    .auto-apply input:not([type=checkbox]), .auto-apply textarea, .auto-apply select { display:block; width:100%; margin:8px 0; }
+    .auto-apply .checks p { white-space:pre-wrap; }
     .tabs .n { margin-left:4px; font-variant-numeric:tabular-nums; }
     .dot { display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:#d9730d; }
     .flush { padding:0; }
@@ -488,7 +493,7 @@
       </section>
 
       <section id="automationsView" hidden>
-        <div class="page-head"><h1>Automations</h1><p>Automations never submit an application. You review and send it.</p></div>
+        <div class="page-head"><h1>Automations</h1><p>These rules alert, save, prepare, or hide jobs. Automatic applications are in Applications > Applied for you.</p></div>
         <div class="tabs" id="automationsTabs" role="tablist" aria-label="Automations"></div>
         <form class="panel builder" id="ruleForm" data-part="edit" role="tabpanel" aria-labelledby="tab-edit" novalidate>
           <div class="line"><h2 id="ruleHeading">New automation rule</h2><span class="muted">Runs on new jobs after each search</span></div>
@@ -750,7 +755,7 @@
     function setTab(tab) { state.tab = tab; state.page = 1; writeAddress(); place = places.at[shown] || null; render(); place = null; }
     function openTab(view, tab) { if (state.view === view) setTab(tab); else { places.seen[view] = `#${view}?tab=${tab}`; setView(view); } }
     const tabNames = {
-      applications:{ finish:'To finish', follow:'Follow up', waiting:'Waiting for a reply', interviews:'Interviews', closed:'Closed', results:'Results' },
+      applications:{ finish:'To finish', follow:'Follow up', waiting:'Waiting for a reply', interviews:'Interviews', closed:'Closed', results:'Results', auto:'Applied for you' },
       automations:{ rules:'Your rules', edit:'New rule' },
       documents:{ reads:'What it reads', files:'Files and keywords' },
       history:{ sources:'Sources', runs:'Search runs' },
@@ -796,6 +801,7 @@
       let size = 0;
       const answers = [];
       for (const [path, answer] of [...kept].reverse()) {
+        if (path === '/api/auto-apply') continue;
         // Post texts are long and are asked for again.
         const text = `${JSON.stringify(path)}:${JSON.stringify(answer, (key, value) => ['description','text'].includes(key) ? undefined : value)}`;
         if (size + text.length < 1e6) { size += text.length; answers.unshift(text); }
@@ -1146,6 +1152,7 @@
     const hints = {
       finish:'Saved or prepared, but not sent yet.', follow:'No contact for 7 days, or the date you set has come. A short message helps.', waiting:'Sent. Nothing to do yet.',
       interviews:'Talks in progress, and offers.', closed:'Rejected, withdrawn or never answered.', results:'What your applications led to.',
+      auto:'Greenhouse applications sent from your saved answers, resume, and cover letter.',
     };
     const nothing = {
       finish:'Nothing to finish. Jobs you save or prepare wait here until you apply.', follow:'Nobody to write to today.',
@@ -1207,19 +1214,53 @@
       const weeks = [...all.cohorts || []].reverse().filter(item => item.week !== 'unknown').slice(0, 12);
       return `<div class="cards">${[['Applied', all.applications], ['Replies', all.replies], ['Interviews', all.screens], ['Offers', all.offers]].map(([label, value], index) => `<div class="card"><span>${label}</span><strong>${esc(value)}${index ? share(value, all.applications) : ''}</strong></div>`).join('')}</div><h2>Which source gets replies</h2>${table(['Source','Applied','Replies'], rows(Object.entries(bySource).map(([name, sums]) => [name, ...sums]).sort((a, b) => b[1] - a[1])))}<h2>Week by week</h2>${table(['Week of','Applied','Replies'], rows(weeks.map(item => [new Date(`${item.week}T00:00`).toLocaleDateString([], { dateStyle:'medium' }), item.applications, item.replies])))}`;
     }
+    const autoDrafts = new Map(), autoSaving = new Set();
+    function autoAnswerValue(form) {
+      const field = form.elements.answer;
+      return field.type === 'checkbox' ? field.checked : field.multiple ? [...field.selectedOptions].map(option => option.value) : field.value;
+    }
+    function autoQuestionHtml(question) {
+      const id = `auto-answer-${esc(encodeURIComponent(question.question_id))}`, value = autoDrafts.get(question.question_id), options = question.options || [];
+      const common = `id="${id}" name="answer" aria-describedby="${id}-jobs"`;
+      let input;
+      if (question.kind === 'checkbox') input = `<input ${common} type="checkbox" ${value === true ? 'checked' : ''}>`;
+      else if (question.kind === 'textarea') input = `<textarea ${common} rows="3" required>${esc(value || '')}</textarea>`;
+      else if (['select','multiselect'].includes(question.kind)) input = `<select ${common} ${question.kind === 'multiselect' ? 'multiple' : ''} required>${question.kind === 'select' ? `<option value="" disabled ${value == null ? 'selected' : ''}>Choose an answer</option>` : ''}${options.map(option => `<option value="${esc(option)}" ${Array.isArray(value) ? value.includes(option) ? 'selected' : '' : value === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>`;
+      else if (question.kind === 'text') input = `<input ${common} type="text" value="${esc(value || '')}" required>`;
+      else return `<p>${esc(question.label)}: this question cannot be saved here.</p>`;
+      const count = Array.isArray(question.jobs) ? question.jobs.length : Number(question.jobs) || 0;
+      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}><label for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${count} ${count === 1 ? 'job needs' : 'jobs need'} this answer.</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
+    }
+    function autoApplyHtml() {
+      const { on, problems = [], questions = [], runs = [] } = state.autoApply || {};
+      const status = problems.length ? `${on ? 'On, but cannot apply' : 'Cannot switch on'}: ${problems.join(' ')}` : on ? 'On. Suitable Greenhouse jobs are applied to automatically.' : 'Off. Switch on to apply to suitable Greenhouse jobs.';
+      const words = { confirmed:'Sent', skipped:'Skipped', unsure:'Not sure' };
+      return `<div class="auto-apply"><div class="toolbar"><button role="switch" aria-checked="${Boolean(on)}" aria-describedby="autoApplyState" aria-label="Apply automatically" data-action="auto-toggle" ${autoSaving.has('toggle') || !on && problems.length ? 'disabled' : ''}>${on ? 'On' : 'Off'}</button></div><p id="autoApplyState">${esc(status)}</p><h2>Questions to answer</h2>${questions.length ? questions.map(autoQuestionHtml).join('') : '<p class="muted">No questions to answer.</p>'}<h2>Results</h2>${runs.length ? `<ul class="rows">${runs.map(run => `<li><strong>${esc(run.title || 'Untitled role')}</strong> <span class="muted">· ${esc(run.company || 'Unknown company')}</span><p><span class="chip ${run.status === 'confirmed' ? 'good' : run.status === 'unsure' ? 'warn' : ''}">${words[run.status] || 'Working'}</span> ${esc(run.reason)} <time datetime="${esc(run.updated_at)}">${esc(dateText(run.updated_at))}</time></p>${run.sent?.length ? `<details class="checks" id="auto-sent-${esc(encodeURIComponent(run.job_id))}"><summary>Sent answers</summary>${run.sent.map(item => `<p><strong>${esc(item.label)}</strong><br>${esc(item.value)}</p>`).join('')}</details>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No applications tried yet.</p>'}</div>`;
+    }
+    async function saveAutoApply(path, body, key) {
+      if (autoSaving.has(key)) return;
+      autoSaving.add(key); renderApplications();
+      try {
+        await api(path, { method:'POST', body:JSON.stringify(body) });
+        if (key !== 'toggle') autoDrafts.delete(key);
+        message(key === 'toggle' ? body.on ? 'Automatic applications are on.' : 'Automatic applications are off.' : 'Answer saved.');
+        await refresh(true);
+      } catch (error) { message(error.message, true); }
+      finally { autoSaving.delete(key); if (state.view === 'applications') renderApplications(); }
+    }
     function renderApplications() {
       const lists = applicationLists(), ready = state.loaded.applications, todo = state.loaded.todo;
       if (!(state.start && state.settled) && ready && (lists.follow.length || todo)) state.start = lists.follow.length ? 'follow' : lists.finish.length ? 'finish' : 'waiting';
       const tab = tabNow(), counts = ready ? Object.fromEntries(['follow','waiting','interviews','closed'].map(name => [name, lists[name].length])) : {};
       if (state.loaded.todo) counts.finish = lists.finish.length + lists.hidden;
       drawTabs($('applicationsTabs'), tabNames.applications, tab, 'tab', counts);
-      const more = tab === 'finish' ? lists.hidden && `Showing the newest ${lists.finish.length}.` : tab !== 'results' && state.applicationsTotal > state.applications.length && `Counted from the newest ${state.applications.length} of ${state.applicationsTotal} applications.`;
+      const more = tab === 'finish' ? lists.hidden && `Showing the newest ${lists.finish.length}.` : !['results','auto'].includes(tab) && state.applicationsTotal > state.applications.length && `Counted from the newest ${state.applications.length} of ${state.applicationsTotal} applications.`;
       $('applicationsHint').textContent = [hints[tab], more].filter(Boolean).join(' ');
       $('applicationsPanel').setAttribute('aria-labelledby', `tab-${tab}`);
-      $('applicationsPanel').classList.toggle('flush', tab !== 'results');
+      $('applicationsPanel').classList.toggle('flush', !['results','auto'].includes(tab));
       const page = paginate(lists[tab] || [], state.page);
       state.pages = page.pages;
-      draw('applicationsTable', { finish:'todo', results:'funnel' }[tab] || 'applications', () => tab === 'results' ? resultsHtml() : page.rows.length ? `<ul class="rows">${tab === 'follow' ? silentHtml(lists.follow.filter(silent).length) : ''}${page.rows.map(tab === 'finish' ? finishRow : trackedRow).join('')}</ul>` : `<div class="empty">${nothing[tab]}</div>`);
+      draw('applicationsTable', { finish:'todo', results:'funnel', auto:'autoApply' }[tab] || 'applications', () => tab === 'auto' ? autoApplyHtml() : tab === 'results' ? resultsHtml() : page.rows.length ? `<ul class="rows">${tab === 'follow' ? silentHtml(lists.follow.filter(silent).length) : ''}${page.rows.map(tab === 'finish' ? finishRow : trackedRow).join('')}</ul>` : `<div class="empty">${nothing[tab]}</div>`);
       if (page.pages > 1) pager('applicationsPager', page.page, page.pages, lists[tab].length); else put($('applicationsPager'), '');
     }
     function renderProfile() {
@@ -1237,7 +1278,7 @@
     const parts = {
       inbox: () => [['today', todayPath()], ['unfinished', '/api/unfinished']],
       jobs: () => [['page', jobsPath()]],
-      applications: () => [['applications', '/api/jobs?limit=250&application_status=tracked'], ['todo', '/api/unfinished?limit=50'], ['funnel', '/api/applications/funnel']],
+      applications: () => [['applications', '/api/jobs?limit=250&application_status=tracked'], ['todo', '/api/unfinished?limit=50'], ['funnel', '/api/applications/funnel'], ['autoApply', '/api/auto-apply']],
       automations: () => [['automations', '/api/automations']],
       add: () => [['imports', '/api/job-imports']],
       market: () => [['market', marketPath()]],
@@ -1735,11 +1776,19 @@
       const wasReading = document.body.classList.contains('reading'); openAddress(); if (wasReading && !document.body.classList.contains('reading')) { const row = document.querySelector('.job-row[aria-current=true]'); row?.focus(); row?.scrollIntoView({ block:'nearest' }); }
     });
     $('runButton').addEventListener('click',runScraper); $('refreshButton').addEventListener('click',()=>{delete askedAt['/health'];refresh();}); $('uploadForm').addEventListener('submit',uploadDocument);
+    $('applicationsTable').addEventListener('input', event => { const form = event.target.closest('form[data-auto-question]'); if (form) autoDrafts.set(form.dataset.autoQuestion, autoAnswerValue(form)); });
+    $('applicationsTable').addEventListener('submit', event => {
+      const form = event.target.closest('form[data-auto-question]');
+      if (!form) return;
+      event.preventDefault();
+      saveAutoApply('/api/auto-apply/answers', { question_id:form.dataset.autoQuestion, value:autoAnswerValue(form) }, form.dataset.autoQuestion);
+    });
     // What each button does, by its data-action.
     const actions = {
       select:({ id }) => selectJob(id),
       back:() => { if (history.state?.reading) history.back(); else { state.job = null; writeAddress('replaceState'); setReading(false); } },
       refresh:() => refresh(),
+      'auto-toggle':() => saveAutoApply('/api/auto-apply', { on:!state.autoApply.on }, 'toggle'),
       details:({ id }) => openPanel({ job:id }),
       tab:({ tab }) => setTab(tab),
       part:({ tab }) => setPart(tab),

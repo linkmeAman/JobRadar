@@ -6,7 +6,7 @@ user that owns the project; `sudo` is not required.
 | Label | Role | Healthy idle state |
 |---|---|---|
 | `com.job-radar.ui` | Local web UI on port 8765 | `state = running` |
-| `com.job-radar.application-worker` | Telegram commands, job imports, and run watchdog | `state = running` |
+| `com.job-radar.application-worker` | Telegram commands, job imports, run watchdog, and enabled automatic applications | `state = running` |
 | `com.job-radar.scraper` | Scheduled job scraper | `state = not running`, last exit code `0` |
 
 ## Restart all services
