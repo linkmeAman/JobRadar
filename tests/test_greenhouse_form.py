@@ -79,6 +79,103 @@ class FormUrlTests(unittest.TestCase):
 
 
 class SubmitTests(unittest.TestCase):
+    def test_required_country_without_a_phone_answer(self) -> None:
+        page = mock.MagicMock()
+        country = {"key": "country", "label": "Country", "kind": "select",
+                   "required": True, "value": ""}
+        fields = [country, {"key": "phone", "label": "Phone", "kind": "text",
+                            "required": False, "value": ""}]
+        with mock.patch.object(
+            greenhouse_form, "_options", return_value=("India +91",)
+        ):
+            resolve = mock.Mock(side_effect=lambda question: (
+                Answer("India +91", "test") if question.key == "country" else None
+            ))
+            self.assertEqual(
+                greenhouse_form._answers(page, fields, resolve),
+                {"country": "India +91"},
+            )
+            with self.assertRaises(greenhouse_form.Skip) as stopped:
+                greenhouse_form._answers(page, fields, lambda question: None)
+            self.assertEqual([q.key for q in stopped.exception.unanswered], ["country"])
+        for expected in ({}, {"phone": "+919812345678"}, {"country": ""}):
+            with self.subTest(expected=expected):
+                fields[1]["value"] = expected.get("phone", "")
+                with (
+                    mock.patch.object(greenhouse_form, "_fields", return_value=fields),
+                    self.assertRaisesRegex(greenhouse_form.Skip, "Country"),
+                ):
+                    greenhouse_form._check_entries(
+                        page, {field["key"]: field for field in fields},
+                        expected,
+                    )
+
+    def test_embed_confirmation_urls_require_the_same_job_or_no_id(self) -> None:
+        start = "https://boards.greenhouse.io/embed/job_app?for=example&token=123"
+        cases = [
+            ("/embed/job_app/confirmation", "confirmed"),
+            ("/embed/job_app/confirmation?for=example", "confirmed"),
+            ("/embed/job_app/confirmation?token=123", "confirmed"),
+            ("/example/jobs/123/confirmation", "confirmed"),
+            ("/embed/job_app/confirmation?token=456", "unsure"),
+            ("/embed/job_app/confirmation?gh_jid=456", "unsure"),
+            ("/embed/job_app/confirmation?token=invalid", "unsure"),
+            ("/embed/job_app/confirmation?token=", "unsure"),
+            ("/example/jobs/456/confirmation", "unsure"),
+            ("/example/jobs/confirmation", "unsure"),
+            ("/other/jobs/123/confirmation", "unsure"),
+        ]
+        urls = [(f"https://boards.greenhouse.io{path}", status)
+                for path, status in cases]
+        urls += [
+            ("https://job-boards.eu.greenhouse.io/example/jobs/123/confirmation",
+             "confirmed"),
+            ("http://boards.greenhouse.io/embed/job_app/confirmation", "unsure"),
+            ("https://example.com/embed/job_app/confirmation", "unsure"),
+        ]
+        for url, status in urls:
+            with self.subTest(url=url):
+                page = mock.MagicMock(url=url)
+                page.locator.return_value.count.return_value = 0
+                with mock.patch.object(
+                    greenhouse_form.time, "monotonic", side_effect=[0, 0, 121]
+                ):
+                    result = greenhouse_form._outcome(page, start, code_sent=True)
+                self.assertEqual(result.status, status)
+
+    def test_lookup_preserves_plus_and_hash_in_names(self) -> None:
+        cases = [
+            ("discipline--0", "C++", ("C",), None),
+            ("discipline--0", "C#", ("C",), None),
+            ("discipline--0", "C++", ("C", "C++", "C#"), "C++"),
+            ("discipline--0", "C#", ("C", "C++", "C#"), "C#"),
+            ("school--0", "Example-University", ("Example University",),
+             "Example University"),
+            ("candidate-location", "Pune, India", ("Pune, Maharashtra, India",),
+             "Pune, Maharashtra, India"),
+        ]
+        for key, wanted, texts, expected in cases:
+            with self.subTest(key=key, wanted=wanted, texts=texts):
+                page = mock.MagicMock()
+                options = mock.MagicMock()
+                options.all_inner_texts.return_value = texts
+                with (
+                    mock.patch.object(greenhouse_form, "_menu", return_value=options),
+                    mock.patch.object(
+                        greenhouse_form.time, "monotonic", side_effect=[0, 0, 16]
+                    ),
+                ):
+                    result = greenhouse_form._look_up(
+                        page, {"key": key, "label": "Subject", "required": False},
+                        wanted,
+                    )
+                self.assertEqual(result, expected)
+                if expected is None:
+                    options.nth.assert_not_called()
+                else:
+                    options.nth.assert_called_once_with(texts.index(expected))
+                    options.nth.return_value.click.assert_called_once_with()
+
     def test_page_address_is_checked_on_open_and_confirmation(self) -> None:
         for url in (
             URL.replace("https:", "http:"),

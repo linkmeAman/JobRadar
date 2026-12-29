@@ -277,7 +277,9 @@ def _screenshot(page: Page, path: Path) -> None:
 
 def _plain(text: str) -> str:
     folded = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(character for character in folded if character.isalnum())
+    return "".join(
+        character for character in folded if character.isalnum() or character in "+#"
+    )
 
 
 def _form(page: Page) -> Locator:
@@ -397,7 +399,7 @@ def _answers(
         if field["kind"] in ("file", "unknown"):
             continue
         if key == "country" and has_phone:
-            if str(answers.get("phone", "+")).startswith("+"):
+            if str(answers.get("phone", "")).startswith("+"):
                 continue
         question = Question(
             key, field["label"], field["kind"], field["required"], _options(page, field)
@@ -558,7 +560,7 @@ def _check_entries(
             same = not shown or "phone" in expected
         else:
             same = shown == expected.get(key, shown if not shown else None)
-        if not same:
+        if not same or (key == "country" and field["required"] and not shown):
             raise Skip(f"the form did not keep the answer to: {field['label']}")
 
 
@@ -619,14 +621,28 @@ def _submit(page: Page, email_code: Callable[[], str | None]) -> Result:
 def _outcome(page: Page, start: str, *, code_sent: bool) -> Result | None:
     """Wait for the site's reaction; None means it asks for the emailed code."""
     path = urlsplit(start).path.rstrip("/").casefold() + "/confirmation"
+    paths = {path}
+    embedded = path == "/embed/job_app/confirmation"
+    if embedded:
+        board = parse_qs(urlsplit(start).query).get("for", [""])[0]
+        if re.fullmatch(r"[A-Za-z0-9_-]+", board):
+            paths.add(f"/{board}/jobs/{_job_id(start)}/confirmation".casefold())
     deadline = time.monotonic() + _RESULT_SECONDS
     while time.monotonic() < deadline:
         if not _trusted_url(page.url):
             return Result("unsure", "the page left the application form")
         now = urlsplit(page.url)
         if (
-            now.path.rstrip("/").casefold() == path
-            and _job_id(page.url) == _job_id(start)
+            now.path.rstrip("/").casefold() in paths
+            and (
+                _job_id(page.url) == _job_id(start)
+                or (
+                    embedded
+                    and now.path.rstrip("/").casefold() == path
+                    and not {"token", "gh_jid"}
+                    & parse_qs(now.query, keep_blank_values=True).keys()
+                )
+            )
         ):
             return Result("confirmed")
         try:
