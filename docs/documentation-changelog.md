@@ -10,6 +10,8 @@ changes should also be recorded in normal version-control history.
 - Added the [automatic application contract](auto-apply.md): controls, private
   files, default limits, unknown questions, confirmed outcomes, safe retries,
   and duplicate prevention. Documented schema 17 and `form_runs`.
+- Documented letters by role, the `{skills}` placeholder, and
+  `python -m job_radar.auto_apply --check`.
 - Documented the three protected API routes and **Applied for you** tab,
   including typed answer validation and audit/session-storage privacy.
 - Dash verification uses offline mocked API tests; browser checks require an

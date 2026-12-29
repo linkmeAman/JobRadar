@@ -1625,3 +1625,60 @@ def test_more_work_permission_wordings(answers, label, expected):
 )
 def test_job_city_is_read_only_when_there_is_one(text, city):
     assert forms._job_city({"city": text}) == city
+
+
+LETTERS = [
+    {"for": ["payments", "fintech"], "text": "Payments letter for {company}."},
+    {
+        "for": ["ai", "llm", "rag"],
+        "text": "AI letter for {role}.\n\nYou ask for {skills}.\n\nAsha",
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "job,expected",
+    [
+        ({"title": "Backend Engineer, Payments"}, "Payments letter for Example Labs."),
+        ({"title": "AI Engineer"}, "AI letter for AI Engineer.\n\nAsha"),
+        ({"description": "You will build AI, LLM and RAG features."},
+         "AI letter for Backend Engineer.\n\nYou ask for RAG.\n\nAsha"),
+        ({"description": "We email customers. Some AI or LLM use."}, "Default letter."),
+        ({"title": "Maintenance Engineer"}, "Default letter."),
+        ({"title": "AI Engineer | Remote | Full-time",
+          "description": "Python, golang and Postgres. Kafka. Ready to go live."},
+         "AI letter for AI Engineer.\n\nYou ask for Python, Go, and PostgreSQL."
+         "\n\nAsha"),
+        ({"title": "AI Engineer", "description": "Ready to go live."},
+         "AI letter for AI Engineer.\n\nAsha"),
+    ],
+)
+def test_cover_letter_fits_the_role_and_names_only_own_skills(
+    paths, details, job, expected
+):
+    details["cover_letter"] = "Default letter."
+    details["cover_letters"] = LETTERS
+    details["skills"] = ["Python", "Go", "PostgreSQL", "RAG"]
+    answers = write_answers(paths, details)
+    assert forms.cover_letter(answers, {**JOB, **job}) == expected
+    q = forms.Question("id", "Cover letter", "textarea", False)
+    assert forms.answer(q, answers, {**JOB, **job}).value == expected
+
+
+@pytest.mark.parametrize(
+    "letters",
+    ["text", [{"text": "Hello"}], [{"for": [], "text": "Hello"}],
+     [{"for": ["ai"], "text": "Hello {name}"}], [{"for": "ai", "text": "Hello"}]],
+)
+def test_cover_letters_are_validated(paths, details, letters):
+    details["cover_letters"] = letters
+    with pytest.raises(forms.AnswersError, match="cover letters"):
+        write_answers(paths, details)
+
+
+def test_skill_years_accept_other_spellings(paths, details):
+    details["skill_years"] = {"PostgreSQL": 1.5}
+    answers = write_answers(paths, details)
+    q = forms.Question("id", "How many years of Postgres experience do you have?",
+                       "text", True)
+    assert forms.answer(q, answers, JOB).value == "1.5"

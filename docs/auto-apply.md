@@ -20,6 +20,20 @@ eligible Greenhouse jobs within the configured priority, age, and daily limits
 are candidates. Defaults are priority **50+**, at most **10 per day**, and at
 most **3 days old**. See [configuration](configuration.md#auto_apply).
 
+Letters can differ by role: see `skills`, `cover_letter` and `cover_letters` in the
+example file. Fixed rules pick the letter; no text is generated.
+
+### Health check
+
+```bash
+.venv/bin/python -m job_radar.auto_apply --check
+```
+
+It prints one line per check (switch, answers, resume, Chrome, mailbox, worker, last 7
+days, stuck or uncertain jobs) and exits with 1 when something needs attention. It
+changes nothing, applies to nothing and prints no personal answers. It works on its
+own; a person or any other tool can read the output.
+
 ## What is sent and kept
 
 The employer receives the saved contact/profile details and exact answers

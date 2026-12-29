@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, time, timedelta, timezone
@@ -837,6 +838,83 @@ def maybe_start(config) -> None:
         logging.error("auto_apply_start=failed error=%s", type(exc).__name__)
 
 
+def _chrome_starts() -> bool:
+    from playwright.sync_api import Error, sync_playwright
+
+    try:
+        with sync_playwright() as playwright:
+            playwright.chromium.launch(channel="chrome", headless=True).close()
+        return True
+    except (Error, OSError):
+        return False
+
+
+def _mail_codes_work(config) -> str:
+    """Empty when the emailed Greenhouse code can be read, else what is wrong."""
+    from .sources import mail_alerts
+
+    user = os.environ.get("JOB_RADAR_SMTP_USER", "").strip().casefold()
+    if user != str(_answers(config).values.get("email") or "").casefold():
+        return "the mailbox is not the email address used in applications"
+    try:
+        with mail_alerts._mailbox(10) as (_mailbox, host, _state):
+            if host.strip().lower().rstrip(".") != mail_alerts.DEFAULT_HOST:
+                return "codes are read from Gmail only"
+    except Exception as exc:
+        return f"the mailbox did not open ({type(exc).__name__})"
+    return ""
+
+
+def check(config) -> list[tuple[bool, str]]:
+    """Read-only health report without personal answers: (is fine, sentence)."""
+    from .main import worker_heartbeat_path
+
+    report = [(True, f"Switch is {'on' if _on() else 'off'}")]
+    problems = _problems(config)
+    report += [(False, problem) for problem in problems] or [
+        (True, "Answers file is complete")
+    ]
+    resume = "" if problems else _answers(config).resume_path or ""
+    if resume:
+        found = Path(resume).expanduser().is_file()
+        report.append((found, f"Resume file is {'there' if found else 'missing'}"))
+    chrome = _chrome_starts()
+    report.append((chrome, f"Chrome {'starts' if chrome else 'does not start'}"))
+    if not problems:
+        mail = _mail_codes_work(config)
+        report.append((not mail, f"Emailed codes: {mail or 'mailbox opens'}"))
+    try:
+        age = _now().timestamp() - worker_heartbeat_path().stat().st_mtime
+        # One round can include a slow Telegram request.
+        report.append((age < 300, f"Worker was last active {age / 60:.0f} min ago"))
+    except OSError:
+        report.append((False, "Worker has never run"))
+    cutoff = (_now() - timedelta(days=7)).isoformat()
+    rows = _read_runs(
+        "SELECT f.status,f.reason,f.updated_at,m.company,m.title FROM form_runs f "
+        "LEFT JOIN market_jobs m USING(job_id) "
+        "WHERE julianday(f.updated_at)>=julianday(?) ORDER BY f.updated_at DESC",
+        (cutoff,),
+    )
+    counts = Counter(row["status"] for row in rows)
+    shown = ", ".join(f"{name} {count}" for name, count in sorted(counts.items()))
+    report.append((True, f"Last 7 days: {shown or 'no applications tried'}"))
+    stuck = (_now() - timedelta(seconds=2 * _JOB_SECONDS)).isoformat()
+    for row in rows:
+        job = f"{row['company']} - {row['title']} ({row['updated_at'][:16]})"
+        if row["status"] == "unsure":
+            report.append((False, f"Not sure it was sent: {job}: {row['reason']}"))
+        elif row["status"] in {"filling", "sending"} and row["updated_at"] < stuck:
+            report.append((False, f"Stuck while {row['status']}: {job}"))
+    reasons = Counter(row["reason"] for row in rows if row["status"] == "skipped")
+    report += [
+        (True, f"Skipped {count}: {reason}") for reason, count in reasons.most_common(5)
+    ]
+    if not problems and dedupe.DATABASE_PATH.exists():
+        report.append((True, f"Jobs ready to apply now: {len(due(config))}"))
+    return report
+
+
 def main() -> None:
     from . import environment
     from .main import load_config
@@ -844,6 +922,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
         environment.load_env_file()
+        if sys.argv[1:] == ["--check"]:
+            report = check(load_config())
+            for fine, sentence in report:
+                print("ok      " if fine else "PROBLEM ", sentence)
+            raise SystemExit(0 if all(fine for fine, _ in report) else 1)
         run(load_config())
     except Exception as exc:
         logging.error("auto_apply=failed error=%s", type(exc).__name__)

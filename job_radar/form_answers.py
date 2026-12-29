@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 
 from .dedupe import normalize_company
+from .skills import canonical_term, display_name, find_terms
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ _LISTS = {
     "past_employers",
     "relatives_at",
     "never_apply",
+    "skills",
 }
 _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
     "serving_notice_period",
@@ -118,6 +120,7 @@ _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
     "past_employers",
     "relatives_at",
     "never_apply",
+    "skills",
 }
 _REQUIRED.add("skill_years")
 _KINDS = {"text", "textarea", "select", "multiselect", "checkbox"}
@@ -152,7 +155,7 @@ def _empty(value: Any) -> bool:
 
 
 def _valid_template(value: str) -> bool:
-    return not re.search(r"[{}]", value.replace("{company}", "").replace("{role}", ""))
+    return not re.search(r"[{}]", re.sub(r"\{(?:company|role|skills)\}", "", value))
 
 
 def _valid_field(key: str, value: Any) -> bool:
@@ -175,6 +178,18 @@ def _valid_field(key: str, value: Any) -> bool:
     if key in _LISTS:
         return isinstance(value, (list, tuple)) and all(
             isinstance(item, str) and item.strip() for item in value
+        )
+    if key == "cover_letters":
+        return isinstance(value, (list, tuple)) and all(
+            isinstance(item, Mapping)
+            and item.keys() == {"for", "text"}
+            and isinstance(item["for"], (list, tuple))
+            and item["for"]
+            and all(isinstance(word, str) and _normalise(word) for word in item["for"])
+            and isinstance(item["text"], str)
+            and item["text"].strip()
+            and _valid_template(item["text"])
+            for item in value
         )
     if key == "skill_years":
         return isinstance(value, Mapping) and all(
@@ -314,7 +329,7 @@ def load(path: Path, saved_path: Path) -> Answers:
         raise AnswersError("Answers file cannot be read as YAML.") from None
     if not isinstance(values, dict):
         raise AnswersError("Answers file must contain a mapping of plain keys.")
-    if values.keys() - (_TEXT | _NUMBERS | _BOOLS | _LISTS | {"skill_years"}):
+    if values.keys() - (_TEXT | _NUMBERS | _BOOLS | _LISTS | {"skill_years", "cover_letters"}):
         raise AnswersError("Answers file contains an unknown key.")
     values = {**_DEFAULTS, **values}
     for key, value in values.items():
@@ -411,15 +426,47 @@ def remember(
             staging.unlink(missing_ok=True)
 
 
+def _letter_template(values: Mapping[str, Any], job: Mapping[str, Any]) -> str | None:
+    """The letter for this kind of role: by title, then by description."""
+    letters = values.get("cover_letters") or ()
+
+    def hits(letter: Mapping[str, Any], text: str) -> int:
+        padded = f" {_normalise(text)} "
+        return sum(f" {_normalise(word)} " in padded for word in letter["for"])
+
+    for letter in letters:
+        if hits(letter, str(job.get("title") or "")):
+            return letter["text"]
+    description = str(job.get("description") or "")
+    best = max(letters, key=lambda item: hits(item, description), default=None)
+    # Words like "cloud" are in most descriptions, so one or two say little.
+    if best is not None and hits(best, description) >= 3:
+        return best["text"]
+    return values.get("cover_letter")
+
+
 def cover_letter(answers: Answers, job: dict[str, Any]) -> str | None:
-    template = answers.values.get("cover_letter")
+    from .application_packets import clean_title, join_names
+
+    template = _letter_template(answers.values, job)
     if not template or not _valid_template(template):
         return None
-    if ("{company}" in template and not job.get("company")) or (
-        "{role}" in template and not job.get("title")
-    ):
+    company = str(job.get("company") or "")
+    role = clean_title(job.get("title"), company)
+    if ("{company}" in template and not company) or ("{role}" in template and not role):
         return None
-    return template.format(company=job.get("company", ""), role=job.get("title", ""))
+    asked = set(find_terms(f"{job.get('title') or ''}\n{job.get('description') or ''}"))
+    skills = [
+        display_name(term)
+        for name in answers.values.get("skills") or ()
+        if (term := canonical_term(name)) in asked
+    ][:5]
+    paragraphs = [
+        part for part in template.split("\n\n") if skills or "{skills}" not in part
+    ]
+    return "\n\n".join(paragraphs).format(
+        company=company, role=role, skills=join_names(skills)
+    )
 
 
 _COUNTRIES = {
@@ -1248,7 +1295,9 @@ def _rule(
     if skill_match:
         skill = skill_match[1].strip().casefold()
         for name, years in values.get("skill_years", {}).items():
-            if name.casefold() == skill:
+            if (canonical_term(name) or name.casefold()) == (
+                canonical_term(skill) or skill
+            ):
                 return years, "skill_years"
         return None
     if label in {

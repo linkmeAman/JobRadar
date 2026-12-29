@@ -45,4 +45,15 @@ demographic: decline
 accept_privacy_notice: # yes or no; application privacy only, not extra data use.
 marketing: no
 never_apply: []
-cover_letter: # Optional template; only {company} and {role} placeholders.
+skills: [] # Skills you really have; {skills} in a letter names up to 5 the job asks for.
+cover_letter: # Letter for any role. Placeholders: {company}, {role}, {skills}.
+# Optional letters by role. A "for" word in the job title picks the letter, else three
+# or more of its words in the description, else cover_letter. A paragraph with
+# {skills} is left out when the job names none of your skills.
+# cover_letters:
+#   - for: [payments, fintech]
+#     text: |-
+#       Hello {company} team,
+#
+#       I am applying for the {role} position. I have worked with {skills}.
+cover_letters: []

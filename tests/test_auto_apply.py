@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 from dataclasses import asdict
@@ -1447,3 +1448,41 @@ def test_every_job_has_a_hard_time_limit(lane, monkeypatch):
     assert auto_apply.run(lane.config) == 1
     assert start.call_args.args == (15 * 60,) and start.call_args.kwargs["exit"]
     cancel.assert_called_once()
+
+
+def test_check_reports_health_without_answers(lane, monkeypatch, tmp_path):
+    from job_radar import main as entrypoint
+
+    heartbeat = tmp_path / "heartbeat"
+    monkeypatch.setattr(entrypoint, "worker_heartbeat_path", lambda: heartbeat)
+    monkeypatch.setattr(auto_apply, "_chrome_starts", lambda: False)
+    monkeypatch.setattr(auto_apply, "_mail_codes_work", lambda config: "")
+    bad = [text for fine, text in auto_apply.check(lane.config) if not fine]
+    assert bad == ["Chrome does not start", "Worker has never run"]
+
+    monkeypatch.setattr(auto_apply, "_chrome_starts", lambda: True)
+    heartbeat.touch()
+    os.utime(heartbeat, (NOW.timestamp(), NOW.timestamp()))
+    assert all(fine for fine, _ in auto_apply.check(lane.config))
+
+    for identity, status, age in (
+        ("unsure", "unsure", 1), ("stuck", "sending", 2), ("busy", "filling", 0),
+        ("sent", "confirmed", 1),
+    ):
+        job(identity)
+        form_run(identity, status, at=NOW - timedelta(hours=age))
+    report = auto_apply.check(lane.config)
+    bad = [text for fine, text in report if not fine]
+    assert len(bad) == 2
+    assert bad[0].startswith("Not sure it was sent")
+    assert bad[1].startswith("Stuck while sending")
+
+    lane.answers.problems.return_value = ["Fill in phone."]
+    assert (False, "Fill in phone.") in auto_apply.check(lane.config)
+
+
+def test_mail_codes_need_the_mailbox_used_in_applications(lane, monkeypatch):
+    lane.answers.load.return_value = Answers({"email": "asha@example.com"}, {})
+    monkeypatch.setenv("JOB_RADAR_SMTP_USER", "other@example.com")
+    problem = auto_apply._mail_codes_work(lane.config)
+    assert "not the email address" in problem and "@" not in problem
