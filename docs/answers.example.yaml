@@ -1,0 +1,46 @@
+# Copy to resumes/answers.yaml; blanks remain unknown and block unattended use.
+legal_first_name:
+legal_last_name:
+preferred_name:
+email:
+phone: # Include + and the country code; quote the whole number.
+address_line:
+city:
+state:
+postal_code: # Quote postal codes to preserve leading zeros.
+country:
+linkedin:
+current_company:
+current_title:
+current_start: # YYYY-MM-DD
+total_years:
+notice_period_days: # Weeks must convert exactly; calendar months need a saved answer.
+shorten_notice: # yes or no
+serving_notice_period: # Optional yes or no; never inferred from notice length.
+last_working_day: # Optional YYYY-MM-DD; start date is the following day.
+current_ctc: # INR per year, a number (not lakhs); unqualified salary is unknown.
+share_current_ctc: # yes or no; no prevents sharing even saved salary answers.
+expected_ctc: # INR per year, a number (not lakhs).
+expected_usd: # USD per year, a number.
+citizenship:
+work_authorized_countries: [] # Countries needing no sponsorship, now or later.
+accepted_cities: [] # City aliases match; Delhi/NCR is not the same as Delhi.
+relocate: # yes or no
+over_18: # Required yes or no; age eligibility is never inferred.
+office_days: # Maximum days per week, 0 to 7.
+degree:
+college:
+graduation_year:
+skill_years: {} # Skill name: years; 0 is allowed, missing skills are unknown.
+github:
+portfolio:
+resume_path:
+heard_from: Company website # Bare Other is unknown without follow-up-field metadata.
+languages: []
+past_employers: # Every former employer, [] if none; blank means unknown, never "No".
+relatives_at: # Companies where relatives work, [] if none; blank means unknown.
+demographic: decline
+accept_privacy_notice: # yes or no; application privacy only, not extra data use.
+marketing: no
+never_apply: []
+cover_letter: # Optional template; only {company} and {role} placeholders.
