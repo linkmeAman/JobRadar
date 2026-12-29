@@ -1384,3 +1384,17 @@ def test_notifications_use_plain_outcome_text(lane, status, questions, expected)
 def test_deployment_docs_explain_service_write_access():
     document = Path(__file__).resolve().parents[1] / "docs" / "auto-apply.md"
     assert "systemd units and Docker setup need write access" in document.read_text()
+
+
+def test_every_job_has_a_hard_time_limit(lane, monkeypatch):
+    job()
+    auto_apply.turn(lane.config, True)
+    start, cancel = Mock(), Mock()
+    monkeypatch.setattr(auto_apply.faulthandler, "dump_traceback_later", start)
+    monkeypatch.setattr(auto_apply.faulthandler, "cancel_dump_traceback_later", cancel)
+    lane.form.apply.side_effect = lambda url, **kwargs: (
+        start.assert_called_once() or cancel.assert_not_called() or result("skipped")
+    )
+    assert auto_apply.run(lane.config) == 1
+    assert start.call_args.args == (15 * 60,) and start.call_args.kwargs["exit"]
+    cancel.assert_called_once()

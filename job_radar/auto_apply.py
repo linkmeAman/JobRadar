@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import hashlib
 import json
 import logging
@@ -35,6 +36,7 @@ from . import (
 _SWITCH = "auto_apply_on"
 _RETRIES_EXHAUSTED = "could not be completed twice"
 _DATABASE_BUSY = 75
+_JOB_SECONDS = 15 * 60
 _child: subprocess.Popen | None = None
 _paused_until: datetime | None = None
 _starting = threading.Lock()
@@ -573,7 +575,10 @@ def run(config) -> int:
         with run_lock.single_instance(
             dedupe.DATABASE_PATH.with_suffix(".autoapply.lock")
         ):
-            return _run(config)
+            try:
+                return _run(config)
+            finally:
+                faulthandler.cancel_dump_traceback_later()
     except run_lock.AlreadyRunningError:
         return 0
     except AnswersError:
@@ -650,6 +655,8 @@ def _run(config) -> int:
         job = jobs[0]
         job_id = job["job_id"]
         visited.add(job_id)
+        # A stuck Chrome would block every later job; recovery handles this one.
+        faulthandler.dump_traceback_later(_JOB_SECONDS, exit=True, file=sys.__stderr__)
         answers = _answers(config)
         timestamp = _now().isoformat()
         known = {item["question_id"] for item in overview(config)["questions"]}
