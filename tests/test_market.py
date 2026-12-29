@@ -396,6 +396,79 @@ class MarketTests(unittest.TestCase):
         )
         self.assertEqual(market.skip_repeat_alerts(), 0)
 
+    def test_confirmed_application_hides_other_copies_of_only_that_opening(self) -> None:
+        linkedin, board, similar, other_company = self._listings(
+            {"site": "linkedin", "match_score": 20,
+             "title": "Invented Harbor | Python Backend Engineer | Remote | Full-time"},
+            {"site": "ats:greenhouse", "company": "Invented Harbor Pvt Ltd"},
+            {"site": "linkedin", "title": "Python Backend Engineer - Application Platform"},
+            {"site": "linkedin", "company": "Invented Quay"},
+        )
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                """INSERT INTO form_runs
+                   (job_id,system,form_url,status,created_at,updated_at)
+                   VALUES (?,'greenhouse',?,'skipped',?,?)""",
+                (board, "https://boards.greenhouse.io/example/jobs/123",
+                 timestamp, timestamp),
+            )
+
+        def alert_ids() -> set[str]:
+            jobs = market.without_hidden_jobs(dedupe.pending_notifications())
+            return set(jobs["job_id"]) if not jobs.empty else set()
+
+        self.assertEqual(
+            {job["job_id"] for job in market.today(company_limit=5)},
+            {linkedin, board, similar, other_company},
+        )
+        self.assertEqual(market.pick_daily_top()[0]["job_id"], linkedin)
+        self.assertIn(linkedin, alert_ids())
+        self.assertIn(linkedin, set(market.pending_urgent_jobs(0)["job_id"]))
+
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                "UPDATE form_runs SET status='confirmed',sent_at=? WHERE job_id=?",
+                (timestamp, board),
+            )
+            connection.execute(
+                """INSERT INTO applications
+                   (job_id,applied_at,status,last_contact)
+                   VALUES (?,?,'submitted',?)""",
+                (board, timestamp, timestamp),
+            )
+
+        page = market.today_page(company_limit=5)
+        self.assertEqual(page["total"], 2)
+        self.assertEqual(market.inbox_count(), 2)
+        self.assertEqual(market.filter_options()["sources"], [
+            {"value": "linkedin", "count": 2, "label": "linkedin"}
+        ])
+        self.assertEqual(
+            {job["job_id"] for job in page["items"]}, {similar, other_company}
+        )
+        self.assertEqual(
+            {job["job_id"] for job in market.pick_daily_top()},
+            {similar, other_company},
+        )
+        market.mark_digest_sent("2026-08-22 09", [linkedin, similar, other_company])
+        self.assertEqual(
+            {job["job_id"] for job in market.daily_top()["items"]},
+            {similar, other_company},
+        )
+        self.assertNotIn(linkedin, alert_ids())
+        self.assertIn(similar, alert_ids())
+        self.assertIn(other_company, alert_ids())
+        urgent = set(market.pending_urgent_jobs(0)["job_id"])
+        self.assertNotIn(linkedin, urgent)
+        self.assertIn(similar, urgent)
+        self.assertIn(other_company, urgent)
+
+        long_ago = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute("UPDATE applications SET applied_at=?", (long_ago,))
+        self.assertIn(linkedin, set(market.pending_urgent_jobs(0)["job_id"]))
+
     def test_job_alerted_in_the_last_two_weeks_is_not_alerted_again(self) -> None:
         linkedin, board = self._listings({"site": "linkedin"}, {"site": "ats:lever"})
         dedupe.mark_notified(linkedin)
