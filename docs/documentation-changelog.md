@@ -3,6 +3,14 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 — Find employers' own boards
+
+- Documented [employer board discovery](sources.md#employer-boards): ordered
+  batches, a persistent watermark, conservative board names, country and tech
+  job checks, duplicate prevention, and the one-check-per-employer limit.
+- Added the 24-minute cadence, bounded concurrency, 429 recovery, ETag safety,
+  and ingestion through the existing ATS adapter in the same run.
+
 ## 2026-12-29 — The whole application flow on one page
 
 - **Applied for you** shows how many recent jobs reach each step, why the others

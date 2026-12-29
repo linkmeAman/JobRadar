@@ -37,6 +37,7 @@ parsed.
 | HN Who's Hiring | Algolia thread search, HN item API, HTML parsing | 6 hours | None |
 | Cutshort | JSON embedded in public search pages | 1 hour | None |
 | Hirist | Category page and structured feed over HTTP | 1 hour | None |
+| Employer boards | Verify employers' Greenhouse, Ashby, and Lever boards from eligible stored jobs | 0.4 hours | None |
 | ATS APIs | Greenhouse, Lever, Ashby, SmartRecruiters public APIs | 0.4 hours | None |
 | Himalayas | Public search API, `country=IN` | 2 hours | None |
 | RemoteOK, Jobicy, We Work Remotely | Public JSON/RSS feeds | 1 hour | None |
@@ -147,6 +148,40 @@ four hours, so a shorter interval gains nothing. `remoteok`, `jobicy`, and
 `weworkremotely` take only `interval_hours`. Region limits are kept in
 `remote_restriction`, so a "remote" job limited to another country is rejected.
 These feeds ask that listings link back to them; the original URL is kept.
+
+## Employer boards
+
+`employer_boards` checks up to `batch_size` employers (default 200) per run,
+before `ats_apis`. It groups eligible `market_jobs` from non-ATS sources by
+nonempty `normalized_company`, ordered by their earliest `first_seen_at` and
+normalized name. A JSON pair in `runtime_state.employer_boards_watermark`
+advances through the backlog, including employers sharing the same timestamp.
+Once caught up, only newly seen employers are checked. Employers are checked
+once; later openings or a failed probe do not cause a recheck.
+
+For each employer it tries joined and hyphenated slugs against Greenhouse's
+board metadata API and Ashby/Lever's public board page titles. Known boards in
+the shipped JSON, `ats_companies`, or `discovered_companies` are skipped.
+Reads are bounded, slugs validated, and a missing board is silent. Board names
+must match after company normalization and ignoring spaces, allowing only
+generic trailing words such as Software, Labs, India, or GmbH. Sandbox, test,
+testing, demo, and partner accounts are refused.
+
+A matching board is read once with its existing ATS fetcher. It is saved only
+when it has an engineering title in `countries` (default `[india]`) or a remote
+role without a foreign restriction. It keeps the employer's most common stored
+display spelling so board and LinkedIn copies share the same company identity.
+Validation reads never commit ETags: the ATS adapter still reads the new jobs.
+Both sources have the same interval, so new boards are normally read in the
+same run.
+
+At most eight requests run together, with one employer in progress at a time.
+Other failures are logged and the pair is skipped. A wholly failed batch raises
+without moving the watermark. HTTP 429 stops further probes, keeps boards
+already found, advances only past fully checked employers, and raises for the
+runner's cooldown. Already running requests may finish. Empty or idle runs
+report positive `checked` health, rather than triggering the empty-result
+breaker. Dry runs save neither boards nor the watermark.
 
 ## ATS APIs
 

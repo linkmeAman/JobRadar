@@ -190,7 +190,7 @@ Indeed requires `country_indeed`. It must not combine `hours_old` with both
 | `sources.<name>.enabled` | boolean | `false` | Enables a registered adapter. |
 | `sources.<name>.interval_hours` | number | `6` | Minimum interval between persisted attempts. |
 
-Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `ats_apis`,
+Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `employer_boards`, `ats_apis`,
 `himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `mail_alerts`, and
 `discovery`. Source-specific keys are documented in [Sources](sources.md).
 
