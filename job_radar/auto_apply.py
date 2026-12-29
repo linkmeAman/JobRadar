@@ -31,6 +31,7 @@ from . import (
     notifier,
     resume_profile,
     run_lock,
+    scrape_state,
     storage,
 )
 
@@ -307,7 +308,12 @@ _STEPS = (
     ("sent", "Sent", "Check your mail before you apply again."),
 )
 _FIT, _GOOD, _FORM, _NEW, _ANSWERED, _SENT = range(1, 7)
-_SITES = {"linkedin": "On LinkedIn", "manual": "Added by you"}
+_SITES = {
+    "linkedin": "On LinkedIn",
+    "manual": "Added by you",
+    "ashby": "On Ashby: it checks for bots, so apply yourself",
+    "lever": "On Lever: it checks for bots, so apply yourself",
+}
 
 
 def flow(config) -> dict:
@@ -342,6 +348,14 @@ def flow(config) -> dict:
            ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id""",
         ((current - timedelta(days=days)).isoformat(), current.isoformat()),
     )
+    employer_openings = {
+        opening
+        for row in rows
+        if row["site"] == "ats:greenhouse"
+        and row["matched"]
+        and row["country_eligible"]
+        and (opening := _opening(row["company"], row["title"]))
+    }
     dropped: dict[str, tuple[int, str]] = {}
     problems = _problems(config)
     ready = (
@@ -375,6 +389,11 @@ def flow(config) -> dict:
         if (row["action_priority"] or 0) < minimum:
             return _GOOD, f"Priority is below {minimum}", str(row["action_priority"] or 0)
         if row["site"] != "ats:greenhouse":
+            if (
+                row["site"] not in {"ats:ashby", "ats:lever"}
+                and _opening(row["company"], row["title"]) in employer_openings
+            ):
+                return _FORM, "The employer's own page is used instead", ""
             name = (row["site"] or "unknown site").removeprefix("ats:")
             return _FORM, _SITES.get(name, f"On {name.capitalize()}"), ""
         if row["handled"]:
@@ -439,12 +458,20 @@ def save_answer(config, question_id: str, value) -> None:
     raise ValueError("unknown question id")
 
 
-def _boards() -> dict[str, set[str]]:
+def _boards(config=None) -> dict[str, set[str]]:
     from .sources.ats_apis import BOARDS_PATH
 
     boards: dict[str, set[str]] = {}
-    entries = json.loads(BOARDS_PATH.read_text(encoding="utf-8"))
-    for provider, slug, name in entries:
+    entries = [
+        {"provider": provider, "slug": slug, "name": name}
+        for provider, slug, name in json.loads(BOARDS_PATH.read_text(encoding="utf-8"))
+    ]
+    entries += (config or {}).get("ats_companies") or []
+    entries += scrape_state.get_discovered_companies()
+    for entry in entries:
+        provider = str(entry.get("provider", "")).lower()
+        slug = entry.get("slug")
+        name = entry.get("name")
         if provider == "greenhouse" and slug:
             company = dedupe.normalize_company(name or str(slug).capitalize())
             boards.setdefault(company, set()).add(slug)
@@ -567,7 +594,7 @@ def _due(
         dedupe.normalize_company(name)
         for name in matching.get("company_allowlist", [])
     }
-    boards = _boards()
+    boards = _boards(config)
     result = []
     explain = dropped is not None
     dropped = dropped if explain else {}

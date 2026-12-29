@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 import job_radar
-from job_radar import auto_apply, dedupe
+from job_radar import auto_apply, dedupe, scrape_state
 from job_radar import form_answers as real_answers
 from job_radar.form_answers import Answer, Answers, Question
 from job_radar.greenhouse_form import _job_id, form_url
@@ -29,7 +29,13 @@ class Skip(Exception):
 
 @pytest.fixture
 def lane(tmp_path, monkeypatch):
+    from job_radar.sources import ats_apis
+
     monkeypatch.setattr(dedupe, "DATABASE_PATH", tmp_path / "jobs.db")
+    monkeypatch.setattr(scrape_state, "DATABASE_PATH", tmp_path / "jobs.db")
+    boards = tmp_path / "boards.json"
+    boards.write_text("[]")
+    monkeypatch.setattr(ats_apis, "BOARDS_PATH", boards)
     monkeypatch.setattr(auto_apply, "_now", lambda: NOW)
     resume = tmp_path / "resume.pdf"
     resume.write_bytes(b"synthetic resume for Asha Example")
@@ -66,7 +72,6 @@ def lane(tmp_path, monkeypatch):
     monkeypatch.setattr(job_radar, "greenhouse_form", form, raising=False)
     notify = Mock()
     monkeypatch.setattr(auto_apply.notifier, "send_text", notify)
-    monkeypatch.setattr(auto_apply, "_boards", lambda: {})
     monkeypatch.setattr(auto_apply, "_child", None)
     monkeypatch.setattr(auto_apply, "_paused_until", None, raising=False)
     monkeypatch.delenv("JOB_RADAR_APPLICATION_RESUME_PATH", raising=False)
@@ -347,6 +352,7 @@ def test_board_lookup_uses_source_company_names(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setattr(ats_apis, "BOARDS_PATH", path)
+    monkeypatch.setattr(scrape_state, "DATABASE_PATH", tmp_path / "jobs.db")
     boards = auto_apply._boards()
     assert boards[dedupe.normalize_company("Asha Example Labs")] == {
         "made-up",
@@ -354,6 +360,74 @@ def test_board_lookup_uses_source_company_names(tmp_path, monkeypatch):
     }
     assert boards[dedupe.normalize_company("Plain-board")] == {"plain-board"}
     assert dedupe.normalize_company("Other Example") not in boards
+
+
+@pytest.mark.parametrize("source", ["configured", "discovered"])
+def test_new_board_reaches_own_domain_only_when_unambiguous(lane, source):
+    lane.form.form_url.side_effect = form_url
+    job(job_url="https://careers.example.com/job?gh_jid=123")
+    company = {"provider": "greenhouse", "slug": "example", "name": "Example Labs"}
+
+    def add(entry):
+        if source == "configured":
+            lane.config.setdefault("ats_companies", []).append(entry)
+        else:
+            scrape_state.save_discovered_company(
+                entry["provider"], entry["slug"], entry["name"]
+            )
+
+    assert not auto_apply.due(lane.config)
+    add(company)
+    add(company)
+    assert [item["form_url"] for item in auto_apply.due(lane.config)] == [
+        "https://job-boards.greenhouse.io/embed/job_app?for=example&token=123"
+    ]
+    add(company | {"provider": "ashby", "slug": "ashby-example"})
+    assert len(auto_apply.due(lane.config)) == 1
+    add(company | {"slug": "another"})
+    assert not auto_apply.due(lane.config)
+
+
+def test_board_ambiguity_includes_shipped_configured_and_discovered(lane):
+    from job_radar.sources import ats_apis
+
+    ats_apis.BOARDS_PATH.write_text(
+        json.dumps([["greenhouse", "shipped", "Example Labs"]])
+    )
+    lane.config["ats_companies"] = [
+        {"provider": "greenhouse", "slug": "configured", "name": "Example Labs"}
+    ]
+    scrape_state.save_discovered_company("greenhouse", "discovered", "Example Labs")
+    assert auto_apply._boards(lane.config)["example labs"] == {
+        "shipped", "configured", "discovered"
+    }
+    lane.form.form_url.side_effect = form_url
+    job(job_url="https://careers.example.com/job?gh_jid=123")
+    assert not auto_apply.due(lane.config)
+
+
+def test_new_boards_preserve_other_due_selection(lane):
+    lane.form.form_url.side_effect = form_url
+    job("direct", company="Direct Employer", action_priority=90,
+        job_url="https://boards.greenhouse.io/direct/jobs/456")
+    job("own", job_url="https://careers.example.com/job?gh_jid=123")
+    for identity, changes in [
+        ("linkedin", {"site": "linkedin"}),
+        ("ashby", {"site": "ats:ashby"}),
+        ("lever", {"site": "ats:lever"}),
+        ("low", {"action_priority": 49}),
+        ("old", {"first_seen_at": (NOW - timedelta(days=4)).isoformat()}),
+        ("country", {"country_eligible": 0}),
+        ("unmatched", {"matched": 0}),
+        ("incomplete", {"description_complete": 0}),
+    ]:
+        job(identity, job_url="https://careers.example.com/job?gh_jid=789", **changes)
+    before = auto_apply.due(lane.config)
+    scrape_state.save_discovered_company("greenhouse", "example", "Example Labs")
+    after = auto_apply.due(lane.config)
+    assert [item["job_id"] for item in before] == ["direct"]
+    assert [item["job_id"] for item in after] == ["direct", "own"]
+    assert [item for item in after if item["job_id"] != "own"] == before
 
 
 def test_confirmed_gate_tracking_evidence_and_notification(lane):
@@ -625,7 +699,7 @@ def test_own_site_requires_one_board_slug(lane, monkeypatch):
         monkeypatch.setattr(
             auto_apply,
             "_boards",
-            lambda: {
+            lambda config=None: {
                 dedupe.normalize_company("Example Labs"): slugs,
             },
         )
@@ -730,7 +804,7 @@ def test_recent_application_matches_normalized_opening(lane, days, expected):
 def test_posting_number_prevents_resend_forever(
     lane, monkeypatch, url, history, blocked
 ):
-    monkeypatch.setattr(auto_apply, "_boards", lambda: {"example labs": {"ex"}})
+    monkeypatch.setattr(auto_apply, "_boards", lambda config=None: {"example labs": {"ex"}})
     lane.form.form_url.side_effect = form_url
     job(job_url=url)
     at = NOW - timedelta(days=60)
@@ -1539,6 +1613,58 @@ def test_flow_says_where_each_job_stopped_and_agrees_with_due(lane):
         "other9": ("answered", "Skipped", ""),
         "othera": ("sent", "Not sure it was sent", ""),
     }
+
+
+@pytest.mark.parametrize(
+    "site,reason",
+    [
+        ("linkedin", "The employer's own page is used instead"),
+        ("indeed", "The employer's own page is used instead"),
+        ("other", "The employer's own page is used instead"),
+        ("ats:ashby", "On Ashby: it checks for bots, so apply yourself"),
+        ("ats:lever", "On Lever: it checks for bots, so apply yourself"),
+    ],
+)
+def test_flow_names_the_employer_form_or_manual_provider(lane, site, reason):
+    job("direct")
+    job("copy", site=site, title="Example Labs | Backend Engineer | Remote")
+    step = auto_apply.flow(lane.config)["steps"][3]
+    assert "The tool fills Greenhouse forms only." in step["help"]
+    assert step["stopped"] == [{
+        "reason": reason,
+        "count": 1,
+        "jobs": [{
+            "job_id": "copy",
+            "title": "Example Labs | Backend Engineer | Remote",
+            "company": "Example Labs",
+            "job_url": "https://boards.greenhouse.io/ex/jobs/copy",
+            "detail": "",
+        }],
+    }]
+    assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["direct"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"company": "Another Employer"},
+        {"title": "Backend Engineer - Application Platform"},
+        {"first_seen_at": (NOW - timedelta(days=4)).isoformat()},
+        {"site": "ats:ashby"},
+        {"matched": 0},
+        {"country_eligible": 0},
+    ],
+)
+def test_flow_only_redirects_the_same_recent_greenhouse_opening(lane, changes):
+    job("direct", **changes)
+    job("copy", site="linkedin")
+    stopped = {
+        item["job_id"]: group["reason"]
+        for step in auto_apply.flow(lane.config)["steps"]
+        for group in step["stopped"]
+        for item in group["jobs"]
+    }
+    assert stopped["copy"] == "On LinkedIn"
 
 
 def test_flow_names_the_daily_limit_and_a_broken_answers_file(lane):
