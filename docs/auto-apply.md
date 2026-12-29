@@ -85,7 +85,13 @@ and Chrome profile paths.
 
 `auto_apply.overview(config)` returns `on`, plain-English `problems`, `runs`
 (`job_id`, `title`, `company`, `status`, `reason`, `updated_at`, `sent` label/value
-pairs), and `questions` (`question_id`, `label`, `kind`, `options`, `jobs`).
+pairs), `questions` (`question_id`, `label`, `kind`, `options`, `jobs`), and
+`answers`: every other question the forms asked, with the `value` the tool would
+enter now (`null` when it is left empty). The questions come from
+`questions.json` beside the sent answers, so all of them can be corrected.
+`flow(config)` returns `days` and `steps`: for each step from found to sent, how
+many recent jobs reached it, and the ones that `stopped` before it by reason.
+It uses the same `_due` selection as the worker.
 `turn(config, on)` refuses an invalid setup with `ValueError`.
 `save_answer(config, question_id, value)` rejects unknown IDs and wrong values.
 The worker calls `maybe_start(config)`; `due`, `run`, and `main` own selection

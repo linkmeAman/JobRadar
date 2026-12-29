@@ -210,6 +210,52 @@ class DashboardPageTests(unittest.TestCase):
         page.get_by_role("switch").wait_for()
         self.assertEqual(page.evaluate("location.hash"), "#applications?tab=auto")
 
+    def test_auto_apply_flow_opens_and_a_used_answer_can_be_corrected(self) -> None:
+        page = self.page
+        unsafe = "<img src=x onerror=boom()>"
+        jobs = [
+            {"job_id": "j1", "title": f"Role {unsafe}", "company": unsafe,
+             "job_url": "https://example.com/1", "detail": unsafe},
+            {"job_id": "j2", "title": "Bad link", "company": "Example Labs",
+             "job_url": "javascript:boom()", "detail": ""},
+        ]
+        self.answers["/api/auto-apply"] = {
+            "on": True, "problems": [], "runs": [], "questions": [],
+            "answers": [
+                {"question_id": "q1", "label": f"City {unsafe}", "kind": "text",
+                 "options": [], "value": "Pune"},
+                {"question_id": "q2", "label": "Website", "kind": "text",
+                 "options": [], "value": None},
+            ],
+            "flow": {"days": 3, "steps": [
+                {"key": "found", "name": "New jobs found", "help": "", "count": 13,
+                 "stopped": []},
+                {"key": "form", "name": "On a form the tool can fill", "count": 0,
+                 "help": "Apply yourself.", "stopped": [
+                     {"reason": f"On {unsafe}", "count": 13, "jobs": jobs}]},
+            ]},
+        }
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.goto(f"{ORIGIN}/#applications?tab=auto")
+        page.locator("#flow-form summary").click()
+        page.get_by_text("Showing the best 2 of 13.").wait_for()
+        self.assertEqual(page.locator(".flow a").evaluate_all(
+            "links => links.map(link => link.href)"), ["https://example.com/1"])
+        self.assertEqual(page.locator(".auto-apply img").count(), 0)
+        page.get_by_text("Left empty").wait_for()
+        page.locator("#auto-used-q1 summary").click()
+        self.assertEqual(page.input_value("#auto-answer-q1"), "Pune")
+        page.fill("#auto-answer-q1", "Delhi")
+        page.evaluate("refresh(true)")
+        self.assertEqual(page.input_value("#auto-answer-q1"), "Delhi")
+        page.click("#auto-answer-q1-save")
+        page.wait_for_function("() => !autoSaving.size && !loading")
+        self.assertEqual(self.sent("POST", "/api/auto-apply/answers"),
+                         {"question_id": "q1", "value": "Delhi"})
+        self.assertTrue(page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        ))
+
     def test_auto_apply_switch_missing_details_errors_and_keyboard_on_phone(self) -> None:
         page = self.page
         overview = {"on": False, "problems": ["Add your resume."],

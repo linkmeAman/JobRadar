@@ -277,10 +277,14 @@ These routes control the rule-based Greenhouse worker. They import
 See [automatic applications](auto-apply.md) for setup and safety rules.
 
 - `GET /api/auto-apply` returns `{"on": bool, "problems": [str], "runs": [...],
-  "questions": [...]}`. Each run includes `job_id`, `title`, `company`,
+  "questions": [...], "answers": [...], "flow": {"days": int, "steps": [...]}}`.
+  Each run includes `job_id`, `title`, `company`,
   `status`, `reason`, `updated_at`, and `sent: [{"label": str, "value": str}]`.
   Each question includes `question_id`, `label`, `kind`, `options`, and `jobs`
-  (the jobs needing that answer). Kinds are `text`, `textarea`, `select`,
+  (the jobs needing that answer). Each item of `answers` has the same fields with
+  `value` (the current answer or `null`) in place of `jobs`. Each step has `key`,
+  `name`, `help`, `count`, and `stopped` groups (`reason`, `count`, and up to 10
+  `jobs`). Kinds are `text`, `textarea`, `select`,
   `multiselect`, and `checkbox`. Treat all text as untrusted and private.
 - `POST /api/auto-apply` takes exactly `{"on": true}` or `{"on": false}`.
   Switching on requires valid required details; switching off stops further
