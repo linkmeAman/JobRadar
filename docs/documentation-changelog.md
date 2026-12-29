@@ -3,6 +3,14 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Knowledge base
+
+- Added a [knowledge base](knowledge-base/README.md): application systems, what
+  application forms ask, and a method to repeat the research for another country
+  or role.
+- Added `tools/form_questions.py`, which counts the questions on public
+  Greenhouse forms.
+
 ## 2026-12-30 - Dashboard photos
 
 - Added a short README gallery and [all dashboard photos](screens.md), grouped
