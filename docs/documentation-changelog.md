@@ -6,7 +6,7 @@ changes should also be recorded in normal version-control history.
 ## 2026-12-30 — Find employers' own boards
 
 - Documented [employer board discovery](sources.md#employer-boards): ordered
-  batches, a persistent watermark, conservative board names, country and tech
+  batches, remembered employers, conservative board names, country and tech
   job checks, duplicate prevention, and the one-check-per-employer limit.
 - Added the 24-minute cadence, bounded concurrency, 429 recovery, ETag safety,
   and ingestion through the existing ATS adapter in the same run.

@@ -152,12 +152,11 @@ These feeds ask that listings link back to them; the original URL is kept.
 ## Employer boards
 
 `employer_boards` checks up to `batch_size` employers (default 100) per run,
-before `ats_apis`. It groups eligible `market_jobs` from non-ATS sources by
-nonempty `normalized_company`, ordered by their earliest `first_seen_at` and
-normalized name. A JSON pair in `runtime_state.employer_boards_watermark`
-advances through the backlog, including employers sharing the same timestamp.
-Once caught up, only newly seen employers are checked. Employers are checked
-once; later openings or a failed probe do not cause a recheck.
+before `ats_apis`: employers with an eligible `market_jobs` row from a non-ATS
+source, newest first. `runtime_state.employer_boards_checked` remembers the
+employers already checked, so the backlog is worked off over many runs and
+afterwards only new employers are checked. An unreachable board is tried on up
+to three runs. A checked employer is not read again.
 
 For each employer it tries joined and hyphenated slugs against Greenhouse's
 board metadata API and Ashby/Lever's public board page titles. Known boards in
@@ -168,7 +167,7 @@ generic trailing words such as Software, Labs, India, or GmbH. Sandbox, test,
 testing, demo, and partner accounts are refused.
 
 A matching board is read once with its existing ATS fetcher. It is saved only
-when it has an engineering title in `countries` (default `[india]`) or a remote
+when it has an open engineering job, of any age, in `countries` (default `[india]`) or a remote
 role without a foreign restriction. It keeps the employer's most common stored
 display spelling so board and LinkedIn copies share the same company identity.
 Validation reads never commit ETags: the ATS adapter still reads the new jobs.
@@ -176,12 +175,12 @@ Both sources have the same interval, so new boards are normally read in the
 same run.
 
 At most eight requests run together, for ten employers at a time.
-Other failures are logged and the pair is skipped. A wholly failed batch raises
-without moving the watermark. HTTP 429 stops further probes, keeps boards
-already found, advances only past fully checked groups of ten, and raises for the
-runner's cooldown. Already running requests may finish. Empty or idle runs
+A run stops after about two minutes and goes on next time. Other failures are
+logged; if every request fails, the source fails and no try is counted. HTTP 429
+stops further probes, keeps boards already found, leaves unfinished employers for
+later, and raises for the runner's cooldown. Already running requests may finish. Empty or idle runs
 report positive `checked` health, rather than triggering the empty-result
-breaker. Dry runs save neither boards nor the watermark.
+breaker. Dry runs save neither boards nor checked employers.
 
 ## ATS APIs
 

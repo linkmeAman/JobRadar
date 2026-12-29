@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from itertools import batched, product
 from threading import Event
@@ -21,7 +22,11 @@ from . import ats_apis
 from .common import bounded_json, bounded_text, frame, remote_restriction, validate_slug
 
 logger = logging.getLogger(__name__)
-WATERMARK_KEY = "employer_boards_watermark"
+CHECKED_KEY = "employer_boards_checked"
+# An unreachable board is tried again on later runs, but not for ever.
+MAX_TRIES = 3
+# Slow sites must not delay the other sources of the same run.
+TIME_LIMIT_SECONDS = 120
 _BOARD_URLS = {
     "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{}",
     "ashby": "https://jobs.ashbyhq.com/{}",
@@ -53,33 +58,33 @@ def _name_matches(employer: str, board_name: str) -> bool:
     return False
 
 
-def _employers(after: list[str], batch_size: int) -> list[tuple[str, str, str]]:
+def _employers(checked: dict[str, int]) -> list[tuple[str, str]]:
+    """Employers still to check, newest first, with their most common spelling."""
     if not scrape_state.DATABASE_PATH.exists():
         return []
     connection = storage.connect(scrape_state.DATABASE_PATH, read_only=True)
     try:
-        return connection.execute(
-            """
-            WITH employers AS (
-                SELECT normalized_company, MIN(first_seen_at) AS first_seen
-                FROM market_jobs
-                WHERE country_eligible = 1 AND site NOT LIKE 'ats:%'
-                  AND TRIM(COALESCE(normalized_company, '')) <> ''
-                GROUP BY normalized_company
-            )
-            SELECT first_seen, normalized_company, (
-                SELECT company FROM market_jobs AS jobs
-                WHERE jobs.normalized_company = employers.normalized_company
-                  AND TRIM(COALESCE(company, '')) <> ''
-                GROUP BY company ORDER BY COUNT(*) DESC, company LIMIT 1
-            )
-            FROM employers WHERE (first_seen, normalized_company) > (?, ?)
-            ORDER BY first_seen, normalized_company LIMIT ?
-            """,
-            (*after, batch_size),
+        rows = connection.execute(
+            """SELECT normalized_company, MIN(first_seen_at), company
+               FROM market_jobs
+               WHERE country_eligible = 1 AND site NOT LIKE 'ats:%'
+                 AND TRIM(COALESCE(normalized_company, '')) <> ''
+                 AND TRIM(COALESCE(company, '')) <> ''
+               GROUP BY normalized_company, company ORDER BY COUNT(*) DESC, company"""
         ).fetchall()
     finally:
         connection.close()
+    spelling: dict[str, str] = {}
+    first_seen: dict[str, str] = {}
+    for name, seen, company in rows:
+        if checked.get(name, 0) < MAX_TRIES:
+            spelling.setdefault(name, company)
+            first_seen[name] = min(seen, first_seen.get(name, seen))
+    return sorted(spelling.items(), key=lambda item: first_seen[item[0]], reverse=True)
+
+
+def _limited(outcome: object) -> bool:
+    return getattr(getattr(outcome, "response", None), "status_code", None) == 429
 
 
 def _slugs(normalized: str) -> list[str]:
@@ -111,8 +116,8 @@ def scrape(
     settings: dict[str, Any], session: requests.Session, timeout: int
 ) -> pd.DataFrame:
     """Cache verified boards; the following ATS adapter reads their jobs."""
-    after = json.loads(scrape_state.get_runtime_value(WATERMARK_KEY) or '["", ""]')
-    employers = _employers(after, max(1, int(settings.get("batch_size", 100))))
+    checked = json.loads(scrape_state.get_runtime_value(CHECKED_KEY) or "{}")
+    employers = _employers(checked)[: max(1, int(settings.get("batch_size", 100)))]
     result = frame([])
     result.attrs.update(checked=max(1, len(employers)))
     if not employers:
@@ -131,6 +136,7 @@ def scrape(
     )
     countries = settings.get("countries", ["india"])
     persist = settings.get("persist_state", True)
+    timeout = min(timeout, 10)
     stopped = Event()
 
     def probe(pair: tuple[str, str], company: str) -> bool | Exception | None:
@@ -155,23 +161,24 @@ def scrape(
                 slug,
                 session=session,
                 timeout=timeout,
-                max_age_days=int(settings.get("max_posting_age_days", 14)),
+                # An older opening also shows that this employer hires here.
+                max_age_days=3650,
                 company_name=company,
             )
             return any(_suitable(row, countries) for row in rows)
         except Exception as exc:
             cause = exc.__cause__ or exc
-            if getattr(getattr(cause, "response", None), "status_code", None) == 429:
+            if _limited(cause):
                 stopped.set()
                 return cause
             logger.warning(
                 "Employer board check failed: %s/%s: %s", provider, slug, exc
             )
-            return exc
+            return cause
 
-    completed = after
     succeeded = 0
     errors: list[Exception] = []
+    deadline = time.monotonic() + TIME_LIMIT_SECONDS
     # Probes must neither reuse nor commit versions whose jobs were never stored.
     etags = ats_apis._etags.copy()
     ats_apis._etags.clear()
@@ -179,11 +186,11 @@ def scrape(
         with ThreadPoolExecutor(max_workers=8) as executor:
             for group in batched(employers, 10):
                 pairs: dict[tuple[str, str], str] = {}
-                for _, normalized, company in group:
-                    for pair in product(_BOARD_URLS, _slugs(normalized)):
+                for name, company in group:
+                    for pair in product(_BOARD_URLS, _slugs(name)):
                         if pair not in known:
-                            # Two spellings can share a slug; the first seen keeps it.
-                            pairs.setdefault(pair, company or normalized)
+                            # Two employers can share a slug; the first one keeps it.
+                            pairs.setdefault(pair, company)
                 outcomes = dict(zip(pairs, executor.map(probe, pairs, pairs.values())))
                 for pair, outcome in outcomes.items():
                     if isinstance(outcome, Exception):
@@ -193,22 +200,27 @@ def scrape(
                         if outcome and persist:
                             scrape_state.save_discovered_company(*pair, pairs[pair])
                             known.add(pair)
-                if stopped.is_set():
+                for name, _ in group:
+                    mine = [
+                        outcomes[pair]
+                        for pair in product(_BOARD_URLS, _slugs(name))
+                        if pair in outcomes
+                    ]
+                    if None in mine or any(map(_limited, mine)):
+                        continue
+                    failed = any(isinstance(item, requests.RequestException) for item in mine)
+                    # shortcut: a checked employer is never read again, add a date to revisit.
+                    checked[name] = checked.get(name, 0) + 1 if failed else MAX_TRIES
+                if stopped.is_set() or time.monotonic() > deadline:
                     break
-                # shortcut: employers are checked once, revisit only with a retry policy.
-                completed = list(group[-1][:2])
     finally:
         ats_apis._etags.clear()
         ats_apis._etags.update(etags)
 
-    if persist and completed != after and (succeeded or not errors):
-        scrape_state.set_runtime_value(WATERMARK_KEY, json.dumps(completed))
+    if persist and (succeeded or not errors):
+        scrape_state.set_runtime_value(CHECKED_KEY, json.dumps(checked))
     if stopped.is_set():
-        raise next(
-            exc
-            for exc in errors
-            if getattr(getattr(exc, "response", None), "status_code", None) == 429
-        )
+        raise next(filter(_limited, errors))
     if errors and not succeeded:
         raise RuntimeError("Every employer board check failed") from errors[-1]
     return result

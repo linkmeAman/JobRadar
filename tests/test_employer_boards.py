@@ -99,39 +99,84 @@ def mock_board(monkeypatch, session, slug="acme", name="Acme", rows=None):
     return fetcher
 
 
-def watermark():
-    value = scrape_state.get_runtime_value(employer_boards.WATERMARK_KEY)
-    return json.loads(value) if value else None
+def checked():
+    return json.loads(scrape_state.get_runtime_value(employer_boards.CHECKED_KEY) or "{}")
 
 
-def test_watermark_works_off_backlog_then_only_checks_new_employers():
-    add_employer("bravo", seen=SECOND)
+def test_newest_employers_come_first_and_each_is_checked_once():
     add_employer("alpha", seen=FIRST)
+    add_employer("bravo", seen=SECOND)
     session = RoutingSession()
     first = employer_boards.scrape({"batch_size": 1}, session, 10)
-    assert watermark() == [FIRST, "alpha"]
-    assert len(session.calls) == 3
+    assert checked() == {"bravo": 3}
     assert first.empty and first.attrs["checked"] == 1
+    add_employer("charlie", seen=THIRD)
     employer_boards.scrape({"batch_size": 1}, session, 10)
-    assert watermark() == [SECOND, "bravo"]
+    assert set(checked()) == {"bravo", "charlie"}
+    employer_boards.scrape({"batch_size": 1}, session, 10)
+    assert set(checked()) == {"alpha", "bravo", "charlie"}
     add_employer("alpha", seen=THIRD)
     idle = employer_boards.scrape({}, session, 10)
-    assert len(session.calls) == 6
     assert idle.attrs["checked"] > 0
-    add_employer("charlie", seen=THIRD)
-    employer_boards.scrape({}, session, 10)
-    assert watermark() == [THIRD, "charlie"]
     assert len(session.calls) == 9
 
 
-def test_watermark_breaks_first_seen_ties_by_company():
-    for name in ("charlie", "alpha", "bravo"):
-        add_employer(name)
+def test_an_employer_that_becomes_eligible_later_is_still_checked():
+    add_employer("alpha", seen=FIRST, eligible=0)
+    add_employer("bravo", seen=SECOND)
     session = RoutingSession()
-    for expected in ("alpha", "bravo", "charlie"):
+    employer_boards.scrape({}, session, 10)
+    connection = storage.connect(scrape_state.DATABASE_PATH)
+    with connection:
+        connection.execute("UPDATE market_jobs SET country_eligible = 1")
+    connection.close()
+    employer_boards.scrape({}, session, 10)
+    assert set(checked()) == {"alpha", "bravo"}
+    assert len(session.calls) == 6
+
+
+def test_an_unreachable_board_is_retried_three_times(monkeypatch):
+    add_employer("acme")
+    failing = "https://jobs.lever.co/acme"
+    session = RoutingSession({failing: requests.Timeout("offline")})
+    for tries in (1, 2, 3, 3):
+        employer_boards.scrape({}, session, 10)
+        assert checked() == {"acme": tries}
+    assert sum(url == failing for url, _ in session.calls) == 3
+
+
+def test_a_recovered_board_is_found_on_the_next_run(monkeypatch):
+    add_employer("acme")
+    session = RoutingSession()
+    mock_board(monkeypatch, session)
+    board = session.routes[GREENHOUSE + "acme"]
+    session.routes[GREENHOUSE + "acme"] = requests.Timeout("offline")
+    employer_boards.scrape({}, session, 10)
+    assert scrape_state.get_discovered_companies() == []
+    session.routes[GREENHOUSE + "acme"] = board
+    employer_boards.scrape({}, session, 10)
+    assert len(scrape_state.get_discovered_companies()) == 1
+
+
+def test_slow_sites_end_the_run_early_and_keep_its_progress(monkeypatch):
+    for number in range(30):
+        add_employer(f"company{number:02}")
+    monkeypatch.setattr(employer_boards, "TIME_LIMIT_SECONDS", -1)
+    session = RoutingSession()
+    employer_boards.scrape({}, session, 30)
+    assert len(checked()) == 10
+    assert {kwargs["timeout"] for _, kwargs in session.calls} == {10}
+
+
+def test_known_boards_do_not_block_the_queue():
+    add_employer("acme", seen=SECOND)
+    for provider in employer_boards._BOARD_URLS:
+        scrape_state.save_discovered_company(provider, "acme", "Acme")
+    add_employer("bravo")
+    session = RoutingSession()
+    for _ in range(2):
         employer_boards.scrape({"batch_size": 1}, session, 10)
-        assert watermark() == [FIRST, expected]
-    assert len(session.calls) == 9
+    assert set(checked()) == {"acme", "bravo"}
 
 
 def test_employer_query_only_uses_eligible_non_ats_named_employers():
@@ -150,7 +195,7 @@ def test_default_batch_is_one_hundred_employers():
         add_employer(f"company{number:03}")
     session = RoutingSession()
     employer_boards.scrape({}, session, 10)
-    assert watermark() == [FIRST, "company099"]
+    assert len(checked()) == 100
     assert len(session.calls) == 300
 
 
@@ -194,7 +239,7 @@ def test_reads_bounded_metadata_and_checks_name_before_jobs(monkeypatch, provide
     monkeypatch.setitem(ats_apis.FETCHERS, provider, fetcher)
     employer_boards.scrape({}, session, 7)
     fetcher.assert_called_once_with(
-        "acme", session=session, timeout=7, max_age_days=14, company_name="acme"
+        "acme", session=session, timeout=7, max_age_days=3650, company_name="acme"
     )
     assert [
         (row["provider"], row["slug"])
@@ -271,12 +316,12 @@ def test_saves_the_most_common_display_spelling_once(monkeypatch):
     mock_board(monkeypatch, session)
     save = Mock(wraps=scrape_state.save_discovered_company)
     monkeypatch.setattr(scrape_state, "save_discovered_company", save)
-    # Earlier company sorts first at the same timestamp; put Ac Me later.
+    # The newest employer comes first; make Ac Me the older one.
     connection = storage.connect(scrape_state.DATABASE_PATH)
     with connection:
         connection.execute(
             "UPDATE market_jobs SET first_seen_at = ? WHERE normalized_company = ?",
-            (SECOND, "ac me"),
+            ("2026-11-01T00:00:00+00:00", "ac me"),
         )
     connection.close()
     employer_boards.scrape({}, session, 10)
@@ -297,7 +342,7 @@ def test_known_boards_from_all_three_sources_are_skipped(monkeypatch):
         10,
     )
     assert session.calls == []
-    assert watermark() == [FIRST, "acme"]
+    assert checked() == {"acme": 3}
 
 
 def test_slug_variants_are_validated_and_deduplicated(monkeypatch):
@@ -319,11 +364,8 @@ def test_missing_boards_are_healthy_and_silent(caplog):
     assert caplog.text == ""
 
 
-def test_all_failures_preserve_watermark_and_raise(monkeypatch, caplog):
-    scrape_state.set_runtime_value(
-        employer_boards.WATERMARK_KEY, json.dumps([FIRST, "a"])
-    )
-    add_employer("acme", seen=SECOND)
+def test_a_complete_outage_costs_no_try_and_raises(caplog):
+    add_employer("acme")
     session = RoutingSession(
         {
             template.format("acme"): requests.Timeout("offline")
@@ -332,7 +374,7 @@ def test_all_failures_preserve_watermark_and_raise(monkeypatch, caplog):
     )
     with pytest.raises(RuntimeError, match="Every employer board check failed"):
         employer_boards.scrape({}, session, 10)
-    assert watermark() == [FIRST, "a"]
+    assert checked() == {}
     assert "offline" in caplog.text
 
 
@@ -345,16 +387,16 @@ def test_one_failure_does_not_discard_a_board_or_stop_the_batch(monkeypatch, cap
     mock_board(monkeypatch, session)
     employer_boards.scrape({}, session, 10)
     assert len(scrape_state.get_discovered_companies()) == 1
-    assert watermark() == [SECOND, "bravo"]
+    assert checked() == {"acme": 1, "bravo": 3}
     assert "offline" in caplog.text
 
 
-def test_429_keeps_found_boards_and_only_checkpoints_complete_groups(monkeypatch):
-    add_employer("alpha")
+def test_429_keeps_found_boards_and_checks_the_rest_later(monkeypatch):
+    add_employer("alpha", seen=THIRD)
     for number in range(9):
-        add_employer(f"beta{number}")
+        add_employer(f"beta{number}", seen=THIRD)
     add_employer("bravo", seen=SECOND)
-    add_employer("charlie", seen=THIRD)
+    add_employer("charlie", seen=FIRST)
     found = Event()
 
     def limited(**_kwargs):
@@ -378,17 +420,17 @@ def test_429_keeps_found_boards_and_only_checkpoints_complete_groups(monkeypatch
     with pytest.raises(requests.HTTPError) as raised:
         employer_boards.scrape({}, session, 10)
     assert raised.value.response.status_code == 429
-    assert watermark() == [FIRST, "beta8"]
+    assert "bravo" not in checked() and len(checked()) >= 10
     assert {row["slug"] for row in scrape_state.get_discovered_companies()} == {
         "alpha",
         "bravo",
     }
     session.routes.clear()
     employer_boards.scrape({}, session, 10)
-    assert watermark() == [THIRD, "charlie"]
+    assert {"bravo", "charlie"} <= set(checked())
 
 
-def test_fetcher_429_stops_and_preserves_watermark(monkeypatch):
+def test_fetcher_429_stops_and_does_not_count(monkeypatch):
     add_employer("acme")
     session = RoutingSession(
         {
@@ -398,7 +440,7 @@ def test_fetcher_429_stops_and_preserves_watermark(monkeypatch):
     )
     with pytest.raises(requests.HTTPError):
         employer_boards.scrape({}, session, 10)
-    assert watermark() is None
+    assert checked() == {}
     assert ats_apis._etags == {}
 
 
@@ -424,7 +466,7 @@ def test_parallel_checks_stay_bounded_to_one_employer(monkeypatch):
     assert len(session.calls) == 6
 
 
-def test_dry_run_does_not_save_boards_or_watermark(monkeypatch):
+def test_dry_run_does_not_save_boards_or_checked_employers(monkeypatch):
     add_employer("acme")
     session = RoutingSession()
     mock_board(monkeypatch, session)
@@ -439,7 +481,7 @@ def test_dry_run_does_not_save_boards_or_watermark(monkeypatch):
         force=True,
     )
     assert scrape_state.get_discovered_companies() == []
-    assert watermark() is None
+    assert checked() == {}
 
 
 def test_next_ats_run_returns_jobs_without_validation_etags(monkeypatch):
@@ -487,9 +529,12 @@ def test_next_ats_run_returns_jobs_without_validation_etags(monkeypatch):
 def test_runner_reads_new_boards_in_the_same_run(
     monkeypatch, limited
 ):
-    add_employer("alpha", company="Alpha")
+    add_employer("alpha", company="Alpha", seen=SECOND)
     if limited:
-        add_employer("bravo", seen=SECOND)
+        # Alpha's group of ten is complete before the refusal.
+        for number in range(9):
+            add_employer(f"beta{number}", seen=SECOND)
+        add_employer("bravo", seen=FIRST)
     session = RoutingSession(
         {
             GREENHOUSE + "alpha": response({"name": "Alpha"}),
