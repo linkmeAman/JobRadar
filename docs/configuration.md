@@ -9,8 +9,38 @@ invalid type or number normally fails at run time with a conversion error.
 
 1. Environment variables override only the paths or settings explicitly listed
    in the environment table below.
-2. Values in the selected YAML file override code defaults.
-3. Missing optional values use defaults embedded in the consuming module.
+2. Values in the private sibling `<stem>.local.yaml` override the selected YAML
+   file (for example, `config.local.yaml` beside `config.yaml`).
+3. Values in the selected YAML file override code defaults.
+4. Missing optional values use defaults embedded in the consuming module.
+
+Keep personal settings in `config.local.yaml`, which Git and Docker builds
+ignore. It loads automatically, including for backups: mappings merge by key at
+every level, while lists and single values replace the base value. An empty
+local file changes nothing. Both files must contain mappings; invalid YAML or
+a different top-level type raises a `ValueError` naming the file. Runtime
+validation checks the merged result.
+
+For example, a private `config.local.yaml` can replace locations and the entire
+search list while changing only the daily limit under `auto_apply`:
+
+```yaml
+matching:
+  allowed_countries: [India]
+searches:
+  - name: local-backend
+    site_name: [indeed]
+    search_term: Python developer
+    location: Bengaluru
+    country_indeed: India
+auto_apply:
+  max_per_day: 3
+```
+
+Docker needs an explicit read-only bind mount of the local file next to the
+container's selected config, for example
+`./config.local.yaml:/app/config.local.yaml:ro`. Mount it into each service
+that should use it; the image does not include it.
 
 `JOB_RADAR_RESUME_PATHS` is the only environment variable that mutates the
 loaded YAML structure: it replaces `resume.paths` with a comma-separated list.

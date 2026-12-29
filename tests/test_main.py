@@ -101,7 +101,7 @@ class MainTests(unittest.TestCase):
             main.run(dry_run=True)
 
     def test_resume_paths_can_be_overridden_for_container_mounts(self) -> None:
-        with patch.dict(
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
             os.environ,
             {
                 "JOB_RADAR_RESUME_PATHS":
@@ -109,7 +109,9 @@ class MainTests(unittest.TestCase):
             },
             clear=False,
         ):
-            config = main.load_config()
+            path = Path(directory) / "config.yaml"
+            path.write_text(json.dumps(_config()), encoding="utf-8")
+            config = main.load_config(path)
         self.assertEqual(
             config["resume"]["paths"],
             ["/app/resumes/one.pdf", "/app/resumes/two.pdf"],

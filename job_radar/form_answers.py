@@ -1257,8 +1257,25 @@ def _rule(
     ):
         return values.get("shorten_notice"), "shorten_notice"
     if label in {
+        "how soon would you be available to start",
+        "how soon would you be available to join",
+        "how soon can you start with us",
+        "how soon you can start with us",
+        "how soon can you join",
+    }:
+        if question.kind not in {"text", "textarea"} or (
+            # Someone already serving notice can join sooner than the full period.
+            values.get("serving_notice_period") is True
+            or values.get("last_working_day")
+        ):
+            return None
+        days = values.get("notice_period_days")
+        return _notice(question, label, days) if days is not None else None
+    if label in {
         "earliest start date",
         "available start date",
+        "preferred start date",
+        "desired start date",
         "start date",
         "when can you start",
         "when are you available to start",
@@ -1271,6 +1288,16 @@ def _rule(
             if start < date.today():
                 return None
             return start.isoformat(), "last_working_day"
+        days = values.get("notice_period_days")
+        today = date.today()
+        if (
+            # A bare "Start date" may ask about a past job.
+            label != "start date"
+            and values.get("serving_notice_period") is False
+            and days is not None
+            and days <= (date.max - today).days
+        ):
+            return (today + timedelta(days=days)).isoformat(), "notice_period_days"
         return None
     if re.fullmatch(
         r"(?:how many )?(?:total )?years of (?:professional |work )?"

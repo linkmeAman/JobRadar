@@ -7,10 +7,38 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from . import dedupe, storage
+
+
+def read_config(path: Path) -> dict[str, Any]:
+    """Read YAML settings with an optional private sibling override."""
+    def merge(base: dict, override: dict) -> None:
+        for key, value in override.items():
+            if isinstance(base.get(key), dict) and isinstance(value, dict):
+                merge(base[key], value)
+            else:
+                base[key] = value
+
+    config: dict[str, Any] = {}
+    local_path = path.with_name(f"{path.stem}.local.yaml")
+    for candidate in (path, local_path):
+        if candidate == local_path and not candidate.exists():
+            continue
+        try:
+            contents = candidate.read_text(encoding="utf-8")
+            loaded = yaml.safe_load(contents)
+            if loaded is None and yaml.compose(contents) is None:
+                loaded = {}
+        except (yaml.YAMLError, ValueError):
+            raise ValueError(f"Invalid YAML in {candidate}") from None
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{candidate} must contain a mapping")
+        merge(config, loaded)
+    return config
 
 
 def backup_database(
@@ -100,9 +128,8 @@ def main() -> None:
         return
     settings: dict[str, object] = {}
     if args.config.exists():
-        with args.config.open(encoding="utf-8") as config_file:
-            loaded = yaml.safe_load(config_file) or {}
-        if isinstance(loaded, dict) and isinstance(loaded.get("backups"), dict):
+        loaded = read_config(args.config)
+        if isinstance(loaded.get("backups"), dict):
             settings = loaded["backups"]
     destination = args.destination or Path(
         str(settings.get("path", "data/backups"))

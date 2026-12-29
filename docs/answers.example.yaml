@@ -16,10 +16,12 @@ current_company:
 current_title:
 current_start: # YYYY-MM-DD
 total_years:
+# "How soon can you join" (text) uses these days, unless you are already serving notice.
 notice_period_days: # Bands need units; exact weeks only; months need a saved answer.
 shorten_notice: # yes or no
-serving_notice_period: # Optional yes or no; never inferred from notice length.
-last_working_day: # Optional YYYY-MM-DD; start date is the following day.
+# Optional yes or no; never inferred. Explicit no permits today + notice days.
+serving_notice_period:
+last_working_day: # YYYY-MM-DD; start date is the next day, overriding notice days.
 current_ctc: # INR per year, a number (not lakhs); unqualified salary is unknown.
 share_current_ctc: # yes or no; no prevents sharing even saved salary answers.
 expected_ctc: # INR per year, a number (not lakhs); unlabelled small bands are unknown.

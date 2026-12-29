@@ -1,3 +1,4 @@
+# Keep private overrides in ignored config.local.yaml beside this file.
 telegram:
   bot_token: ${TELEGRAM_BOT_TOKEN}
   chat_id: ${TELEGRAM_CHAT_ID}
