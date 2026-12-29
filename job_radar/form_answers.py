@@ -49,6 +49,14 @@ class Answers:
     values: Mapping[str, Any]
     saved: Mapping[str, Any]
 
+    @property
+    def never_apply(self) -> tuple[str, ...]:
+        return tuple(self.values.get("never_apply") or ())
+
+    @property
+    def resume_path(self) -> str | None:
+        return self.values.get("resume_path") or None
+
 
 class _AnswersLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):

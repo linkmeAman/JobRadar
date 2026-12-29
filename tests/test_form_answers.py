@@ -1306,3 +1306,13 @@ def test_atomic_write_failure_keeps_original_and_removes_staging(paths):
             forms.remember(paths[1], q, "replacement")
     assert paths[1].read_bytes() == original
     assert list(paths[1].parent.iterdir()) == [paths[1]]
+
+
+def test_settings_the_runner_reads(paths, details):
+    details.update(never_apply=["Example Labs"], resume_path="/tmp/asha.pdf")
+    answers = write_answers(paths, details)
+    assert answers.never_apply == ("Example Labs",)
+    assert answers.resume_path == "/tmp/asha.pdf"
+    del details["never_apply"], details["resume_path"]
+    answers = write_answers(paths, details)
+    assert (answers.never_apply, answers.resume_path) == ((), None)
