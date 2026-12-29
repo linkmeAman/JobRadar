@@ -245,7 +245,7 @@ external_sources:
     employer_boards:
       enabled: true
       interval_hours: 0.4
-      batch_size: 200
+      batch_size: 100
       countries: [india]
 
     # Company career pages: the boards in sources/ats_boards.json plus

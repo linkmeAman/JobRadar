@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from itertools import batched, product
 from threading import Event
 from typing import Any
 
@@ -81,6 +82,16 @@ def _employers(after: list[str], batch_size: int) -> list[tuple[str, str, str]]:
         connection.close()
 
 
+def _slugs(normalized: str) -> list[str]:
+    slugs = []
+    for value in (normalized.replace(" ", ""), normalized.replace(" ", "-")):
+        try:
+            slugs.append(validate_slug(value))
+        except ValueError:
+            continue
+    return list(dict.fromkeys(slugs))
+
+
 def _suitable(row: dict[str, Any], countries: list[str]) -> bool:
     if not ats_apis._TECH_TITLE.search(str(row.get("title") or "")):
         return False
@@ -101,7 +112,7 @@ def scrape(
 ) -> pd.DataFrame:
     """Cache verified boards; the following ATS adapter reads their jobs."""
     after = json.loads(scrape_state.get_runtime_value(WATERMARK_KEY) or '["", ""]')
-    employers = _employers(after, max(1, int(settings.get("batch_size", 200))))
+    employers = _employers(after, max(1, int(settings.get("batch_size", 100))))
     result = frame([])
     result.attrs.update(checked=max(1, len(employers)))
     if not employers:
@@ -166,38 +177,26 @@ def scrape(
     ats_apis._etags.clear()
     try:
         with ThreadPoolExecutor(max_workers=8) as executor:
-            for first_seen, normalized, company in employers:
-                company = company or normalized
-                slugs = []
-                for value in (
-                    normalized.replace(" ", ""),
-                    normalized.replace(" ", "-"),
-                ):
-                    try:
-                        slug = validate_slug(value)
-                    except ValueError:
-                        continue
-                    if slug not in slugs:
-                        slugs.append(slug)
-                pairs = [
-                    (provider, slug)
-                    for provider in _BOARD_URLS
-                    for slug in slugs
-                    if (provider, slug) not in known
-                ]
-                outcomes = list(executor.map(lambda pair: probe(pair, company), pairs))
-                for pair, outcome in zip(pairs, outcomes):
+            for group in batched(employers, 10):
+                pairs: dict[tuple[str, str], str] = {}
+                for _, normalized, company in group:
+                    for pair in product(_BOARD_URLS, _slugs(normalized)):
+                        if pair not in known:
+                            # Two spellings can share a slug; the first seen keeps it.
+                            pairs.setdefault(pair, company or normalized)
+                outcomes = dict(zip(pairs, executor.map(probe, pairs, pairs.values())))
+                for pair, outcome in outcomes.items():
                     if isinstance(outcome, Exception):
                         errors.append(outcome)
                     elif outcome is not None:
                         succeeded += 1
                         if outcome and persist:
-                            scrape_state.save_discovered_company(*pair, company)
+                            scrape_state.save_discovered_company(*pair, pairs[pair])
                             known.add(pair)
                 if stopped.is_set():
                     break
                 # shortcut: employers are checked once, revisit only with a retry policy.
-                completed = [first_seen, normalized]
+                completed = list(group[-1][:2])
     finally:
         ats_apis._etags.clear()
         ats_apis._etags.update(etags)

@@ -145,13 +145,13 @@ def test_employer_query_only_uses_eligible_non_ats_named_employers():
     assert {url.rsplit("/", 1)[-1] for url, _ in session.calls} == {"eligible"}
 
 
-def test_default_batch_is_two_hundred_employers():
-    for number in range(201):
+def test_default_batch_is_one_hundred_employers():
+    for number in range(101):
         add_employer(f"company{number:03}")
     session = RoutingSession()
     employer_boards.scrape({}, session, 10)
-    assert watermark() == [FIRST, "company199"]
-    assert len(session.calls) == 600
+    assert watermark() == [FIRST, "company099"]
+    assert len(session.calls) == 300
 
 
 @pytest.mark.parametrize(
@@ -349,8 +349,10 @@ def test_one_failure_does_not_discard_a_board_or_stop_the_batch(monkeypatch, cap
     assert "offline" in caplog.text
 
 
-def test_429_keeps_found_boards_and_only_checkpoints_complete_employers(monkeypatch):
+def test_429_keeps_found_boards_and_only_checkpoints_complete_groups(monkeypatch):
     add_employer("alpha")
+    for number in range(9):
+        add_employer(f"beta{number}")
     add_employer("bravo", seen=SECOND)
     add_employer("charlie", seen=THIRD)
     found = Event()
@@ -376,12 +378,11 @@ def test_429_keeps_found_boards_and_only_checkpoints_complete_employers(monkeypa
     with pytest.raises(requests.HTTPError) as raised:
         employer_boards.scrape({}, session, 10)
     assert raised.value.response.status_code == 429
-    assert watermark() == [FIRST, "alpha"]
+    assert watermark() == [FIRST, "beta8"]
     assert {row["slug"] for row in scrape_state.get_discovered_companies()} == {
         "alpha",
         "bravo",
     }
-    assert not any("charlie" in url for url, _ in session.calls)
     session.routes.clear()
     employer_boards.scrape({}, session, 10)
     assert watermark() == [THIRD, "charlie"]

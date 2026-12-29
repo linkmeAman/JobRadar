@@ -151,7 +151,7 @@ These feeds ask that listings link back to them; the original URL is kept.
 
 ## Employer boards
 
-`employer_boards` checks up to `batch_size` employers (default 200) per run,
+`employer_boards` checks up to `batch_size` employers (default 100) per run,
 before `ats_apis`. It groups eligible `market_jobs` from non-ATS sources by
 nonempty `normalized_company`, ordered by their earliest `first_seen_at` and
 normalized name. A JSON pair in `runtime_state.employer_boards_watermark`
@@ -175,10 +175,10 @@ Validation reads never commit ETags: the ATS adapter still reads the new jobs.
 Both sources have the same interval, so new boards are normally read in the
 same run.
 
-At most eight requests run together, with one employer in progress at a time.
+At most eight requests run together, for ten employers at a time.
 Other failures are logged and the pair is skipped. A wholly failed batch raises
 without moving the watermark. HTTP 429 stops further probes, keeps boards
-already found, advances only past fully checked employers, and raises for the
+already found, advances only past fully checked groups of ten, and raises for the
 runner's cooldown. Already running requests may finish. Empty or idle runs
 report positive `checked` health, rather than triggering the empty-result
 breaker. Dry runs save neither boards nor the watermark.
