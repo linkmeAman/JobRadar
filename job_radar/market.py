@@ -240,26 +240,44 @@ def _opening(company: Any, title: Any) -> tuple[str, str] | None:
     return key if all(key) else None
 
 
+# shortcut: places use matcher aliases; extend those when a new place needs matching.
+_OPENING_TITLE_NOISE = re.compile(
+    r"(?:(?:remote|hybrid|on ?site|wfh|full ?time|part ?time|contract(?:or)?|"
+    r"freelance|temporary|permanent|worldwide|global|anywhere|"
+    + "|".join(
+        re.escape(dedupe.normalize_title(alias))
+        for aliases in matcher._COUNTRY_ALIASES.values() for alias in aliases
+    ) + r")\s*)+"
+)
+
+
 def _applied_opening(connection: sqlite3.Connection):
     """Know the openings applied to lately; a later repost is offered again."""
-    from .application_packets import clean_title
-
-    def key(company, title):
-        return _opening(company, clean_title(title, company))
-
-    applied = {
-        opening
-        for company, title in connection.execute(
-            """SELECT COALESCE(m.company,s.company),COALESCE(m.title,s.title)
-               FROM applications a LEFT JOIN market_jobs m USING(job_id)
-               LEFT JOIN seen_jobs s USING(job_id) WHERE a.status!='planned'
-                 AND julianday(a.applied_at)>=julianday('now','-30 days')"""
+    def title_key(company, title):
+        # Keep every role qualifier; only whole company/place/work fragments go.
+        parts = re.split(r"\s+[-–]\s+|[|()[\]]", str(title or ""))
+        return " ".join(
+            part for raw in parts if (part := dedupe.normalize_title(raw))
+            and dedupe.normalize_company(raw) != company
+            and not _OPENING_TITLE_NOISE.fullmatch(part)
         )
-        if (opening := key(company, title))
-    }
+
+    applied: dict[str, set[str]] = {}
+    for company, title in connection.execute(
+        """SELECT COALESCE(m.company,s.company),COALESCE(m.title,s.title)
+           FROM applications a LEFT JOIN market_jobs m USING(job_id)
+           LEFT JOIN seen_jobs s USING(job_id) WHERE a.status!='planned'
+             AND julianday(a.applied_at)>=julianday('now','-30 days')"""
+    ):
+        company = dedupe.normalize_company(company)
+        if company and (title := title_key(company, title)):
+            applied.setdefault(company, set()).add(title)
 
     def contains(company, title):
-        return key(company, title) in applied
+        if not applied:
+            return False
+        company = dedupe.normalize_company(company)
+        return company in applied and title_key(company, title) in applied[company]
 
     connection.create_function("opening_applied", 2, contains, deterministic=True)
     return contains

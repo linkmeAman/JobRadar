@@ -414,6 +414,33 @@ def test_board_ambiguity_includes_shipped_configured_and_discovered(lane):
     assert not auto_apply.due(lane.config)
 
 
+@pytest.mark.parametrize("source", ["shipped", "configured", "discovered"])
+def test_board_lookup_normalizes_slugs_before_detecting_ambiguity(lane, source):
+    from job_radar.sources import ats_apis
+
+    lane.form.form_url.side_effect = form_url
+    job(job_url="https://careers.example.com/job?gh_jid=123")
+    if source == "shipped":
+        ats_apis.BOARDS_PATH.write_text(
+            json.dumps([["greenhouse", " Example ", "Example Labs"]])
+        )
+    elif source == "configured":
+        lane.config["ats_companies"] = [
+            {"provider": "greenhouse", "slug": " Example ", "name": "Example Labs"}
+        ]
+    else:
+        query(
+            "INSERT INTO discovered_companies(provider,slug,company_name,discovered_at) "
+            "VALUES('greenhouse',?,?,?)",
+            (" Example ", "Example Labs", NOW.isoformat()),
+        )
+    scrape_state.save_discovered_company("greenhouse", "example", "Example Labs")
+    assert auto_apply._boards(lane.config)["example labs"] == {"example"}
+    assert [item["form_url"] for item in auto_apply.due(lane.config)] == [
+        "https://job-boards.greenhouse.io/embed/job_app?for=example&token=123"
+    ]
+
+
 def test_new_boards_preserve_other_due_selection(lane):
     lane.form.form_url.side_effect = form_url
     job("direct", company="Direct Employer", action_priority=90,
@@ -1673,6 +1700,52 @@ def test_flow_only_redirects_the_same_recent_greenhouse_opening(lane, changes):
         for item in group["jobs"]
     }
     assert stopped["copy"] == "On LinkedIn"
+
+
+@pytest.mark.parametrize(
+    "changes,handled,site,reason",
+    [
+        ({"description_complete": 0}, None, "linkedin", "On LinkedIn"),
+        ({"description": ""}, None, "linkedin", "On LinkedIn"),
+        ({"description": "   "}, None, "linkedin", "On LinkedIn"),
+        ({"description": None}, None, "linkedin", "On LinkedIn"),
+        ({"action_priority": 49}, None, "linkedin", "On LinkedIn"),
+        ({"action_priority": 0}, None, "linkedin", "On LinkedIn"),
+        ({}, "closed", "linkedin", "On LinkedIn"),
+        ({}, "applied", "linkedin", "On LinkedIn"),
+        ({}, "decided", "linkedin", "On LinkedIn"),
+        ({}, "confirmed", "linkedin", "The employer's own page is used instead"),
+        ({"action_priority": 50}, None, "linkedin",
+         "The employer's own page is used instead"),
+        ({}, None, "manual", "Added by you"),
+    ],
+)
+def test_flow_redirects_only_to_usable_copies_and_preserves_manual_reason(
+    lane, changes, handled, site, reason
+):
+    job("direct", **changes)
+    job("copy", site=site)
+    if handled == "closed":
+        query("UPDATE seen_jobs SET is_active=0 WHERE job_id='direct'")
+    elif handled in {"applied", "confirmed"}:
+        query(
+            "INSERT INTO applications(job_id,status,applied_at,last_contact) "
+            "VALUES('direct','submitted',?,?)", (NOW.isoformat(),) * 2,
+        )
+        if handled == "confirmed":
+            form_run("direct", "confirmed")
+    elif handled == "decided":
+        query(
+            "INSERT INTO job_triage(job_id,decision,decided_at,updated_at) "
+            "VALUES('direct','reject',?,?)", (NOW.isoformat(),) * 2,
+        )
+    stopped = {
+        item["job_id"]: group["reason"]
+        for step in auto_apply.flow(lane.config)["steps"]
+        for group in step["stopped"]
+        for item in group["jobs"]
+    }
+    assert stopped["copy"] == reason
 
 
 def test_flow_names_the_daily_limit_and_a_broken_answers_file(lane):

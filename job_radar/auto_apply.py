@@ -354,6 +354,9 @@ def flow(config) -> dict:
         if row["site"] == "ats:greenhouse"
         and row["matched"]
         and row["country_eligible"]
+        and row["complete"]
+        and (row["action_priority"] or 0) >= minimum
+        and (not row["handled"] or row["status"] == "confirmed")
         and (opening := _opening(row["company"], row["title"]))
     }
     dropped: dict[str, tuple[int, str]] = {}
@@ -390,7 +393,7 @@ def flow(config) -> dict:
             return _GOOD, f"Priority is below {minimum}", str(row["action_priority"] or 0)
         if row["site"] != "ats:greenhouse":
             if (
-                row["site"] not in {"ats:ashby", "ats:lever"}
+                row["site"] not in {"manual", "ats:ashby", "ats:lever"}
                 and _opening(row["company"], row["title"]) in employer_openings
             ):
                 return _FORM, "The employer's own page is used instead", ""
@@ -470,10 +473,10 @@ def _boards(config=None) -> dict[str, set[str]]:
     entries += scrape_state.get_discovered_companies()
     for entry in entries:
         provider = str(entry.get("provider", "")).lower()
-        slug = entry.get("slug")
+        slug = str(entry.get("slug") or "").strip().lower()
         name = entry.get("name")
         if provider == "greenhouse" and slug:
-            company = dedupe.normalize_company(name or str(slug).capitalize())
+            company = dedupe.normalize_company(name or slug.capitalize())
             boards.setdefault(company, set()).add(slug)
     return boards
 

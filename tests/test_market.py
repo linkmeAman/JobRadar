@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import yaml
@@ -468,6 +469,61 @@ class MarketTests(unittest.TestCase):
         with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
             connection.execute("UPDATE applications SET applied_at=?", (long_ago,))
         self.assertIn(linkedin, set(market.pending_urgent_jobs(0)["job_id"]))
+
+    def test_applied_opening_preserves_all_role_qualifiers(self) -> None:
+        job_id, = self._listings({"company": "Acme"})
+        timestamp = datetime.now(timezone.utc).isoformat()
+        cases = [
+            ("Software Engineer - Payments, Core",
+             "Software Engineer - Search, Ranking", False),
+            ("Software Engineer - Payments, Core",
+             "Software Engineer - Payments, Edge", False),
+            ("Software Engineer - Payments for the Core Platform Team",
+             "Software Engineer - Search for the Core Platform Team", False),
+            ("Software Engineer - Payments - Core",
+             "Software Engineer - Payments - Edge", False),
+            ("Acme | Backend Engineer | Payments Team | Remote",
+             "Acme | Backend Engineer | Data Team | Remote", False),
+            ("Software Engineer - " + "Payments " * 12 + "Core",
+             "Software Engineer - " + "Payments " * 12 + "Edge", False),
+            ("Acme | Backend Engineer | Payments Team | Remote",
+             "Backend Engineer - Payments Team - Bengaluru - Full-time", True),
+            ("Acme - Backend Engineer - Pune - Contract",
+             "Backend Engineer | Hybrid | India | Permanent", True),
+            ("Acme, Inc. | Backend Engineer | Remote",
+             "Backend Engineer | Bengaluru, India | Full-time", True),
+        ]
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.execute(
+                """INSERT INTO applications(job_id,applied_at,status,last_contact)
+                   VALUES (?,?,'submitted',?)""", (job_id, timestamp, timestamp),
+            )
+            for applied, candidate, expected in cases:
+                with self.subTest(applied=applied, candidate=candidate):
+                    connection.execute(
+                        "UPDATE market_jobs SET title=? WHERE job_id=?",
+                        (applied, job_id),
+                    )
+                    contains = market._applied_opening(connection)
+                    self.assertEqual(contains("Acme Pvt Ltd", candidate), expected)
+                    self.assertEqual(connection.execute(
+                        "SELECT opening_applied(?,?)", ("Acme", candidate),
+                    ).fetchone()[0], expected)
+
+    def test_applied_opening_skips_titles_without_an_applied_company(self) -> None:
+        job_id, = self._listings({})
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            contains = market._applied_opening(connection)
+            with patch.object(dedupe, "normalize_title", side_effect=AssertionError):
+                self.assertFalse(contains("Invented Harbor", "Backend Engineer"))
+            connection.execute(
+                """INSERT INTO applications(job_id,applied_at,status,last_contact)
+                   VALUES (?,?,'submitted',?)""", (job_id, timestamp, timestamp),
+            )
+            contains = market._applied_opening(connection)
+            with patch.object(dedupe, "normalize_title", side_effect=AssertionError):
+                self.assertFalse(contains("Other Employer", "Backend Engineer"))
 
     def test_job_alerted_in_the_last_two_weeks_is_not_alerted_again(self) -> None:
         linkedin, board = self._listings({"site": "linkedin"}, {"site": "ats:lever"})
