@@ -7,7 +7,11 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
+
+from job_radar import backup
 from job_radar.backup import backup_database, restore_database
 
 
@@ -79,3 +83,39 @@ class BackupTests(unittest.TestCase):
             connection = sqlite3.connect(target)
             self.assertEqual(connection.execute("SELECT title FROM jobs").fetchone()[0], "Original")
             connection.close()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_backup_cli_uses_merged_config(tmp_path, enabled):
+    config = tmp_path / "settings.yaml"
+    config.write_text(
+        "backups:\n  path: base-backups\n  retention_days: 5\n", encoding="utf-8"
+    )
+    config.with_name("settings.local.yaml").write_text(
+        f"backups:\n  path: local-backups\n  enabled: {str(enabled).lower()}\n",
+        encoding="utf-8",
+    )
+    with (
+        patch("sys.argv", ["backup", "--config", str(config)]),
+        patch.object(backup, "backup_database") as create,
+        patch("builtins.print"),
+    ):
+        backup.main()
+    if enabled:
+        create.assert_called_once_with(Path("local-backups"), 5)
+    else:
+        create.assert_not_called()
+
+
+def test_backup_cli_missing_config_keeps_defaults(tmp_path):
+    config = tmp_path / "missing.yaml"
+    config.with_name("missing.local.yaml").write_text(
+        "backups:\n  enabled: false\n", encoding="utf-8"
+    )
+    with (
+        patch("sys.argv", ["backup", "--config", str(config)]),
+        patch.object(backup, "backup_database") as create,
+        patch("builtins.print"),
+    ):
+        backup.main()
+    create.assert_called_once_with(Path("data/backups"), 14)

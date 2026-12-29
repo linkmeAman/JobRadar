@@ -14,6 +14,32 @@ application only after confirmation. Enable or disable it under
 **Applications > Applied for you**; it starts off. See
 [automatic applications](docs/auto-apply.md) for setup, limits, and stop reasons.
 
+## Set up your own copy
+
+1. Clone this repository and enter its folder: `git clone <repository-url> JobRadar`,
+   then `cd JobRadar`.
+2. Create `.venv` and install both requirements files using the
+   [platform setup commands](#setup).
+3. Run `cp .env.example .env` and fill in your credentials. Put your PDF at
+   `resumes/resume.pdf` (create `resumes/` first). For local runs, set
+   `JOB_RADAR_RESUME_PATHS=resumes/resume.pdf` in `.env`; the example uses Docker's
+   `/app/resumes/resume.pdf` path.
+4. Optionally create `config.local.yaml`; its YAML values override `config.yaml`
+   (Docker needs [one extra mount](docs/configuration.md#precedence) for it).
+   For automatic applications, optionally copy
+   [`docs/answers.example.yaml`](docs/answers.example.yaml) to
+   `resumes/answers.yaml` and complete it; see [automatic applications](docs/auto-apply.md).
+5. Start the [local UI](#local-ui) or a [normal run](#normal-run), choose
+   [Docker](#docker-deployment), or run `deploy/macos/install.sh` for the three
+   [macOS services](docs/macos-services.md).
+
+| Personal information | Local file | Git policy |
+|---|---|---|
+| Credentials and machine paths | `.env` | never committed |
+| Resume, answers, contacts, verified facts | `resumes/` | never committed |
+| Search and matching overrides | `config.local.yaml` | never committed |
+| Jobs, documents, logs, generated packets | `data/`, `output/` | never committed |
+
 ## Runtime flow
 
 ```text
@@ -595,8 +621,7 @@ Prepare the mounted resume directory and credentials:
 
 ```bash
 mkdir -p resumes data
-cp /path/to/Aman_Singh.pdf resumes/
-cp /path/to/Aman_Singh_CV.pdf resumes/
+cp /path/to/resume.pdf resumes/resume.pdf
 cp .env.example .env  # or create .env with the Telegram variables
 ```
 
@@ -625,7 +650,7 @@ directory. To use other
 resume filenames or a different cadence, set these in `.env`:
 
 ```dotenv
-JOB_RADAR_RESUME_PATHS=/app/resumes/Aman_Singh.pdf,/app/resumes/Aman_Singh_CV.pdf
+JOB_RADAR_RESUME_PATHS=/app/resumes/resume.pdf
 JOB_RADAR_INTERVAL_SECONDS=1800
 JOB_RADAR_BACKUP_INTERVAL_SECONDS=86400
 JOB_RADAR_BACKUP_RETENTION_DAYS=14

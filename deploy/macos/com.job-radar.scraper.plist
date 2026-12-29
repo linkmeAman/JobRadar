@@ -7,22 +7,22 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/tr/Documents/radar/run-scraper.sh</string>
+        <string>__PROJECT__/run-scraper.sh</string>
     </array>
     <key>WorkingDirectory</key>
-    <string>/Users/tr/Documents/radar</string>
+    <string>__PROJECT__</string>
     <key>EnvironmentVariables</key>
     <dict>
         <key>HOME</key>
-        <string>/Users/tr</string>
+        <string>__HOME__</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>StartInterval</key>
     <integer>900</integer>
     <key>StandardOutPath</key>
-    <string>/Users/tr/Documents/radar/data/scraper-stdout.log</string>
+    <string>__PROJECT__/data/scraper-stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/tr/Documents/radar/data/scraper-stderr.log</string>
+    <string>__PROJECT__/data/scraper-stderr.log</string>
 </dict>
 </plist>

@@ -7,14 +7,14 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/tr/Documents/radar/run-ui.sh</string>
+        <string>__PROJECT__/run-ui.sh</string>
     </array>
     <key>WorkingDirectory</key>
-    <string>/Users/tr/Documents/radar</string>
+    <string>__PROJECT__</string>
     <key>EnvironmentVariables</key>
     <dict>
         <key>HOME</key>
-        <string>/Users/tr</string>
+        <string>__HOME__</string>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
@@ -23,8 +23,8 @@
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/Users/tr/Documents/radar/data/ui-stdout.log</string>
+    <string>__PROJECT__/data/ui-stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/tr/Documents/radar/data/ui-stderr.log</string>
+    <string>__PROJECT__/data/ui-stderr.log</string>
 </dict>
 </plist>

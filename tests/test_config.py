@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
-from unittest.mock import mock_open, patch
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+import pytest
 import yaml
 
 from job_radar import main
@@ -119,7 +121,120 @@ class ConfigTests(unittest.TestCase):
             },
         }
         with (
-            patch.object(Path, "open", mock_open(read_data=yaml.safe_dump(config))),
+            TemporaryDirectory() as directory,
             patch.dict("os.environ", {}, clear=True),
         ):
-            self.assertEqual(main.load_config(), config)
+            path = Path(directory) / "config.yaml"
+            path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            self.assertEqual(main.load_config(path), config)
+
+
+@pytest.fixture
+def config_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("JOB_RADAR_RESUME_PATHS", raising=False)
+    path = tmp_path / "settings.yaml"
+    path.write_text(
+        yaml.safe_dump({
+            "searches": [], "resume": {}, "scraping": {}, "matching": {},
+        }),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_local_config_merges_mappings_and_replaces_other_values(config_path):
+    base = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    base.update({
+        "matching": {"minimum_score": 6, "allowed_countries": ["India"]},
+        "auto_apply": {"max_per_day": 10, "headless": False},
+        "nested": {"settings": {"keep": True, "replace": 1}},
+        "mapping_to_scalar": {"old": True},
+        "scalar_to_mapping": 1,
+    })
+    config_path.write_text(yaml.safe_dump(base), encoding="utf-8")
+    config_path.with_name("settings.local.yaml").write_text(
+        yaml.safe_dump({
+            "matching": {"allowed_countries": ["Canada"]},
+            "auto_apply": {"max_per_day": 3},
+            "searches": [{"name": "example"}],
+            "nested": {"settings": {"replace": None}},
+            "mapping_to_scalar": False,
+            "scalar_to_mapping": {"new": True},
+        }),
+        encoding="utf-8",
+    )
+
+    assert main.load_config(config_path) == {
+        **base,
+        "matching": {"minimum_score": 6, "allowed_countries": ["Canada"]},
+        "auto_apply": {"max_per_day": 3, "headless": False},
+        "searches": [{"name": "example"}],
+        "nested": {"settings": {"keep": True, "replace": None}},
+        "mapping_to_scalar": False,
+        "scalar_to_mapping": {"new": True},
+    }
+
+
+@pytest.mark.parametrize("contents", [None, "", "# Private settings\n"])
+def test_absent_or_empty_local_config_changes_nothing(config_path, contents):
+    if contents is not None:
+        config_path.with_name("settings.local.yaml").write_text(
+            contents, encoding="utf-8"
+        )
+    assert main.load_config(config_path) == yaml.safe_load(
+        config_path.read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("contents", ["[asha@example.com", "[asha@example.com]",
+                                      "false", "0", "null", "date: 2026-13-40"])
+def test_bad_config_names_file_without_contents(config_path, local, contents):
+    path = config_path.with_name("settings.local.yaml") if local else config_path
+    path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ValueError) as error:
+        main.load_config(config_path)
+
+    assert str(path) in str(error.value)
+    assert str(error.value) in {
+        f"Invalid YAML in {path}", f"{path} must contain a mapping",
+    }
+    assert error.value.__suppress_context__ or not error.value.__context__
+
+
+@pytest.mark.parametrize("override", [
+    {"searches": None}, {"resume": []}, {"scraping": False}, {"matching": 1},
+    {"notifications": {"digest_hours": [24]}},
+])
+def test_local_config_is_validated_after_merging(config_path, override):
+    config_path.with_name("settings.local.yaml").write_text(
+        yaml.safe_dump(override), encoding="utf-8"
+    )
+    with pytest.raises(ValueError):
+        main.load_config(config_path)
+
+
+def test_resume_environment_override_wins_over_local_config(config_path, monkeypatch):
+    config_path.with_name("settings.local.yaml").write_text(
+        "resume:\n  paths: [local.pdf]\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("JOB_RADAR_RESUME_PATHS", "one.pdf, two.pdf")
+    assert main.load_config(config_path)["resume"]["paths"] == ["one.pdf", "two.pdf"]
+
+
+def test_local_config_does_not_change_yaml_aliases(config_path):
+    text = config_path.read_text(encoding="utf-8")
+    config_path.write_text(
+        text + "\nfirst: &same {enabled: true}\nsecond: *same\n", encoding="utf-8"
+    )
+    local = config_path.with_name("settings.local.yaml")
+    local.write_text("first: {enabled: false}", encoding="utf-8")
+    config = main.load_config(config_path)
+    assert (config["first"], config["second"]) == (
+        {"enabled": False}, {"enabled": True}
+    )
+    local.unlink()
+    local.symlink_to(config_path.with_name("missing.yaml"))
+    with pytest.raises(FileNotFoundError):
+        main.load_config(config_path)
