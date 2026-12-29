@@ -313,7 +313,7 @@ def _authentic(message: Any, host: str) -> bool:
     # Gmail adds its own result on top; anything lower came with the message.
     result = _text((message.get_all("Authentication-Results") or [""])[0]).lower()
     domain = parseaddr(message.get("From", ""))[1].rpartition("@")[2].lower()
-    signed = re.search(r"\bdmarc=pass\b.*?\bheader\.from=([\w.-]+)", result)
+    signed = re.search(r"\bdmarc=pass\b[^;]*?\bheader\.from=([\w.-]+)", result)
     return bool(
         result.startswith("mx.google.com;")
         and signed
@@ -548,6 +548,10 @@ def greenhouse_code(after: datetime) -> str | None:
     criteria = f'(SINCE {date} OR FROM "greenhouse.io" FROM "greenhouse-mail.io")'
     try:
         with _mailbox(10) as (mailbox, host, _state):
+            host = host.strip().lower().rstrip(".")
+            if host != DEFAULT_HOST:
+                return None
+
             def limit() -> None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
