@@ -47,6 +47,7 @@ def lane(tmp_path, monkeypatch):
     answers.remember = Mock()
     form = ModuleType("job_radar.greenhouse_form")
     form.Skip = Skip
+    form.BrowserUnavailable = type("BrowserUnavailable", (RuntimeError,), {})
     form.form_url = Mock(
         side_effect=lambda url, board: (
             url
@@ -65,6 +66,7 @@ def lane(tmp_path, monkeypatch):
     monkeypatch.setattr(auto_apply.notifier, "send_text", notify)
     monkeypatch.setattr(auto_apply, "_boards", lambda: {})
     monkeypatch.setattr(auto_apply, "_child", None)
+    monkeypatch.setattr(auto_apply, "_paused_until", None, raising=False)
     monkeypatch.delenv("JOB_RADAR_APPLICATION_RESUME_PATH", raising=False)
     config = {
         "auto_apply": {
@@ -329,7 +331,7 @@ def test_confirmed_gate_tracking_evidence_and_notification(lane):
     )
     assert "asha@example.com" not in repr(query("SELECT * FROM form_runs"))
     assert "asha@example.com" not in lane.notify.call_args.args[0]
-    assert "sent" in lane.notify.call_args.args[0]
+    assert lane.notify.call_args.args[0].startswith("Applied:")
     assert auto_apply.run(lane.config) == 0
     lane.notify.assert_called_once()
 
@@ -393,7 +395,7 @@ def test_filling_recovery_retries_only_once(lane):
     auto_apply.turn(lane.config, True)
     lane.form.apply.return_value = result("retry")
     assert auto_apply.run(lane.config) == 1
-    assert query("SELECT status,attempts FROM form_runs") == [("retry", 2)]
+    assert query("SELECT status,attempts FROM form_runs") == [("skipped", 2)]
     assert auto_apply.run(lane.config) == 0
 
 
@@ -507,7 +509,7 @@ def test_only_child_recovers_without_new_due_jobs(lane, monkeypatch, status):
     lane.notify.assert_not_called()
     popen.assert_called_once()
     auto_apply.run(lane.config)
-    expected = {"filling": "retry", "sending": "unsure", "unsure": "confirmed"}
+    expected = {"filling": "skipped", "sending": "unsure", "unsure": "confirmed"}
     assert query("SELECT status FROM form_runs") == [(expected[status],)]
 
 
@@ -557,7 +559,7 @@ def test_new_unknown_questions_are_reported_and_stored(lane):
     question = Question("field1", "Notice period", "text", True)
     lane.form.apply.return_value = result("skipped", unanswered=(question,))
     assert auto_apply.run(lane.config) == 1
-    assert "1 new questions" in lane.notify.call_args.args[0]
+    assert "1 new question on the dashboard." in lane.notify.call_args.args[0]
     assert auto_apply.overview(lane.config)["questions"][0]["label"] == "Notice period"
     assert auto_apply.run(lane.config) == 0
 
@@ -655,6 +657,8 @@ def test_recent_application_matches_normalized_opening(lane, days, expected):
     auto_apply.application_tracker.mark_applied(
         "bbbbbb", now=NOW - timedelta(days=days)
     )
+    query("UPDATE job_feedback SET updated_at=?",
+          ((NOW - timedelta(days=days)).isoformat(),))
     assert bool(auto_apply.due(lane.config)) is expected
 
 
@@ -751,6 +755,7 @@ def test_worker_reads_without_migration_or_write_lock(lane, monkeypatch, on):
         ("Gurugram", "India"),
         ("Chennai, Tamil Nadu; Pune, Maharashtra, India", "India"),
         ("Bengaluru / Hyderabad (Hybrid)", "India"),
+        ("Pune or Delhi", "India"),
         ("Remote - India", "India"),
         ("Remote - Global", ""),
         ("Pune, India; Remote - Global", ""),
@@ -887,6 +892,376 @@ def test_child_entrypoint_logs_error_type_without_answers(lane, monkeypatch, cap
     monkeypatch.setattr(
         auto_apply, "run", Mock(side_effect=RuntimeError("asha@example.com"))
     )
-    auto_apply.main()
+    with pytest.raises(SystemExit) as error:
+        auto_apply.main()
+    assert error.value.code != 0
     assert "RuntimeError" in caplog.text
     assert "asha@example.com" not in caplog.text
+
+
+def packet(identity, at=NOW):
+    query(
+        "INSERT INTO application_packets "
+        "(packet_id,job_id,status,extractor_version,created_at,updated_at) "
+        "VALUES(?,?,'draft',1,?,?)",
+        (identity, identity, at.isoformat(), at.isoformat()),
+    )
+
+
+def test_due_leaves_prepared_packets_to_owner(lane):
+    packet(job())
+    assert not auto_apply.due(lane.config)
+
+
+@pytest.mark.parametrize(
+    "decision",
+    ["apply", "network_first", "save", "reject", "ineligible",
+     "irrelevant", "applied", "inactive", "packet"],
+)
+@pytest.mark.parametrize("days", [29, 31])
+def test_owner_decision_covers_same_opening_from_other_source(lane, decision, days):
+    job()
+    at = NOW - timedelta(days=days)
+    other = job(
+        "other", site="linkedin", company="Example Labs Inc.",
+        first_seen_at=at.isoformat(),
+    )
+    if decision == "packet":
+        packet(other, at)
+    elif decision == "inactive":
+        query("UPDATE seen_jobs SET is_active=0,expired_at=? WHERE job_id=?",
+              (at.isoformat(), other))
+    elif decision in {"irrelevant", "applied"}:
+        query("INSERT INTO job_feedback VALUES(?,?,?)",
+              (other, decision, at.isoformat()))
+    else:
+        query("INSERT INTO job_triage(job_id,decision,decided_at,updated_at) "
+              "VALUES(?,?,?,?)", (other, decision, at.isoformat(), at.isoformat()))
+    assert bool(auto_apply.due(lane.config)) is (days > 30)
+
+
+@pytest.mark.parametrize("noisy", ["aaaaaa", "other"])
+def test_due_compares_clean_titles(lane, noisy):
+    job(title="Backend Engineer (Remote)" if noisy == "aaaaaa" else
+        "Backend Engineer")
+    job("bbbbbb", site="linkedin", title="Backend Engineer (Remote)" if
+        noisy == "other" else "Backend Engineer")
+    auto_apply.application_tracker.mark_applied("bbbbbb", now=NOW)
+    assert not auto_apply.due(lane.config)
+
+
+@pytest.mark.parametrize(
+    "matching,expected",
+    [
+        ({"company_blacklist": ["Example Labs Inc."]}, False),
+        ({"company_allowlist": ["Other Example"]}, False),
+        ({"company_allowlist": ["Example Labs Inc."]}, True),
+        ({"company_allowlist": []}, True),
+        ({"company_blacklist": ["Example Labs"],
+          "company_allowlist": ["Example Labs"]}, False),
+    ],
+)
+def test_due_rechecks_current_company_rules(lane, matching, expected):
+    job()
+    lane.config["matching"] = matching
+    assert bool(auto_apply.due(lane.config)) is expected
+
+
+@pytest.mark.parametrize(
+    "posted,seen_days,expected",
+    [(4, 0, False), (3, 0, True), (None, 4, False), (None, 0, True),
+     (0, 4, True)],
+)
+def test_due_uses_posted_age_before_discovery_age(lane, posted, seen_days, expected):
+    job(date_posted=(NOW - timedelta(days=posted)).isoformat()
+        if posted is not None else None,
+        first_seen_at=(NOW - timedelta(days=seen_days)).isoformat())
+    assert bool(auto_apply.due(lane.config)) is expected
+
+
+@pytest.mark.parametrize("place", ["IND, OR", "Delhi, OR", "Delhi, or", "Delhi OR"])
+def test_oregon_is_not_an_indian_location(lane, place):
+    assert auto_apply._answer_job(
+        {"city": place, "site": "ats:greenhouse"}
+    )["country"] == ""
+
+
+@pytest.mark.parametrize("stage", ["result", "tracking", "stop"])
+def test_final_writes_retry_database_lock_without_losing_result(
+    lane, monkeypatch, stage
+):
+    job()
+    auto_apply.turn(lane.config, True)
+    connect = auto_apply._connect
+    mark = auto_apply._mark_applied
+    stop = auto_apply._stop_if_unsure
+    calls = 0
+
+    def sometimes_locked(action, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise sqlite3.OperationalError("database is locked")
+        return action(*args, **kwargs)
+
+    def apply(url, **kwargs):
+        kwargs["before_submit"]()
+        if stage == "result":
+            monkeypatch.setattr(
+                auto_apply, "_connect",
+                lambda **kw: sometimes_locked(connect, **kw),
+            )
+        elif stage == "tracking":
+            monkeypatch.setattr(
+                auto_apply, "_mark_applied", lambda j: sometimes_locked(mark, j)
+            )
+        else:
+            monkeypatch.setattr(
+                auto_apply, "_stop_if_unsure",
+                lambda c: sometimes_locked(stop, c),
+            )
+        return result()
+
+    lane.form.apply.side_effect = apply
+    monkeypatch.setattr(auto_apply, "sleep", Mock(), raising=False)
+    assert auto_apply.run(lane.config) == 1
+    assert calls >= 3
+    assert query("SELECT status FROM form_runs") == [("confirmed",)]
+    assert query("SELECT status FROM applications") == [("submitted",)]
+    lane.notify.assert_called_once()
+
+
+def test_final_write_retry_stops_after_two_minutes(lane, monkeypatch):
+    clock = Mock(side_effect=[0, 119, 120])
+    pause = Mock()
+    action = Mock(side_effect=sqlite3.OperationalError("locked"))
+    monkeypatch.setattr(auto_apply, "monotonic", clock)
+    monkeypatch.setattr(auto_apply, "sleep", pause)
+    with pytest.raises(sqlite3.OperationalError):
+        auto_apply._retry_write(action)
+    assert action.call_count == 2
+    pause.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize("where", ["connect", "commit"])
+def test_lock_in_gate_is_a_safe_retry(lane, monkeypatch, where):
+    job()
+    auto_apply.turn(lane.config, True)
+    connect = auto_apply._connect
+
+    def fail_write(**kwargs):
+        if kwargs.get("read_only"):
+            return connect(**kwargs)
+        if where == "connect":
+            raise sqlite3.OperationalError("database is locked")
+        connection = connect(**kwargs)
+
+        class LockedCommit:
+            def __enter__(self):
+                return connection.__enter__()
+
+            def __exit__(self, *args):
+                connection.rollback()
+                raise sqlite3.OperationalError("database is locked")
+
+            def close(self):
+                connection.close()
+
+        return LockedCommit()
+
+    def apply(url, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(auto_apply, "_connect", fail_write)
+            kwargs["before_submit"]()
+        pytest.fail("Submit must not be clicked")
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    assert query("SELECT status,sent_at FROM form_runs") == [("retry", None)]
+    lane.notify.assert_not_called()
+
+
+def test_promoted_recovery_does_not_send_uncertain_message(lane):
+    job()
+    form_run("aaaaaa", "sending")
+    auto_apply.application_tracker.mark_applied("aaaaaa", now=NOW)
+    auto_apply._recover(lane.config)
+    assert query("SELECT status FROM form_runs") == [("confirmed",)]
+    lane.notify.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["retry", "filling"])
+def test_exhausted_retries_are_skipped_and_reported_once(lane, status):
+    job()
+    form_run("aaaaaa", status, attempts=2)
+    auto_apply._recover(lane.config)
+    auto_apply._recover(lane.config)
+    assert query("SELECT status,reason FROM form_runs") == [
+        ("skipped", "could not be completed twice")
+    ]
+    lane.notify.assert_called_once_with(
+        "Skipped: Example Labs - Backend Engineer (could not be completed twice)."
+    )
+
+
+def test_second_live_retry_is_skipped_and_first_is_silent(lane):
+    job()
+    auto_apply.turn(lane.config, True)
+    lane.form.apply.return_value = result("retry")
+    assert auto_apply.run(lane.config) == 1
+    lane.notify.assert_not_called()
+    assert auto_apply.run(lane.config) == 1
+    assert query("SELECT status,attempts,reason FROM form_runs") == [
+        ("skipped", 2, "could not be completed twice")
+    ]
+    lane.notify.assert_called_once()
+
+
+@pytest.mark.parametrize("status", ["confirmed", "retry"])
+def test_worker_starts_recovery_for_untracked_or_exhausted_result(
+    lane, monkeypatch, status
+):
+    job()
+    form_run("aaaaaa", status, attempts=2)
+    auto_apply.turn(lane.config, True)
+    thread = Mock()
+    monkeypatch.setattr(auto_apply.threading, "Thread", thread)
+    popen = Mock()
+    monkeypatch.setattr(auto_apply.subprocess, "Popen", popen)
+    auto_apply.maybe_start(lane.config)
+    thread.call_args.kwargs["target"]()
+    popen.assert_called_once()
+
+
+def test_chrome_start_failure_keeps_attempt_and_stops_run(lane, monkeypatch):
+    from job_radar import main as entrypoint
+
+    job()
+    job("second", company="Second Example")
+    auto_apply.turn(lane.config, True)
+    alert = Mock()
+    monkeypatch.setattr(entrypoint, "_alert_once", alert)
+    lane.form.apply.side_effect = lane.form.BrowserUnavailable("private details")
+    with pytest.raises(lane.form.BrowserUnavailable):
+        auto_apply.run(lane.config)
+    assert query("SELECT status,attempts FROM form_runs") == [("retry", 0)]
+    lane.form.apply.assert_called_once()
+    lane.notify.assert_not_called()
+    assert "Automatic applying cannot start Chrome" in alert.call_args.args[1]
+    assert "private details" not in repr(alert.call_args)
+
+
+def test_missing_playwright_alerts_without_starting_a_job(lane, monkeypatch):
+    from job_radar import main as entrypoint
+
+    job()
+    auto_apply.turn(lane.config, True)
+    monkeypatch.delattr(job_radar, "greenhouse_form")
+    monkeypatch.setitem(sys.modules, "job_radar.greenhouse_form", None)
+    alert = Mock()
+    monkeypatch.setattr(entrypoint, "_alert_once", alert)
+    with pytest.raises(ImportError):
+        auto_apply.run(lane.config)
+    assert not query("SELECT * FROM form_runs")
+    assert "Automatic applying cannot start Chrome" in alert.call_args.args[1]
+
+
+def test_missing_playwright_in_worker_alerts_and_pauses(lane, monkeypatch):
+    from job_radar import main as entrypoint
+
+    job()
+    auto_apply.turn(lane.config, True)
+    monkeypatch.delattr(job_radar, "greenhouse_form")
+    monkeypatch.setitem(sys.modules, "job_radar.greenhouse_form", None)
+    alert = Mock()
+    monkeypatch.setattr(entrypoint, "_alert_once", alert)
+    thread = Mock()
+    monkeypatch.setattr(auto_apply.threading, "Thread", thread)
+    popen = Mock()
+    monkeypatch.setattr(auto_apply.subprocess, "Popen", popen)
+    for _ in range(2):
+        auto_apply.maybe_start(lane.config)
+        thread.call_args.kwargs["target"]()
+    assert auto_apply._paused_until == NOW + timedelta(minutes=30)
+    alert.assert_called_once()
+    popen.assert_not_called()
+
+
+def test_child_error_pauses_start_for_thirty_minutes(lane, monkeypatch):
+    job()
+    auto_apply.turn(lane.config, True)
+    monkeypatch.setattr(auto_apply, "_child", Mock(poll=Mock(return_value=1)))
+    thread = Mock()
+    monkeypatch.setattr(auto_apply.threading, "Thread", thread)
+    popen = Mock()
+    monkeypatch.setattr(auto_apply.subprocess, "Popen", popen)
+    for minutes in [0, 29, 30]:
+        monkeypatch.setattr(
+            auto_apply, "_now", lambda: NOW + timedelta(minutes=minutes)
+        )
+        auto_apply.maybe_start(lane.config)
+        thread.call_args.kwargs["target"]()
+        assert popen.call_count == int(minutes == 30)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_dashboard_and_answer_lookup_only_read_even_before_migration(
+    lane, monkeypatch, missing
+):
+    job()
+    question = Question("notice", "Notice period", "text", True)
+    form_run("aaaaaa", "skipped", questions=(question,))
+    if missing:
+        query("DROP TABLE form_runs")
+    connect = auto_apply.storage.connect
+
+    def read_only(path, *, read_only=False):
+        assert read_only, "Dashboard and lookup must not migrate or write"
+        return connect(path, read_only=True)
+
+    monkeypatch.setattr(auto_apply.storage, "connect", read_only)
+    assert len(auto_apply.overview(lane.config)["runs"]) == int(not missing)
+    if missing:
+        with pytest.raises(ValueError, match="unknown question id"):
+            auto_apply.save_answer(lane.config, "notice period", "30 days")
+    else:
+        auto_apply.save_answer(lane.config, "notice period", "30 days")
+
+
+@pytest.mark.parametrize("command", ["/autoapply", "/autoapply on", "/autoapply off"])
+def test_autoapply_commands_report_database_busy(lane, monkeypatch, command):
+    from job_radar import main as entrypoint
+
+    monkeypatch.setattr(entrypoint, "load_config", lambda: lane.config)
+    monkeypatch.setattr(
+        auto_apply, "_connect", Mock(side_effect=sqlite3.OperationalError("locked"))
+    )
+    job_db = dedupe.DATABASE_PATH
+    if not job_db.exists():
+        job_db.touch()
+    reply = auto_apply.application_tracker._command_reply(command)
+    assert "busy, try again" in reply.lower()
+
+
+@pytest.mark.parametrize(
+    "status,questions,expected",
+    [
+        ("confirmed", 0, "Applied: Example Labs - Backend Engineer"),
+        ("skipped", 0, "Skipped: Example Labs - Backend Engineer (closed)."),
+        ("skipped", 2, "Skipped: Example Labs - Backend Engineer (closed). "
+         "2 new questions on the dashboard."),
+        ("unsure", 0, "Not sure it was sent: Example Labs - Backend Engineer. "
+         "Check your mail before applying again."),
+    ],
+)
+def test_notifications_use_plain_outcome_text(lane, status, questions, expected):
+    auto_apply._notify(
+        {"company": "Example Labs", "title": "Backend Engineer"},
+        status, "closed", questions,
+    )
+    lane.notify.assert_called_once_with(expected)
+
+
+def test_deployment_docs_explain_service_write_access():
+    document = Path(__file__).resolve().parents[1] / "docs" / "auto-apply.md"
+    assert "systemd units and Docker setup need write access" in document.read_text()

@@ -16,9 +16,11 @@ from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from . import (
+    application_packets,
     application_tracker,
     dedupe,
     document_library,
@@ -31,7 +33,9 @@ from . import (
 )
 
 _SWITCH = "auto_apply_on"
+_RETRIES_EXHAUSTED = "could not be completed twice"
 _child: subprocess.Popen | None = None
+_paused_until: datetime | None = None
 _starting = threading.Lock()
 
 
@@ -45,6 +49,30 @@ def _connect(*, read_only=False):
     if not read_only:
         connection.execute("PRAGMA synchronous = FULL")
     return connection
+
+
+def _retry_write(action):
+    deadline = monotonic() + 120
+    while True:
+        try:
+            return action()
+        except sqlite3.OperationalError:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise
+            sleep(min(1, remaining))
+
+
+def _read_runs(sql, parameters=()):
+    if not dedupe.DATABASE_PATH.exists():
+        return []
+    with closing(_connect(read_only=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='form_runs'"
+        ).fetchone():
+            return []
+        return connection.execute(sql, parameters).fetchall()
 
 
 def _on() -> bool:
@@ -116,6 +144,7 @@ def _answer_job(row) -> dict:
     if (
         not job["country"]
         and job["site"] == "ats:greenhouse"
+        and not re.search(r"\bOR\b|,\s*(?i:or)\b", job["city"])
         and matcher._country_matches(job["city"], ["india"])
     ):
         places = (
@@ -176,16 +205,15 @@ def overview(config) -> dict:
     cutoff = current - timedelta(
         days=config.get("auto_apply", {}).get("max_age_days", 3)
     )
-    with closing(_connect()) as connection:
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            "SELECT f.*,m.title,m.company,m.country,m.city,m.site,"
-            "julianday(m.first_seen_at) BETWEEN julianday(?) "
-            "AND julianday(?) AS in_age "
-            "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
-            "ORDER BY f.updated_at DESC,f.job_id",
-            (cutoff.isoformat(), current.isoformat()),
-        ).fetchall()
+    rows = _read_runs(
+        "SELECT f.*,m.title,m.company,m.country,m.city,m.site,"
+        "COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)) "
+        "BETWEEN julianday(?) "
+        "AND julianday(?) AS in_age "
+        "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
+        "ORDER BY f.updated_at DESC,f.job_id",
+        (cutoff.isoformat(), current.isoformat()),
+    )
     for row in rows:
         job = _answer_job(row)
         sent = []
@@ -241,10 +269,7 @@ def overview(config) -> dict:
 def save_answer(config, question_id: str, value) -> None:
     from . import form_answers
 
-    with closing(_connect()) as connection:
-        rows = connection.execute(
-            "SELECT questions FROM form_runs WHERE status='skipped'"
-        ).fetchall()
+    rows = _read_runs("SELECT questions FROM form_runs WHERE status='skipped'")
     for (raw,) in rows:
         for question in _questions(raw):
             if form_answers.question_id(question) == question_id:
@@ -271,6 +296,10 @@ def _boards() -> dict[str, set[str]]:
 
 def due(config, now=None) -> list[dict]:
     return _due(config, now)
+
+
+def _opening(company, title):
+    return market._opening(company, application_packets.clean_title(title, company))
 
 
 def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
@@ -306,10 +335,12 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
                WHERE m.matched=1 AND m.country_eligible=1
                  AND m.site='ats:greenhouse' AND m.action_priority>=?
                  AND m.description_complete=1 AND trim(m.description)!=''
-                 AND julianday(m.first_seen_at)>=julianday(?)
-                 AND julianday(m.first_seen_at)<=julianday(?)
+                 AND COALESCE(julianday(m.date_posted),julianday(m.first_seen_at))
+                     BETWEEN julianday(?) AND julianday(?)
                  AND f.sent_at IS NULL
                  AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.job_id=m.job_id)
+                 AND NOT EXISTS(SELECT 1 FROM application_packets p
+                                WHERE p.job_id=m.job_id)
                  AND NOT EXISTS(SELECT 1 FROM job_triage t WHERE t.job_id=m.job_id)
                  AND NOT EXISTS(SELECT 1 FROM job_feedback b WHERE b.job_id=m.job_id
                                 AND b.label IN ('irrelevant','applied'))
@@ -319,30 +350,49 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
             (settings.get("minimum_priority", 50), cutoff, current.isoformat()),
         ).fetchall()
         duplicates = connection.execute(
-            """SELECT COALESCE(m.company,s.company) AS company,
-                      COALESCE(m.title,s.title) AS title,a.job_id
-               FROM applications a LEFT JOIN market_jobs m USING(job_id)
+            """WITH decisions AS (
+                 SELECT job_id,applied_at AS at FROM applications
+                 UNION ALL SELECT job_id,updated_at FROM form_runs
+                 UNION ALL SELECT job_id,updated_at FROM job_triage
+                 UNION ALL SELECT job_id,updated_at FROM job_feedback
+                   WHERE label IN ('irrelevant','applied')
+                 UNION ALL SELECT job_id,updated_at FROM application_packets
+                 UNION ALL SELECT s.job_id,
+                   COALESCE(s.expired_at,s.first_seen_at,m.first_seen_at)
+                   FROM seen_jobs s LEFT JOIN market_jobs m USING(job_id)
+                   WHERE s.is_active=0
+               )
+               SELECT COALESCE(m.company,s.company) AS company,
+                      COALESCE(m.title,s.title) AS title,d.job_id
+               FROM decisions d LEFT JOIN market_jobs m USING(job_id)
                LEFT JOIN seen_jobs s USING(job_id)
-               WHERE julianday(a.applied_at)>=julianday(?)
-               UNION ALL
-               SELECT m.company,m.title,f.job_id FROM form_runs f
-               JOIN market_jobs m USING(job_id)
-               WHERE julianday(f.updated_at)>=julianday(?)""",
-            (recent, recent),
+               WHERE julianday(d.at)>=julianday(?)""",
+            (recent,),
         ).fetchall()
     openings: dict[tuple, set[str]] = {}
     for item in duplicates:
-        if opening := market._opening(item["company"], item["title"]):
+        if opening := _opening(item["company"], item["title"]):
             openings.setdefault(opening, set()).add(item["job_id"])
     never = {dedupe.normalize_company(name) for name in answers.never_apply}
+    matching = config.get("matching", {})
+    never.update(
+        dedupe.normalize_company(name)
+        for name in matching.get("company_blacklist", [])
+    )
+    allowed = {
+        dedupe.normalize_company(name)
+        for name in matching.get("company_allowlist", [])
+    }
     boards = _boards()
     result = []
     for row in rows:
         job = _answer_job(row)
         if job["job_id"] in visited:
             continue
-        opening = market._opening(job["company"], job["title"])
+        opening = _opening(job["company"], job["title"])
         if not opening or opening[0] in never:
+            continue
+        if allowed and opening[0] not in allowed:
             continue
         if openings.get(opening, set()) - {job["job_id"]}:
             continue
@@ -375,16 +425,25 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
 
 
 def _notify(job, status: str, reason: str = "", questions: int = 0, *, stopped=False):
+    if status == "retry":
+        return
+    opening = f"{job['company']} - {job['title']}"
     if status == "confirmed":
-        detail = "sent"
+        detail = f"Applied: {opening}"
     elif status == "unsure":
-        detail = "not sure, check by hand"
+        detail = (
+            f"Not sure it was sent: {opening}. "
+            "Check your mail before applying again."
+        )
     else:
-        detail = f"skipped: {reason}; {questions} new questions"
+        detail = f"Skipped: {opening} ({reason})."
+        if questions:
+            noun = "question" if questions == 1 else "questions"
+            detail += f" {questions} new {noun} on the dashboard."
     if stopped:
-        detail += "; auto apply switched off after two uncertain results"
+        detail += " Auto apply switched off after two uncertain results."
     try:
-        notifier.send_text(f"{job['company']} — {job['title']}: {detail}")
+        notifier.send_text(detail)
     except Exception as exc:
         logging.error("auto_apply_notification=failed error=%s", type(exc).__name__)
 
@@ -444,20 +503,44 @@ def _recover(config) -> None:
             "WHERE a.job_id=form_runs.job_id AND a.status!='planned')",
             (_now().isoformat(),),
         )
+        still_unsure = {
+            row[0]
+            for row in connection.execute(
+                "SELECT job_id FROM form_runs WHERE status='unsure'"
+            )
+        }
+        exhausted = connection.execute(
+            "SELECT f.job_id,m.title,m.company FROM form_runs f "
+            "LEFT JOIN market_jobs m USING(job_id) "
+            "WHERE f.status='retry' AND f.attempts>=2"
+        ).fetchall()
+        connection.execute(
+            "UPDATE form_runs SET status='skipped',reason=?,updated_at=? "
+            "WHERE status='retry' AND attempts>=2",
+            (_RETRIES_EXHAUSTED, _now().isoformat()),
+        )
         confirmed = connection.execute(
             "SELECT job_id FROM form_runs f WHERE status='confirmed' "
             "AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.job_id=f.job_id)"
         ).fetchall()
     for (job_id,) in confirmed:
-        _mark_applied(job_id)
-    stopped = _stop_if_unsure(config)
+        _retry_write(lambda: _mark_applied(job_id))
+    stopped = _retry_write(lambda: _stop_if_unsure(config))
     for job_id, title, company in uncertain:
-        _notify({"title": title, "company": company}, "unsure", stopped=stopped)
+        if job_id in still_unsure:
+            _notify({"title": title, "company": company}, "unsure", stopped=stopped)
+    for job_id, title, company in exhausted:
+        _notify({"title": title, "company": company}, "skipped", _RETRIES_EXHAUSTED)
 
 
 def run(config) -> int:
     from .form_answers import AnswersError
 
+    try:
+        from . import greenhouse_form
+    except ImportError:
+        _cannot_start_chrome()
+        raise
     try:
         with run_lock.single_instance(
             dedupe.DATABASE_PATH.with_suffix(".autoapply.lock")
@@ -468,6 +551,21 @@ def run(config) -> int:
     except AnswersError:
         _alert_answers()
         return 0
+    except greenhouse_form.BrowserUnavailable:
+        _cannot_start_chrome()
+        raise
+
+
+def _cannot_start_chrome() -> None:
+    global _paused_until
+    from .main import _alert_once
+
+    _paused_until = _now() + timedelta(minutes=30)
+    _alert_once(
+        "auto_apply_chrome",
+        "Automatic applying cannot start Chrome. Check Playwright and Chrome. "
+        "Paused for 30 minutes.",
+    )
 
 
 def _alert_answers() -> None:
@@ -478,6 +576,34 @@ def _alert_answers() -> None:
         "Auto apply is paused: saved answers are missing, invalid, or incomplete. "
         "Fix the answers file to continue.",
     )
+
+
+def _save_result(job_id, status, reason, unanswered):
+    with closing(_connect()) as connection, connection:
+        if status == "retry":
+            attempts = connection.execute(
+                "SELECT attempts FROM form_runs WHERE job_id=?", (job_id,)
+            ).fetchone()[0]
+            if attempts >= 2:
+                status, reason = "skipped", _RETRIES_EXHAUSTED
+        connection.execute(
+            "UPDATE form_runs SET status=?,reason=?,questions=?,updated_at=? "
+            "WHERE job_id=?",
+            (
+                status, reason, json.dumps([asdict(q) for q in unanswered]),
+                _now().isoformat(), job_id,
+            ),
+        )
+    return status, reason
+
+
+def _undo_attempt(job_id):
+    with closing(_connect()) as connection, connection:
+        connection.execute(
+            "UPDATE form_runs SET status='retry',attempts=attempts-1,reason='' "
+            "WHERE job_id=? AND status='filling'",
+            (job_id,),
+        )
 
 
 def _run(config) -> int:
@@ -523,14 +649,15 @@ def _run(config) -> int:
                 ).fetchone()
                 if not switch or switch[0] in {"", "0"}:
                     raise greenhouse_form.Skip("Auto apply is off")
-                sent_at = _now()
+                gate_time = _now()
                 changed = connection.execute(
                     "UPDATE form_runs SET status='sending',sent_at=?,updated_at=? "
                     "WHERE job_id=? AND status='filling'",
-                    (sent_at.isoformat(), sent_at.isoformat(), job_id),
+                    (gate_time.isoformat(), gate_time.isoformat(), job_id),
                 )
                 if changed.rowcount != 1:
                     raise RuntimeError("Submit gate already used")
+            sent_at = gate_time
 
         try:
             explicit = getattr(answers, "resume_path", None)
@@ -573,8 +700,15 @@ def _run(config) -> int:
                 status = "unsure"
             elif sent_at is None and status in {"confirmed", "unsure"}:
                 status, reason = "skipped", "Form did not reach Submit"
+        except greenhouse_form.BrowserUnavailable:
+            _retry_write(lambda: _undo_attempt(job_id))
+            raise
         except Exception as exc:
-            status = "unsure" if sent_at is not None else "skipped"
+            status = (
+                "unsure" if sent_at is not None
+                else "retry" if isinstance(exc, sqlite3.OperationalError)
+                else "skipped"
+            )
             reason = (
                 str(exc)
                 if isinstance(exc, greenhouse_form.Skip)
@@ -582,18 +716,9 @@ def _run(config) -> int:
             )
             unanswered, sent = (), ()
             logging.error("auto_apply=failed error=%s", type(exc).__name__)
-        with closing(_connect()) as connection, connection:
-            connection.execute(
-                "UPDATE form_runs SET status=?,reason=?,questions=?,updated_at=? "
-                "WHERE job_id=?",
-                (
-                    status,
-                    reason,
-                    json.dumps([asdict(question) for question in unanswered]),
-                    _now().isoformat(),
-                    job_id,
-                ),
-            )
+        status, reason = _retry_write(
+            lambda: _save_result(job_id, status, reason, unanswered)
+        )
         if sent:
             try:
                 _write_evidence(config, job_id, sent)
@@ -601,11 +726,11 @@ def _run(config) -> int:
                 logging.error("auto_apply_evidence=failed error=%s", type(exc).__name__)
         if status == "confirmed":
             try:
-                _mark_applied(job_id)
+                _retry_write(lambda: _mark_applied(job_id))
             except Exception as exc:
                 logging.error("auto_apply_tracking=failed error=%s", type(exc).__name__)
         new = {form_answers.question_id(question) for question in unanswered} - known
-        stopped = _stop_if_unsure(config)
+        stopped = _retry_write(lambda: _stop_if_unsure(config))
         _notify(job, status, reason, len(new), stopped=stopped)
         completed += 1
     return completed
@@ -617,11 +742,18 @@ def maybe_start(config) -> None:
         return
 
     def start():
-        global _child
+        global _child, _paused_until
         from .form_answers import AnswersError
 
         try:
-            if _child is not None and _child.poll() is None:
+            if _child is not None:
+                code = _child.poll()
+                if code is None:
+                    return
+                _child = None
+                if code != 0:
+                    _paused_until = _now() + timedelta(minutes=30)
+            if _paused_until is not None and _now() < _paused_until:
                 return
             if not _on():
                 return
@@ -629,7 +761,10 @@ def maybe_start(config) -> None:
                 recovery = connection.execute(
                     "SELECT 1 FROM form_runs f WHERE status IN ('filling','sending') "
                     "OR (status='unsure' AND EXISTS(SELECT 1 FROM applications a "
-                    "WHERE a.job_id=f.job_id AND a.status!='planned')) LIMIT 1"
+                    "WHERE a.job_id=f.job_id AND a.status!='planned')) "
+                    "OR (status='confirmed' AND NOT EXISTS(SELECT 1 FROM "
+                    "applications a WHERE a.job_id=f.job_id)) "
+                    "OR (status='retry' AND attempts>=2) LIMIT 1"
                 ).fetchone()
             ready = bool(recovery)
             if not ready:
@@ -645,7 +780,10 @@ def maybe_start(config) -> None:
                 )
         except AnswersError:
             _alert_answers()
+        except ImportError:
+            _cannot_start_chrome()
         except Exception as exc:
+            _paused_until = _now() + timedelta(minutes=30)
             logging.error("auto_apply_start=failed error=%s", type(exc).__name__)
         finally:
             _starting.release()
@@ -667,6 +805,7 @@ def main() -> None:
         run(load_config())
     except Exception as exc:
         logging.error("auto_apply=failed error=%s", type(exc).__name__)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

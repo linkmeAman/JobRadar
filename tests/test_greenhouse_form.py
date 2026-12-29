@@ -55,6 +55,26 @@ class FormUrlTests(unittest.TestCase):
 
 
 class SubmitTests(unittest.TestCase):
+    def test_chrome_start_failure_is_not_a_job_result(self) -> None:
+        for stage in ("driver", "chrome"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                with mock.patch.object(
+                    greenhouse_form, "sync_playwright"
+                ) as driver, mock.patch.object(greenhouse_form, "_launch") as launch:
+                    if stage == "driver":
+                        driver.return_value.__enter__.side_effect = Error("no driver")
+                    else:
+                        launch.side_effect = Error("cannot start")
+                    with self.assertRaises(greenhouse_form.BrowserUnavailable):
+                        greenhouse_form.apply(
+                            URL, title="Backend Engineer", company="Example Labs",
+                            resolve=lambda question: None,
+                            resume=Path(folder) / "cv.pdf", cover_letter=None,
+                            before_submit=lambda: None, email_code=lambda: None,
+                            profile_dir=Path(folder) / "chrome",
+                            evidence_dir=Path(folder) / "evidence",
+                        )
+
     def test_browser_that_dies_on_the_click_is_unsure(self) -> None:
         page = mock.MagicMock(url=URL)
         page.locator.return_value.locator.return_value.click.side_effect = Error("gone")

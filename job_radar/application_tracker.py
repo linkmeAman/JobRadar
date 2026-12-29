@@ -485,6 +485,10 @@ def _command_reply(text: str) -> str | None:
                 f"✅ Status updated: {change.job_id[:12]} → "
                 f"{change.status}"
             )
+    except sqlite3.Error:
+        if command == "/autoapply":
+            return "Auto apply is busy, try again."
+        raise
     except ValueError as exc:
         return f"❌ {exc}"
     return None

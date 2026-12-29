@@ -64,6 +64,8 @@ The saved-answer path, Chrome profile, and evidence directory must be writable
 by the worker (the UI also writes saved answers). The existing Docker setup
 mounts `resumes/` read-only, so its default saved-answer path needs a writable
 mount or a writable configured location before this flow can save answers.
+The shipped systemd units and Docker setup need write access to the saved-answers
+and Chrome profile paths.
 
 ## Integration contract
 

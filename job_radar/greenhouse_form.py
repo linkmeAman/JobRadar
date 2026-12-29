@@ -159,6 +159,10 @@ class _Retry(Exception):
     """A temporary problem before Submit was pressed."""
 
 
+class BrowserUnavailable(RuntimeError):
+    """Chrome could not start; no job attempt was made."""
+
+
 def _job_id(url: str) -> str | None:
     parts = urlsplit(url)
     found = re.search(r"/jobs/(\d+)(?:/|$)", parts.path)
@@ -204,14 +208,15 @@ def apply(
 ) -> Result:
     """Fill the form at `url` and press Submit once, if every answer is known."""
     evidence = Path(evidence_dir)
-    for folder in (evidence, Path(profile_dir)):
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.chmod(0o700)
-    with sync_playwright() as playwright:
+    with contextlib.ExitStack() as stack:
         try:
+            for folder in (evidence, Path(profile_dir)):
+                folder.mkdir(parents=True, exist_ok=True)
+                folder.chmod(0o700)
+            playwright = stack.enter_context(sync_playwright())
             context = _launch(playwright, Path(profile_dir), headless)
-        except PlaywrightError:
-            return Result("retry", "Chrome did not start")
+        except (PlaywrightError, OSError):
+            raise BrowserUnavailable("Chrome did not start") from None
         try:
             try:
                 page = context.pages[0] if context.pages else context.new_page()
