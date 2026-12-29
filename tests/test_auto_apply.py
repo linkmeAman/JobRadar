@@ -388,6 +388,14 @@ def test_new_board_reaches_own_domain_only_when_unambiguous(lane, source):
     assert not auto_apply.due(lane.config)
 
 
+def test_new_board_does_not_drop_a_job_with_its_own_greenhouse_address(lane):
+    lane.form.form_url.side_effect = form_url
+    url = "https://boards.greenhouse.io/example/jobs/123"
+    job(job_url=url)
+    scrape_state.save_discovered_company("greenhouse", "example-india", "Example Labs")
+    assert [item["form_url"] for item in auto_apply.due(lane.config)] == [url]
+
+
 def test_board_ambiguity_includes_shipped_configured_and_discovered(lane):
     from job_radar.sources import ats_apis
 

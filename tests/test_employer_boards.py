@@ -161,10 +161,21 @@ def test_a_recovered_board_is_found_on_the_next_run(monkeypatch):
 def test_slow_sites_end_the_run_early_and_keep_its_progress(monkeypatch):
     for number in range(30):
         add_employer(f"company{number:02}")
-    monkeypatch.setattr(employer_boards, "TIME_LIMIT_SECONDS", -1)
+    clock = [0]
+    monkeypatch.setattr(employer_boards, "time", Mock(monotonic=lambda: clock[0]))
     session = RoutingSession()
+    get = session.get
+
+    def slow(url, **kwargs):
+        if len(session.calls) >= 45:
+            clock[0] = employer_boards.TIME_LIMIT_SECONDS + 1
+        return get(url, **kwargs)
+
+    session.get = slow
     employer_boards.scrape({}, session, 30)
-    assert len(checked()) == 10
+    # The first ten employers are done; queued checks stop instead of running late.
+    assert 10 <= len(checked()) < 20
+    assert 45 < len(session.calls) <= 53
     assert {kwargs["timeout"] for _, kwargs in session.calls} == {10}
 
 
@@ -239,7 +250,7 @@ def test_reads_bounded_metadata_and_checks_name_before_jobs(monkeypatch, provide
     monkeypatch.setitem(ats_apis.FETCHERS, provider, fetcher)
     employer_boards.scrape({}, session, 7)
     fetcher.assert_called_once_with(
-        "acme", session=session, timeout=7, max_age_days=3650, company_name="acme"
+        "acme", session=session, timeout=7, max_age_days=36500, company_name="acme"
     )
     assert [
         (row["provider"], row["slug"])

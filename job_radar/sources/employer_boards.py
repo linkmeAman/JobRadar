@@ -138,10 +138,14 @@ def scrape(
     persist = settings.get("persist_state", True)
     timeout = min(timeout, 10)
     stopped = Event()
+    deadline = time.monotonic() + TIME_LIMIT_SECONDS
+
+    def expired() -> bool:
+        return stopped.is_set() or time.monotonic() > deadline
 
     def probe(pair: tuple[str, str], company: str) -> bool | Exception | None:
         provider, slug = pair
-        if stopped.is_set():
+        if expired():
             return None
         try:
             response = session.get(_BOARD_URLS[provider].format(slug), timeout=timeout)
@@ -155,14 +159,14 @@ def scrape(
                 name = title.get_text(" ", strip=True) if title else ""
             if not _name_matches(company, name):
                 return False
-            if stopped.is_set():
+            if expired():
                 return None
             rows = ats_apis.FETCHERS[provider](
                 slug,
                 session=session,
                 timeout=timeout,
                 # An older opening also shows that this employer hires here.
-                max_age_days=3650,
+                max_age_days=36500,
                 company_name=company,
             )
             return any(_suitable(row, countries) for row in rows)
@@ -178,7 +182,6 @@ def scrape(
 
     succeeded = 0
     errors: list[Exception] = []
-    deadline = time.monotonic() + TIME_LIMIT_SECONDS
     # Probes must neither reuse nor commit versions whose jobs were never stored.
     etags = ats_apis._etags.copy()
     ats_apis._etags.clear()
@@ -211,7 +214,7 @@ def scrape(
                     failed = any(isinstance(item, requests.RequestException) for item in mine)
                     # shortcut: a checked employer is never read again, add a date to revisit.
                     checked[name] = checked.get(name, 0) + 1 if failed else MAX_TRIES
-                if stopped.is_set() or time.monotonic() > deadline:
+                if expired():
                     break
     finally:
         ats_apis._etags.clear()
