@@ -48,6 +48,8 @@ ANSWERS = {
     "/api/inbox-count": {"total": 7},
     "/api/unfinished": {"items": [], "total": 0},
     "/api/applications/funnel": {},
+    "/api/auto-apply": {"on": False, "problems": [], "questions": [], "runs": []},
+    "/api/auto-apply/answers": {"ok": True},
     "/api/market/skills": {"items": [], "jobs": 4},
     "/api/documents": [], "/api/runs": [], "/api/triggers": [], "/api/sources": [],
     "/api/application-packets/p1": PACKET,
@@ -151,6 +153,130 @@ class DashboardPageTests(unittest.TestCase):
                 return
             self.page.wait_for_timeout(50)
         self.fail(f"{path} was not asked")
+
+    def test_applied_for_you_escapes_results_and_saves_each_question_kind(self) -> None:
+        page = self.page
+        unsafe = '<img src=x onerror=boom()> & "answer"'
+        kinds = ["text", "textarea", "select", "multiselect", "checkbox"]
+        self.answers["/api/auto-apply"] = {
+            "on": False, "problems": [],
+            "questions": [
+                {"question_id": f"q{i}", "label": f"Question {i} {unsafe}",
+                 "kind": kind, "options": [unsafe, "Another option"], "jobs": 3}
+                for i, kind in enumerate(kinds)
+            ],
+            "runs": [
+                {"job_id": f"j{i}", "title": f"Role {unsafe}", "company": unsafe,
+                 "status": status, "reason": f"Reason {unsafe}",
+                 "updated_at": "2026-12-29T01:00:00+00:00",
+                 "sent": [{"label": unsafe, "value": "asha@example.com"}]}
+                for i, status in enumerate(("confirmed", "skipped", "unsure", "retry"))
+            ],
+        }
+        page.goto(f"{ORIGIN}/#applications?tab=auto")
+        page.get_by_role("switch", name="Apply automatically").wait_for()
+        self.assertEqual(page.locator("#applicationsTabs [aria-selected=true]").inner_text(),
+                         "Applied for you")
+        self.assertEqual(page.locator(".auto-apply .chip").all_inner_texts(),
+                         ["Sent", "Skipped", "Not sure", "Working"])
+        self.assertEqual(page.locator(".auto-apply img").count(), 0)
+        self.assertIn(unsafe, page.inner_text(".auto-apply"))
+        self.assertEqual(page.locator(".auto-apply details[open]").count(), 0)
+        page.locator("#auto-sent-j0 summary").click()
+        page.get_by_text("asha@example.com").first.wait_for()
+        self.assertNotIn("asha@example.com", page.evaluate(
+            "saveSession(), JSON.stringify(sessionStorage)"
+        ))
+        self.assertEqual(page.locator("#auto-answer-q2").input_value(), "")
+        self.assertEqual(page.locator("#auto-answer-q3 option:checked").count(), 0)
+        self.assertFalse(page.is_checked("#auto-answer-q4"))
+        values = ["Asha Example", "First line\nSecond line", unsafe,
+                  [unsafe, "Another option"], True]
+        for i, (kind, value) in enumerate(zip(kinds, values)):
+            field = page.locator(f"#auto-answer-q{i}")
+            if kind == "checkbox":
+                field.check()
+            elif kind in ("select", "multiselect"):
+                field.select_option(value)
+            else:
+                field.fill(value)
+            field.locator("xpath=ancestor::form").get_by_role("button", name="Save").click()
+            page.wait_for_function("() => !autoSaving.size && !loading")
+            self.assertEqual(self.sent("POST", "/api/auto-apply/answers"), {
+                "question_id": f"q{i}", "value": value,
+            })
+        self.assertEqual(page.locator(".auto-apply img").count(), 0)
+        page.reload()
+        page.get_by_role("switch").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), "#applications?tab=auto")
+
+    def test_auto_apply_switch_missing_details_errors_and_keyboard_on_phone(self) -> None:
+        page = self.page
+        overview = {"on": False, "problems": ["Add your resume."],
+                    "questions": [], "runs": []}
+        self.answers["/api/auto-apply"] = overview
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.goto(f"{ORIGIN}/#applications?tab=results")
+        page.get_by_role("tab", name="Results").focus()
+        page.keyboard.press("End")
+        switch = page.get_by_role("switch", name="Apply automatically")
+        expect(switch).to_be_disabled()
+        self.assertEqual(page.inner_text("#autoApplyState"),
+                         "Cannot switch on: Add your resume.")
+        overview["problems"] = []
+        page.evaluate("refresh(true)")
+        expect(switch).to_be_enabled()
+        page.route("**/api/auto-apply", lambda route: route.fulfill(
+            status=400, json={"error": "Missing required details"}
+        ) if route.request.method == "POST" else self.answer(route))
+        switch.click()
+        page.get_by_text("Missing required details", exact=True).first.wait_for()
+        expect(switch).to_have_attribute("aria-checked", "false")
+        page.unroute("**/api/auto-apply")
+        overview["on"] = True
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "true")
+        self.assertEqual(self.sent("POST", "/api/auto-apply"), {"on": True})
+        overview["problems"] = ["Add your resume."]
+        page.evaluate("refresh(true)")
+        page.get_by_text("On, but cannot apply: Add your resume.").wait_for()
+        expect(switch).to_be_enabled()
+        overview["on"] = False
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "false")
+        self.assertEqual(self.sent("POST", "/api/auto-apply"), {"on": False})
+        self.assertTrue(page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        ))
+
+    def test_auto_apply_question_drafts_survive_refresh_and_failed_save(self) -> None:
+        page = self.page
+        overview = {"on": False, "problems": [], "runs": [], "questions": [
+            {"question_id": "q1", "label": "About you", "kind": "textarea",
+             "options": [], "jobs": 2},
+        ]}
+        self.answers["/api/auto-apply"] = overview
+        page.goto(f"{ORIGIN}/#applications?tab=auto")
+        page.fill("#auto-answer-q1", "Asha Example")
+        overview["questions"][0]["jobs"] = 3
+        page.evaluate("refresh(true)")
+        self.assertEqual(page.input_value("#auto-answer-q1"), "Asha Example")
+        page.route("**/api/auto-apply/answers", lambda route: route.fulfill(
+            status=400, json={"error": "Unknown question"}
+        ))
+        page.locator(".auto-apply form button").click()
+        page.get_by_text("Unknown question", exact=True).first.wait_for()
+        self.assertEqual(page.input_value("#auto-answer-q1"), "Asha Example")
+        self.assertNotIn("Asha Example", page.evaluate(
+            "saveSession(), JSON.stringify(sessionStorage)"
+        ))
+        page.unroute("**/api/auto-apply/answers")
+        page.locator(".auto-apply form button").click()
+        page.get_by_text("Answer saved.", exact=True).first.wait_for()
+        page.wait_for_function("() => !autoSaving.size && !loading")
+        self.assertEqual(self.sent("POST", "/api/auto-apply/answers"), {
+            "question_id": "q1", "value": "Asha Example",
+        })
 
     def test_reload_keeps_filters_sort_page_tab_and_scroll(self) -> None:
         page, self.jobs = self.page, MANY

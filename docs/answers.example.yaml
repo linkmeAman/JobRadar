@@ -1,0 +1,59 @@
+# Copy to resumes/answers.yaml; blanks remain unknown and block unattended use.
+# Dashboard work-permission answers apply only to the asking job's known country.
+# Older work-permission answers without a country must be saved again.
+legal_first_name:
+legal_last_name:
+preferred_name:
+email:
+phone: # Include + and the country code; quote the whole number.
+address_line:
+city:
+state:
+postal_code: # Quote postal codes to preserve leading zeros.
+country:
+linkedin:
+current_company:
+current_title:
+current_start: # YYYY-MM-DD
+total_years:
+notice_period_days: # Bands need units; exact weeks only; months need a saved answer.
+shorten_notice: # yes or no
+serving_notice_period: # Optional yes or no; never inferred from notice length.
+last_working_day: # Optional YYYY-MM-DD; start date is the following day.
+current_ctc: # INR per year, a number (not lakhs); unqualified salary is unknown.
+share_current_ctc: # yes or no; no prevents sharing even saved salary answers.
+expected_ctc: # INR per year, a number (not lakhs); unlabelled small bands are unknown.
+expected_usd: # USD per year, a number; conflicting option currencies are unknown.
+citizenship:
+work_authorized_countries: [] # Countries needing no sponsorship, now or later.
+accepted_cities: [] # City aliases match; Delhi/NCR is not the same as Delhi.
+relocate: # yes or no; yes also requires the job city to be in accepted_cities.
+over_18: # Required yes or no; age eligibility is never inferred.
+office_days: # Maximum days per week, 0 to 7.
+degree:
+college:
+graduation_year:
+skill_years: {} # Skill name: years; 0 is allowed, missing skills are unknown.
+github:
+portfolio:
+resume_path:
+heard_from: Company website # Bare Other is unknown without follow-up-field metadata.
+languages: []
+past_employers: # Every former employer, [] if none; blank means unknown, never "No".
+relatives_at: # Companies where relatives work, [] if none; blank means unknown.
+demographic: decline
+accept_privacy_notice: # yes or no; application privacy only, not extra data use.
+marketing: no
+never_apply: []
+skills: [] # Skills you really have; {skills} in a letter names up to 5 the job asks for.
+cover_letter: # Letter for any role. Placeholders: {company}, {role}, {skills}.
+# Optional letters by role. A "for" word in the job title picks the letter, else three
+# or more of its words in the description, else cover_letter. A paragraph with
+# {skills} is left out when the job names none of your skills.
+# cover_letters:
+#   - for: [payments, fintech]
+#     text: |-
+#       Hello {company} team,
+#
+#       I am applying for the {role} position. I have worked with {skills}.
+cover_letters: []

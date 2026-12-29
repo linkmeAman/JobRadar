@@ -28,6 +28,9 @@ Do not commit or broadly share:
 - backups;
 - scraper/UI logs;
 - application notes and document-version fields;
+- `resumes/answers.yaml`, `resumes/saved-answers.json`, and `form_runs` sent answers;
+- `data/application-evidence` and the persistent Chrome profile at
+  `~/Library/Application Support/JobRadar/chrome`;
 - any private artifacts retained from older application workers, which may
   contain page text, resumes, cookies, or other applicant data.
 
@@ -55,6 +58,24 @@ endpoints by echoing their own host.
 
 The UI stores its bearer token in browser local storage. Do not use it from an
 untrusted browser profile.
+
+## Automatic applications
+
+When switched on under **Applications > Applied for you**, Job Radar sends
+saved profile details and form answers, the resume, and a cover letter to
+Greenhouse employers and sends one Telegram result message. This is an
+unattended external write. It uses rules without an AI model and records an
+application only after confirmation. Unknown or blocked answers stop a job;
+uncertain submissions cannot be automatically retried. See
+[the contract and limits](docs/auto-apply.md).
+
+Saved answers are validated and atomically written with mode `0600`. The web
+API retains bearer, host, same-origin, and body-limit checks; audit records
+include question IDs rather than answer values. The browser excludes this
+overview from session storage, but displays private sent answers to anyone
+with UI access. Protect the database, answer files, browser profile, evidence,
+and their backups together. Switching off stops further submissions and cannot
+undo an application already sent.
 
 ## Telegram
 

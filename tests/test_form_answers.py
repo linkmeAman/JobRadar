@@ -1,0 +1,1684 @@
+"""Offline answer rules; all applicant details are invented."""
+
+import json
+from dataclasses import FrozenInstanceError
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+from job_radar import form_answers as forms
+
+JOB = {
+    "company": "Example Labs",
+    "title": "Backend Engineer",
+    "country": "India",
+    "city": "Pune",
+    "site": "greenhouse",
+}
+
+
+@pytest.fixture
+def details():
+    return {
+        "legal_first_name": "Asha",
+        "legal_last_name": "Example",
+        "preferred_name": "Asha",
+        "email": "asha@example.com",
+        "phone": "+919000000000",
+        "address_line": "1 Example Lane",
+        "city": "Pune",
+        "state": "Maharashtra",
+        "postal_code": "012345",
+        "country": "India",
+        "linkedin": "https://linkedin.example/asha",
+        "current_company": "Example Co",
+        "current_title": "Software Engineer",
+        "current_start": "2021-01-02",
+        "total_years": 4,
+        "notice_period_days": 30,
+        "shorten_notice": False,
+        "current_ctc": 1200000,
+        "share_current_ctc": True,
+        "expected_ctc": 2400000,
+        "expected_usd": 80000,
+        "citizenship": "India",
+        "work_authorized_countries": ["India", "Canada"],
+        "accepted_cities": ["Pune", "Bengaluru"],
+        "relocate": True,
+        "over_18": True,
+        "office_days": 3,
+        "degree": "BSc",
+        "college": "Example College",
+        "graduation_year": 2021,
+        "skill_years": {"Python": 3, "Rust": 0, "C++": 1.5},
+        "github": "https://github.example/asha",
+        "portfolio": "https://portfolio.example/asha",
+        "languages": ["English"],
+        "past_employers": [],
+        "relatives_at": ["Example Labs"],
+        "accept_privacy_notice": True,
+    }
+
+
+@pytest.fixture
+def paths(tmp_path):
+    return tmp_path / "answers.yaml", tmp_path / "saved.json"
+
+
+def write_answers(paths, details):
+    path, saved = paths
+    path.write_text(yaml.safe_dump(details), encoding="utf-8")
+    return forms.load(path, saved)
+
+
+@pytest.fixture
+def answers(paths, details):
+    return write_answers(paths, details)
+
+
+# label, kind, exact form options, expected value (None means leave unknown).
+CASES = [
+    ("First Name *", "text", (), "Asha"),
+    ("Legal first name", "text", (), "Asha"),
+    ("Please enter your last name", "text", (), "Example"),
+    ("Legal last name", "text", (), "Example"),
+    ("Surname", "text", (), "Example"),
+    ("Preferred name", "text", (), "Asha"),
+    ("Preferred first name", "text", (), "Asha"),
+    ("Full legal name", "text", (), "Asha Example"),
+    ("Email address", "text", (), "asha@example.com"),
+    ("Phone number", "text", (), "+919000000000"),
+    ("Mobile number", "text", (), "+919000000000"),
+    ("Country of residence", "select", ("Canada", "India"), "India"),
+    ("Country", "text", (), "India"),
+    ("Location (City)", "text", (), "Pune, Maharashtra, India"),
+    ("Current location", "text", (), "Pune"),
+    ("Street address", "text", (), "1 Example Lane"),
+    ("Address line 1", "text", (), "1 Example Lane"),
+    ("State / Province", "text", (), "Maharashtra"),
+    ("Zip / Postal Code", "text", (), "012345"),
+    ("Pincode", "text", (), "012345"),
+    ("LinkedIn Profile URL", "text", (), "https://linkedin.example/asha"),
+    ("GitHub", "text", (), "https://github.example/asha"),
+    ("Personal website", "text", (), "https://portfolio.example/asha"),
+    (
+        "How did you hear about this job?",
+        "select",
+        ("LinkedIn", "Company Website", "Referral"),
+        "Company Website",
+    ),
+    ("How did you hear about this role?", "text", (), "Company website"),
+    ("Current company", "text", (), "Example Co"),
+    ("Current job title", "text", (), "Software Engineer"),
+    ("Current employment start date", "text", (), "2021-01-02"),
+    ("Are you legally authorized to work in India?", "select", ("Yes", "No"), "Yes"),
+    ("Are you authorised to work in Canada?", "checkbox", (), True),
+    ("Do you have the right to work in the United States?", "text", (), "No"),
+    (
+        "Are you eligible to work in the country in which this job is located?",
+        "select",
+        ("Yes", "No"),
+        "Yes",
+    ),
+    (
+        "Will you now or in the future require sponsorship for employment visa status?",
+        "select",
+        ("Yes", "No"),
+        "No",
+    ),
+    ("Do you need sponsorship in the United States?", "checkbox", (), True),
+    ("Are you authorized to work in the UK?", "text", (), "No"),
+    ("Are you legally authorized to work in Brazil?", "text", (), None),
+    ("Are you unable to work in India?", "select", ("Yes", "No"), None),
+    ("Do you not require sponsorship?", "select", ("Yes", "No"), None),
+    ("Are you authorized to work and willing to travel?", "text", (), None),
+    ("Are you authorized to work or eligible for sponsorship?", "text", (), None),
+    ("Are you authorized to work in India or Canada?", "text", (), None),
+    ("Are you authorized to work without sponsorship?", "text", (), None),
+    ("Current CTC", "text", (), "1200000"),
+    ("Expected CTC (LPA)", "text", (), "24"),
+    ("Current CTC in LPA", "text", (), "12"),
+    ("Expected annual salary (INR)", "text", (), "2400000"),
+    ("What is your desired annual compensation in USD?", "text", (), "80000"),
+    ("Expected salary in INR lakhs per annum", "text", (), "24"),
+    ("Expected salary", "text", (), None),
+    ("Current annual salary", "text", (), None),
+    ("Expected salary in INR", "text", (), None),
+    ("Expected monthly salary in INR", "text", (), None),
+    ("Expected hourly salary in USD", "text", (), None),
+    ("Expected annual compensation in EUR", "text", (), None),
+    ("Expected annual salary in CAD", "text", (), None),
+    ("Expected annual salary in ₹", "text", (), "2400000"),
+    ("Expected annual salary in US dollars", "text", (), "80000"),
+    ("Current annual salary in USD", "text", (), None),
+    ("Expected annual salary INR / USD", "text", (), None),
+    ("Current and expected CTC", "text", (), None),
+    ("Expected annual base salary and bonus in USD", "text", (), None),
+    ("Expected annual salary ($)", "text", (), None),
+    ("Expected LPA in USD per year", "text", (), None),
+    ("What percentage increase over your current CTC do you expect?", "text", (), None),
+    ("Expected annual salary in INR after tax", "text", (), None),
+    ("Are you authorized to work in India on a student visa?", "text", (), None),
+    ("Are you authorised to work in the U.S.?", "checkbox", (), False),
+    ("What is your notice period in days?", "text", (), "30"),
+    ("Notice period (days)", "text", (), "30"),
+    ("Notice period in days", "select", ("15 days", "30 days", "60 days"), "30 days"),
+    ("Notice period in weeks", "text", (), None),
+    ("Can you shorten your notice period?", "select", ("Yes", "No"), "No"),
+    ("Is your notice period negotiable?", "checkbox", (), False),
+    ("When can you start?", "text", (), None),
+    ("Last working day", "text", (), None),
+    ("How many total years of experience do you have?", "text", (), "4"),
+    (
+        "Years of professional experience",
+        "select",
+        ("0-2 years", "3-5 years", "6+ years"),
+        "3-5 years",
+    ),
+    ("Total experience in years", "select", ("Under 1 year", "1-2 years", "3+"), "3+"),
+    ("How many years of experience do you have with Python?", "text", (), "3"),
+    ("Years of experience in Python", "select", ("0-1", "2-4", "5+"), "2-4"),
+    ("How many years of Python experience do you have?", "text", (), "3"),
+    (
+        "Years of experience with Rust",
+        "select",
+        ("No experience", "1-3"),
+        "No experience",
+    ),
+    ("Years of experience with Rust", "text", (), "0"),
+    ("Years of experience with C++", "text", (), "1.5"),
+    ("Years of experience with C", "text", (), None),
+    ("Years of experience with C#", "text", (), None),
+    ("Years of experience with Java", "text", (), None),
+    ("Years of experience with Python or Java", "text", (), None),
+    ("Years of experience with Python and SQL", "text", (), None),
+    ("Have you used Python professionally?", "text", (), None),
+    ("Are you willing to relocate?", "select", ("YES", "NO"), "YES"),
+    ("Are you willing to relocate to Bengaluru?", "checkbox", (), True),
+    ("Are you willing to relocate to Berlin?", "checkbox", (), None),
+    ("Are you unwilling to relocate?", "text", (), None),
+    ("Are you willing to relocate or work remotely?", "text", (), None),
+    (
+        "Preferred cities",
+        "multiselect",
+        ("Bengaluru", "Pune", "Delhi"),
+        ("Pune", "Bengaluru"),
+    ),
+    ("Office days per week", "text", (), "3"),
+    ("How many days per week can you work onsite?", "text", (), "3"),
+    ("Are you willing to work 3 days a week from our office?", "checkbox", (), True),
+    ("Are you willing to work 5 days a week onsite?", "checkbox", (), None),
+    ("Have you worked here before?", "select", ("Yes", "No"), "No"),
+    ("Have you previously been employed by us?", "checkbox", (), False),
+    ("Have you previously worked at Example Labs?", "checkbox", (), False),
+    ("Have you interviewed here before?", "text", (), None),
+    ("Do you have relatives working here?", "checkbox", (), True),
+    ("Do you have any relatives employed by us?", "select", ("Yes", "No"), "Yes"),
+    ("Do you have any family members working at Example Labs?", "checkbox", (), True),
+    ("Do you know anyone here?", "text", (), None),
+    ("Highest degree", "select", ("BSc", "MSc"), "BSc"),
+    ("College / University", "text", (), "Example College"),
+    ("Graduation year", "text", (), "2021"),
+    ("Field of study", "text", (), None),
+    ("Citizenship", "text", (), "India"),
+    ("Languages spoken", "multiselect", ("Hindi", "English"), ("English",)),
+    ("Gender", "select", ("Woman", "Man", "Prefer not to say"), "Prefer not to say"),
+    (
+        "Race / Ethnicity",
+        "select",
+        ("Asian", "I don't wish to answer"),
+        "I don't wish to answer",
+    ),
+    (
+        "Veteran status",
+        "select",
+        ("Veteran", "Decline to self-identify"),
+        "Decline to self-identify",
+    ),
+    ("Disability status", "select", ("Yes", "No"), None),
+    ("Gender identity", "checkbox", (), None),
+    ("I accept the privacy notice", "checkbox", (), True),
+    ("Do you accept our privacy notice?", "select", ("Yes", "No"), "Yes"),
+    ("I agree to receive marketing emails", "checkbox", (), False),
+    ("I consent to receive marketing communications", "select", ("Yes", "No"), "No"),
+    ("I agree to privacy terms and marketing emails", "checkbox", (), None),
+    ("I agree to the employment contract", "checkbox", (), None),
+    ("Why would you like to join us?", "textarea", (), None),
+    ("Please confirm that all the above is accurate", "checkbox", (), None),
+]
+
+
+@pytest.mark.parametrize("label,kind,options,expected", CASES)
+def test_real_sounding_questions(answers, label, kind, options, expected):
+    question = forms.Question("field1", label, kind, True, options)
+    result = forms.answer(question, answers, JOB)
+    if expected is None:
+        assert result is None
+    else:
+        assert result is not None
+        assert result.value == expected
+        assert result.source
+        if kind in {"select", "multiselect"}:
+            for choice in (
+                result.value if isinstance(result.value, tuple) else (result.value,)
+            ):
+                assert choice in options
+
+
+def test_table_has_at_least_sixty_distinct_labels():
+    assert len({row[0] for row in CASES}) >= 60
+
+
+REAL_WORDINGS = [
+    ("What is your current notice period?", "text", (), "30 days"),
+    ("Official Notice Period", "text", (), "30 days"),
+    ("Please fill out your current Notice Period", "textarea", (), "30 days"),
+    ("What is your Notice period with the current company?", "text", (), "30 days"),
+    ("How long is your notice period?", "text", (), "30 days"),
+    (
+        "What is your current notice period with your employer?",
+        "select",
+        ("Immediate", "30 days", "60 days", "90 days"),
+        "30 days",
+    ),
+    (
+        "What is your notice period?",
+        "select",
+        ("0-15Days", "16-30 Days", "31-45 Days", "45 days & Above"),
+        "16-30 Days",
+    ),
+    (
+        "How did you hear about this position?",
+        "select",
+        ("LinkedIn", "Indeed", "Employee Referral", "Careers Page"),
+        "Careers Page",
+    ),
+    (
+        "How did you first hear about this position? (Listed in alphabetical order)",
+        "select",
+        ("LinkedIn", "Example Labs Website", "Other"),
+        "Example Labs Website",
+    ),
+    (
+        "How did you hear about this job?",
+        "select",
+        ("Careers Site", "Social Media", "AI Search", "Referral"),
+        "Careers Site",
+    ),
+    (
+        "How many years of experience you have in total?",
+        "multiselect",
+        ("0-4 years", "4-8 years", "8-12 years", "12+ years"),
+        None,
+    ),
+    ("What is your total years of experience?", "text", (), "4"),
+    ("What is your total experience?", "text", (), "4"),
+    ("What is your total work experience?", "text", (), "4"),
+    ("How many years of experience do you have overall?", "text", (), "4"),
+    (
+        "Total Years of Experience (in Years & Months i.e. 5 Years & 5 Months)",
+        "text",
+        (),
+        "4 Years & 0 Months",
+    ),
+    ("Current work location", "textarea", (), "Pune"),
+    ("Where are you located?", "text", (), "Pune"),
+    ("What is your present location?", "text", (), "Pune"),
+    ("Preferred Work Location", "select", ("Bangalore", "Mumbai"), "Bangalore"),
+    (
+        "What is your last drawn/current salary per annum? "
+        "(Please only indicate number in your answer).",
+        "text",
+        (),
+        None,
+    ),
+    (
+        "What is your expected salary per annum? "
+        "(Please only indicate number in your answer).",
+        "text",
+        (),
+        None,
+    ),
+    (
+        "Please share your expected total CTC in INR (Lakhs per annum).",
+        "text",
+        (),
+        "24",
+    ),
+    (
+        "Do you now, or will you in the future, require employer sponsorship "
+        "to work in India?",
+        "select",
+        ("Yes", "No"),
+        "No",
+    ),
+    (
+        "Do you now or will you in future require sponsorship for continued "
+        "work authorization?",
+        "select",
+        ("Yes", "No"),
+        "No",
+    ),
+    (
+        "2. Do you require a visa to legally work in India?",
+        "select",
+        ("Yes", "No"),
+        "No",
+    ),
+    ("LinkedIn Profile link?", "text", (), "https://linkedin.example/asha"),
+    (
+        "Kindly share your LinkedIn profile with us!",
+        "text",
+        (),
+        "https://linkedin.example/asha",
+    ),
+    ("Are at least 18 years or older?", "select", ("Yes", "No"), "Yes"),
+    ("Are you at least 18 years of age?", "select", ("Yes", "No"), "Yes"),
+    ("Highest Diploma/qualification achieved", "select", ("BSc", "MSc"), "BSc"),
+    ("What is the name of your current employer?", "text", (), "Example Co"),
+    ("Who is your current (or most recent) employer?", "text", (), "Example Co"),
+    ("How many years of experience do you have working in Python?", "text", (), "3"),
+    ("How many years of experience do you have in Rust?", "text", (), "0"),
+    (
+        "Are you willing to relocate to Bangalore, as this is a "
+        "3-day-a-week in-office role.",
+        "text",
+        (),
+        "Yes",
+    ),
+    (
+        "Before submitting your application, you must agree to Example Labs's "
+        "Candidate Privacy Notice.",
+        "select",
+        ("I Acknowledge/Confirm",),
+        "I Acknowledge/Confirm",
+    ),
+    (
+        "Please review and agree to our privacy policy for Hiring applicants at "
+        "this URL. https://example.com/privacy",
+        "multiselect",
+        ("I agree",),
+        ("I agree",),
+    ),
+    (
+        "By selecting 'I agree', I understand that the information I have provided "
+        "as part of this job application will be processed in accordance with "
+        "Example Labs's Applicant Privacy Statement.",
+        "select",
+        ("I agree",),
+        "I agree",
+    ),
+    ("How would you rate your proficiency with Node.js?", "text", (), None),
+    ("How would you rate your proficiency with React.js or Vue.js?", "text", (), None),
+    ("How would you rate your proficiency with SQL/NoSQL DB?", "text", (), None),
+    ("Please list your certifications.", "textarea", (), None),
+    (
+        "Are you subject to any deferred compensation or potential claw back?",
+        "text",
+        (),
+        None,
+    ),
+    ("Non-Compete", "text", (), None),
+    (
+        "Are you willing to work 4 days from office and 1 day remote- 12pm to 9pm?",
+        "select",
+        ("Yes", "No"),
+        None,
+    ),
+    (
+        "This role requires working hours that overlap with U.S. business hours "
+        "on a regular basis. Are you able and willing to work these hours "
+        "consistently?",
+        "select",
+        ("Yes", "No"),
+        None,
+    ),
+    (
+        "As part of our hiring process, we ask all candidates to undergo a "
+        "background check. Are you willing to undergo this background check?",
+        "select",
+        ("Yes", "No"),
+        None,
+    ),
+    (
+        "I confirm that, upon accepting an offer with Example Labs, this role "
+        "will be my sole employment.",
+        "select",
+        ("I agree", "I do not agree"),
+        None,
+    ),
+    (
+        "Do you have over 3 years of experience in Node, Express and Postgre?",
+        "select",
+        ("Yes", "No"),
+        None,
+    ),
+    (
+        "How many years of experience do you have with FluxCD",
+        "select",
+        ("0-1 Year", "1-2 Years", "2-4 Years", "4 Years and above"),
+        None,
+    ),
+    (
+        "Current CTC (Kindly split Fixed Component and Variable Component)",
+        "textarea",
+        (),
+        None,
+    ),
+    ("Expected Fixed Salary", "text", (), None),
+    (
+        "What is your current Compensation (Base, Bonus, RSU)? "
+        "And what is your notice period?",
+        "textarea",
+        (),
+        None,
+    ),
+    (
+        "Please mention your current location & Work location in India. "
+        "(Please mention both)",
+        "text",
+        (),
+        None,
+    ),
+    (
+        "Are you local to the Example City area (or open to relocation) and are "
+        "willing to come into the office 2 days a week?",
+        "select",
+        ("Yes", "No"),
+        None,
+    ),
+    (
+        "Please explain any employment gaps in your work history. If none, say N/A.",
+        "textarea",
+        (),
+        None,
+    ),
+    (
+        "What is your official notice period? If you are serving notice, please "
+        "mention official last working day.",
+        "text",
+        (),
+        None,
+    ),
+    ("LinkedIn URL (must be verified to be considered)", "text", (), None),
+]
+
+
+@pytest.mark.parametrize("label,kind,options,expected", REAL_WORDINGS)
+def test_cached_form_wordings(answers, label, kind, options, expected):
+    question = forms.Question("field", label, kind, True, options)
+    result = forms.answer(question, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+def test_real_wording_coverage():
+    assert len(REAL_WORDINGS) >= 40
+    assert sum(row[3] is None for row in REAL_WORDINGS) >= 15
+
+
+@pytest.mark.parametrize(
+    "saved,city",
+    [
+        ("Bengaluru", "Bangalore"),
+        ("Gurugram", "Gurgaon"),
+        ("Mumbai", "Bombay"),
+        ("Chennai", "Madras"),
+        ("Kolkata", "Calcutta"),
+        ("Delhi", "New Delhi"),
+        ("Delhi NCR", "NCR"),
+    ],
+)
+def test_city_aliases_work_in_both_directions(details, saved, city):
+    for one, other in ((saved, city), (city, saved)):
+        answers = forms.Answers({**details, "accepted_cities": [one]}, {})
+        q = forms.Question(
+            "id",
+            f"Are you willing to relocate to {other}?",
+            "select",
+            True,
+            ("Yes", "No"),
+        )
+        assert forms.answer(q, answers, JOB).value == "Yes"
+        q = forms.Question("id", "Preferred Work Location", "select", True, (other,))
+        assert forms.answer(q, answers, JOB).value == other
+
+
+@pytest.mark.parametrize("city", ["Berlin", "NCR", "Gurgaon", "Delhi NCR"])
+def test_unlisted_city_never_means_unwilling(details, city):
+    answers = forms.Answers({**details, "accepted_cities": ["Delhi"]}, {})
+    q = forms.Question("id", f"Are you willing to relocate to {city}?", "text", True)
+    assert forms.answer(q, answers, JOB) is None
+    answers = forms.Answers({**answers.values, "relocate": False}, {})
+    assert forms.answer(q, answers, JOB).value == "No"
+
+
+@pytest.mark.parametrize("city,days", [("Berlin", 3), ("Pune", 2), ("Pune", 0)])
+def test_office_limits_never_invent_a_willingness_no(details, city, days):
+    answers = forms.Answers({**details, "office_days": days}, {})
+    q = forms.Question(
+        "id", "Are you willing to work 3 days a week onsite?", "text", True
+    )
+    assert forms.answer(q, answers, {**JOB, "city": city}) is None
+
+
+@pytest.mark.parametrize(
+    "days,relocate,kind,expected",
+    [
+        (3, True, "text", "Yes"),
+        (2, True, "text", None),
+        (3, False, "text", "No"),
+        (3, None, "text", None),
+        (None, True, "text", None),
+        (3, True, "checkbox", None),
+    ],
+)
+def test_relocation_checks_every_saved_fact(details, days, relocate, kind, expected):
+    answers = forms.Answers({**details, "office_days": days, "relocate": relocate}, {})
+    q = forms.Question(
+        "id",
+        "Are you willing to relocate to Bangalore, as this "
+        "is a 3-day-a-week in-office role.",
+        kind,
+        True,
+    )
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Are you willing to relocate to Bangalore and work night shifts?",
+        "Are you willing to relocate to Bangalore or Chennai?",
+        "Are you willing to relocate to Bangalore without relocation assistance?",
+    ],
+)
+def test_relocate_no_does_not_answer_several_facts(details, label):
+    answers = forms.Answers({**details, "relocate": False}, {})
+    assert forms.answer(forms.Question("id", label, "text", True), answers, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "days,label,options,expected",
+    [
+        (28, "Notice period in weeks", (), "4"),
+        (30, "Notice period in weeks", (), None),
+        (30, "Notice period in months", (), None),
+        (0, "Notice period in months", (), "0"),
+        (28, "Notice period", ("2 weeks", "4 weeks", "6 weeks"), "4 weeks"),
+        (30, "Notice period", ("1 month", "2 months"), None),
+        (0, "Notice period", ("Immediate Joiner", "30 Days"), "Immediate Joiner"),
+        (30, "Notice period", ("0-30 days", "30-60 days"), None),
+    ],
+)
+def test_notice_units_are_exact(details, days, label, options, expected):
+    answers = forms.Answers({**details, "notice_period_days": days}, {})
+    q = forms.Question("id", label, "select" if options else "text", True, options)
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "serving,last,expected",
+    [
+        (None, "2099-05-01", None),
+        (False, None, "No"),
+        (True, None, None),
+        (True, "2099-05-01", "Yes; last working day: 2099-05-01"),
+    ],
+)
+def test_serving_notice_needs_saved_facts(details, serving, last, expected):
+    answers = forms.Answers(
+        {**details, "serving_notice_period": serving, "last_working_day": last}, {}
+    )
+    q = forms.Question(
+        "id",
+        "Are you currently serving notice period? If yes, "
+        "when is your last working day",
+        "text",
+        True,
+    )
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+    q = forms.Question(
+        "id",
+        "Are you currently serving your notice period?",
+        "select",
+        True,
+        ("Yes", "No"),
+    )
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == (
+        None if serving is None else "Yes" if serving else "No"
+    )
+
+
+def test_age_eligibility_is_required_and_explicit(paths, details):
+    del details["over_18"]
+    answers = write_answers(paths, details)
+    assert "Fill in over 18." in forms.problems(answers)
+    q = forms.Question(
+        "id", "Are you 18 years or older?", "select", True, ("Yes", "No")
+    )
+    assert forms.answer(q, answers, JOB) is None
+    details["over_18"] = False
+    assert forms.answer(q, write_answers(paths, details), JOB).value == "No"
+    details["over_18"] = "yes"
+    with pytest.raises(forms.AnswersError):
+        write_answers(paths, details)
+
+
+def test_heard_from_prefers_saved_value_then_company_site(details):
+    q = forms.Question(
+        "id",
+        "How did you hear about us?",
+        "select",
+        True,
+        ("LinkedIn", "Careers Page", "Other"),
+    )
+    answers = forms.Answers({**details, "heard_from": "LinkedIn"}, {})
+    assert forms.answer(q, answers, JOB).value == "LinkedIn"
+    answers = forms.Answers({**details, "heard_from": "Not listed"}, {})
+    assert forms.answer(q, answers, JOB).value == "Careers Page"
+    q = forms.Question(
+        "id",
+        q.label,
+        "select",
+        True,
+        ("LinkedIn", "Other (no further details required)"),
+    )
+    assert forms.answer(q, answers, JOB).value == "Other (no further details required)"
+    for options in (
+        ("Other",),
+        ("Other (please specify)",),
+        ("Unrelated Company Website", "Other"),
+    ):
+        q = forms.Question("id", q.label, "select", True, options)
+        assert forms.answer(q, answers, JOB) is None
+
+
+def test_preferred_location_does_not_rank_accepted_cities(answers):
+    q = forms.Question(
+        "id", "Preferred Work Location", "select", True, ("Pune", "Bangalore", "Delhi")
+    )
+    assert forms.answer(q, answers, JOB) is None
+    q = forms.Question("id", q.label, "multiselect", True, q.options)
+    assert forms.answer(q, answers, JOB).value == ("Pune", "Bangalore")
+
+
+@pytest.mark.parametrize(
+    "label,options,expected",
+    [
+        (
+            "What is your last drawn/current salary per annum? "
+            "(Please only indicate number in your answer).",
+            ("INR 1200000 per year", "INR 2400000 per year"),
+            "INR 1200000 per year",
+        ),
+        ("Expected Salary", ("10-20 LPA", "21-30 LPA"), "21-30 LPA"),
+        (
+            "Expected Salary",
+            ("INR 1000000 per year", "INR 2400000 per year"),
+            "INR 2400000 per year",
+        ),
+        ("Expected Salary", ("1000000", "2400000"), None),
+        ("Expected Salary", ("INR 2400000 monthly",), None),
+        ("Expected CTC", ("No experience",), None),
+        ("Expected CTC in LPA", ("24 LPA", "25 LPA"), "24 LPA"),
+    ],
+)
+def test_salary_options_must_supply_annual_inr_units(answers, label, options, expected):
+    q = forms.Question("id", label, "select", True, options)
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+def test_last_drawn_salary_needs_explicit_currency(answers):
+    q = forms.Question(
+        "id",
+        "What is your last drawn/current salary per annum "
+        "in INR? (Please only indicate number in your answer).",
+        "text",
+        True,
+    )
+    assert forms.answer(q, answers, JOB).value == "1200000"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "What is your last drawn/current salary per annum? "
+        "(Please only indicate number in your answer).",
+        "Current annual salary",
+    ],
+)
+def test_annual_salary_needs_country_and_sharing_consent(details, label):
+    q = forms.Question("id", label, "text", True)
+    answers = forms.Answers(details, {})
+    for country in ("", "Canada"):
+        assert forms.answer(q, answers, {**JOB, "country": country}) is None
+    answers = forms.Answers({**details, "share_current_ctc": False}, {})
+    assert forms.answer(q, answers, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "I agree to our privacy notice and marketing emails",
+        "I agree to our privacy policy and joining the talent pool",
+        "I agree to the privacy notice and optional data use",
+        "I agree to the privacy policy under penalty of law",
+        "By submitting this application I declare under penalty of law that "
+        "everything provided is true and accurate",
+        "I consent to the processing of my personal data",
+    ],
+)
+def test_privacy_consent_does_not_extend_to_other_declarations(answers, label):
+    q = forms.Question("id", label, "select", True, ("I agree",))
+    assert forms.answer(q, answers, JOB) is None
+
+
+def test_zero_skills_never_imply_proficiency_or_unknown_experience(details):
+    answers = forms.Answers({**details, "skill_years": {"Python": 0}}, {})
+    for label, expected in (
+        ("Years of experience with Python", "0"),
+        ("Years of experience with Java", None),
+        ("Rate your proficiency with Python", None),
+    ):
+        result = forms.answer(forms.Question("id", label, "text", True), answers, JOB)
+        assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "label,expected",
+    [
+        ("How did you first hear about Example Labs?", "Company website"),
+        ("How did you hear about Another Company?", None),
+        (
+            "Will you now or in the future require sponsorship for an "
+            "employment-authorizing status or visa?",
+            "No",
+        ),
+        ("Do you now or will you at any time in the future require sponsorship?", "No"),
+    ],
+)
+def test_additional_plain_wordings(answers, label, expected):
+    q = forms.Question("id", label, "text", True)
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "city,relocate,kind,expected",
+    [
+        (
+            "Pune",
+            True,
+            "text",
+            "Currently based in Pune; willing to relocate to Bangalore.",
+        ),
+        (
+            "Pune",
+            False,
+            "text",
+            "Currently based in Pune; not willing to relocate to Bangalore.",
+        ),
+        ("Bengaluru", False, "text", "Currently based in Bengaluru."),
+        (None, True, "text", None),
+        ("Pune", None, "text", None),
+        ("Pune", True, "select", None),
+    ],
+)
+def test_conditional_relocation_requires_all_facts_and_free_text(
+    details, city, relocate, kind, expected
+):
+    q = forms.Question(
+        "id",
+        "Are you based in Bangalore? If not, are you willing "
+        "to relocate to Bangalore for this position?",
+        kind,
+        True,
+    )
+    answers = forms.Answers({**details, "city": city, "relocate": relocate}, {})
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+    if city == "Pune" and relocate:
+        answers = forms.Answers({**answers.values, "accepted_cities": ["Pune"]}, {})
+        assert forms.answer(q, answers, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "serving,expected",
+    [
+        (None, None),
+        (False, "No"),
+        (True, "30 days"),
+    ],
+)
+def test_serving_notice_with_requested_format(details, serving, expected):
+    q = forms.Question(
+        "id",
+        "Are you serving notice period? If so, what is your "
+        'notice period? If not, please enter "No".',
+        "text",
+        True,
+    )
+    answers = forms.Answers({**details, "serving_notice_period": serving}, {})
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "label,option",
+    [
+        (
+            "Review Example Labs Recruitment Privacy Policy",
+            "Example Labs Recruitment Notice",
+        ),
+        (
+            "Please review and acknowledge our Candidate Privacy Policy linked below:",
+            "I acknowledge that I have read and understood the terms of the "
+            "Example Labs Applicant and Candidate Privacy Policy.",
+        ),
+        (
+            "Candidate Notice: Please read and accept the Global Personal Data Privacy "
+            "Notice for Candidates.",
+            "Acknowledge/Confirm",
+        ),
+        (
+            "I confirm, that I have read the Example Labs Privacy Notice for the "
+            "handling of my personal data in the application process.",
+            "I confirm",
+        ),
+        (
+            "Please confirm that you have read and agree to Example Labs's Recruitment "
+            "Privacy Notice and Privacy Policy.",
+            "Acknowledge/Confirm",
+        ),
+    ],
+)
+def test_privacy_wordings_need_explicit_consent(details, label, option):
+    q = forms.Question("id", label, "select", True, (option,))
+    for consent in (True, False, None):
+        answers = forms.Answers({**details, "accept_privacy_notice": consent}, {})
+        result = forms.answer(q, answers, JOB)
+        assert (result.value if result else None) == (option if consent else None)
+
+
+def test_load_valid_and_frozen(answers):
+    assert forms.problems(answers) == []
+    with pytest.raises(FrozenInstanceError):
+        answers.values = {}
+    with pytest.raises(TypeError):
+        answers.values["email"] = "other@example.com"
+    with pytest.raises(TypeError):
+        answers.values["skill_years"]["Python"] = 99
+    assert answers.values["work_authorized_countries"] == ("India", "Canada")
+
+
+def test_example_is_blank_and_reports_required_details(tmp_path):
+    example = Path(__file__).resolve().parents[1] / "docs" / "answers.example.yaml"
+    answers = forms.load(example, tmp_path / "missing.json")
+    issues = forms.problems(answers)
+    assert len(issues) >= 30
+    for field in ("legal first name", "email", "skill years", "expected usd"):
+        assert any(field in issue for issue in issues)
+    assert answers.values["marketing"] is False
+    assert answers.values["heard_from"] == "Company website"
+
+
+@pytest.mark.parametrize("contents", ["[oops]", "[", "email: [", "", "unknown: x"])
+def test_bad_yaml_is_private_error(paths, contents):
+    path, saved = paths
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(forms.AnswersError):
+        forms.load(path, saved)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "share_current_ctc: no\nshare_current_ctc: yes\n",
+        "skill_years:\n  Python: 0\n  Python: 3\n",
+        "skill_years:\n  true: 1\n",
+        "skill_years: &skills\n  Python: *skills\n",
+    ],
+)
+def test_ambiguous_or_recursive_yaml_is_rejected(paths, contents):
+    paths[0].write_text(contents, encoding="utf-8")
+    with pytest.raises(forms.AnswersError):
+        forms.load(*paths)
+
+
+def test_missing_yaml(paths):
+    with pytest.raises(forms.AnswersError, match="missing"):
+        forms.load(*paths)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("email", "private-invalid-address"),
+        ("phone", "9000000000"),
+        ("total_years", -1),
+        ("total_years", float("nan")),
+        ("expected_ctc", "24 LPA"),
+        ("office_days", 8),
+        ("notice_period_days", 1.5),
+        ("graduation_year", 20),
+        ("share_current_ctc", "yes"),
+        ("relocate", 1),
+        ("country", []),
+        ("phone", {}),
+        ("linkedin", "not-a-url"),
+        ("current_start", "2021-99-02"),
+        ("work_authorized_countries", "India"),
+        ("skill_years", {"Python": -1}),
+        ("skill_years", {"Python": True}),
+        ("skill_years", {"": 3}),
+        ("cover_letter", "My private {name} wants {role}"),
+        ("cover_letter", "Hello {company!r}"),
+        ("cover_letter", "Hello {{company}}"),
+        ("cover_letter", "Hello {company.__class__}"),
+        ("cover_letter", "Hello {"),
+    ],
+)
+def test_invalid_details_never_echo_values(paths, details, key, value):
+    details[key] = value
+    with pytest.raises(forms.AnswersError) as caught:
+        write_answers(paths, details)
+    assert (
+        str(caught.value) == f"Check {key.replace('_', ' ')}: invalid format or value."
+    )
+    assert "Asha" not in str(caught.value)
+
+
+def test_zero_and_false_are_filled(paths, details):
+    details.update(
+        total_years=0,
+        notice_period_days=0,
+        office_days=0,
+        share_current_ctc=False,
+        relocate=False,
+        skill_years={"Rust": 0},
+    )
+    assert forms.problems(write_answers(paths, details)) == []
+
+
+def test_yaml_dates_are_iso_strings(paths, details):
+    details["current_start"] = date(2021, 1, 2)
+    assert write_answers(paths, details).values["current_start"] == "2021-01-02"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Aadhaar number",
+        "Upload your Aadhar card",
+        "PAN card",
+        "PAN number",
+        "Passport number",
+        "Do you have a valid passport?",
+        "Bank account details",
+        "Routing number",
+        "IBAN",
+        "Date of birth",
+        "Birth date",
+        "DOB",
+        "Social Security Number",
+        "SSN",
+        "Choose a password",
+        "Confirm password",
+        "I confirm no AI was used to complete this application",
+        "I have not used artificial intelligence in this application",
+        "I completed the form without automation",
+        "I confirm I completed this application personally",
+        "I confirm that I personally filled in this form",
+        "I completed this application myself",
+        "I confirm the application was completed by me",
+        "I confirm these are entirely my own answers",
+        "Automated submissions are prohibited",
+        "I certify that AI tools weren't used in this application",
+        "I confirm no large language models were used",
+        "I confirm this form was completed independently",
+        "I certify the form was completed by the applicant",
+    ],
+)
+def test_blocked_questions(answers, label, paths):
+    question = forms.Question("id", label, "text", False)
+    assert forms.blocked(question)
+    assert forms.answer(question, answers, JOB) is None
+    with pytest.raises(forms.AnswersError):
+        forms.remember(paths[1], question, "private")
+    assert not paths[1].exists()
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Years of experience with AI",
+        "Have you worked in banking?",
+        "Portfolio URL",
+        "Do you require visa sponsorship?",
+    ],
+)
+def test_ordinary_questions_are_not_blocked(label):
+    assert forms.blocked(forms.Question("id", label, "text", True)) is None
+
+
+def test_bank_industry_and_pan_india_are_not_financial_details():
+    for label in ("Have you worked at a bank?", "Are you willing to travel pan India?"):
+        assert forms.blocked(forms.Question("id", label, "text", True)) is None
+
+
+@pytest.mark.parametrize("country", ["", "Atlantis", "India / United States"])
+def test_unknown_job_country_never_guesses_permission(answers, country):
+    for label in ("Are you authorized to work?", "Will you require sponsorship?"):
+        question = forms.Question("id", label, "select", True, ("Yes", "No"))
+        assert forms.answer(question, answers, {**JOB, "country": country}) is None
+
+
+def test_named_country_wins_over_job(answers):
+    q = forms.Question("id", "Are you authorized to work in India?", "checkbox", True)
+    assert forms.answer(q, answers, {**JOB, "country": "United States"}).value is True
+    assert forms.answer(q, answers, {**JOB, "country": ""}).value is True
+
+
+def test_ctc_needs_india_or_explicit_units(answers):
+    for label in ("Expected CTC", "Expected CTC in INR", "Expected LPA"):
+        q = forms.Question("id", label, "text", True)
+        assert forms.answer(q, answers, {**JOB, "country": "Canada"}) is None
+    q = forms.Question("id", "Expected CTC in INR per year", "text", True)
+    assert forms.answer(q, answers, {**JOB, "country": "Canada"}).value == "2400000"
+
+
+def test_start_date_requires_explicit_last_working_day(paths, details):
+    last = date.today() + timedelta(days=30)
+    details["last_working_day"] = last.isoformat()
+    answers = write_answers(paths, details)
+    q = forms.Question("id", "When can you start?", "text", True)
+    assert forms.answer(q, answers, JOB).value == (last + timedelta(days=1)).isoformat()
+    details["last_working_day"] = "2000-01-01"
+    assert forms.answer(q, write_answers(paths, details), JOB) is None
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        (("Less than 1 year", "1-2 years", "3+ years"), "3+ years"),
+        (("0-4", "4-5"), None),
+        (("1-2", "5+"), None),
+        (("4 years", "5 years"), "4 years"),
+        (("4", "4 years"), None),
+    ],
+)
+def test_year_ranges_are_unambiguous(answers, options, expected):
+    q = forms.Question("id", "Years of experience", "select", True, options)
+    result = forms.answer(q, answers, JOB)
+    assert (result.value if result else None) == expected
+
+
+def test_fractional_years_do_not_match_punctuation_as_digits(answers):
+    q = forms.Question(
+        "id", "Years of experience with C++", "select", True, ("1-5", "1.5")
+    )
+    assert forms.answer(q, answers, JOB) is None
+
+
+def test_no_select_match_and_no_partial_multiselect(answers):
+    for q in (
+        forms.Question("id", "Country", "select", True, ("United States", "Canada")),
+        forms.Question("id", "Preferred cities", "multiselect", True, ("Pune",)),
+        forms.Question("id", "Preferred cities", "select", True, ("Pune", "Bengaluru")),
+        forms.Question(
+            "id",
+            "Are you willing to relocate?",
+            "select",
+            True,
+            ("Yes, only with assistance", "No"),
+        ),
+    ):
+        assert forms.answer(q, answers, JOB) is None
+
+
+def test_missing_optional_employer_lists_are_unknown(paths, details):
+    del details["past_employers"]
+    del details["relatives_at"]
+    answers = write_answers(paths, details)
+    for label in ("Have you worked here before?", "Do you have relatives here?"):
+        assert (
+            forms.answer(forms.Question("id", label, "text", True), answers, JOB)
+            is None
+        )
+
+
+def test_privacy_is_never_assumed(paths, details):
+    del details["accept_privacy_notice"]
+    answers = write_answers(paths, details)
+    q = forms.Question("id", "I accept the privacy notice", "checkbox", True)
+    assert forms.answer(q, answers, JOB) is None
+
+
+def test_cover_letter_only_substitutes_allowed_fields(paths, details):
+    details["cover_letter"] = "Hello {company}, I am applying for {role}."
+    answers = write_answers(paths, details)
+    expected = "Hello Example Labs, I am applying for Backend Engineer."
+    assert forms.cover_letter(answers, JOB) == expected
+    q = forms.Question("id", "Cover letter", "textarea", False)
+    assert forms.answer(q, answers, JOB).value == expected
+    assert forms.cover_letter(answers, {**JOB, "title": ""}) is None
+    assert forms.cover_letter(answers, {**JOB, "company": "{role}"}) == (
+        "Hello {role}, I am applying for Backend Engineer."
+    )
+
+
+def test_question_identity_ignores_key_required_case_and_punctuation():
+    q = forms.Question("one", " First Name * ", "text", True)
+    same = forms.Question("two", "first name", "text", False)
+    assert forms.question_id(q) == forms.question_id(same)
+    for different in (
+        forms.Question("one", "Last name", "text", True),
+        forms.Question("one", "First Name", "textarea", True),
+        forms.Question("one", "First Name", "text", True, ("Asha",)),
+    ):
+        assert forms.question_id(q) != forms.question_id(different)
+
+
+def test_meaningful_symbols_do_not_collide_in_saved_identity():
+    for labels in (
+        (
+            "Years of experience with C",
+            "Years of experience with C++",
+            "Years of experience with C#",
+        ),
+        (
+            "Expected salary ₹ per year",
+            "Expected salary $ per year",
+            "Expected salary per year",
+        ),
+    ):
+        assert len(
+            {
+                forms.question_id(forms.Question("id", label, "text", True))
+                for label in labels
+            }
+        ) == len(labels)
+
+
+def test_saved_answers_win_but_only_same_question(paths, details):
+    q = forms.Question("one", "Preferred Name", "select", True, ("Asha", "A. Example"))
+    forms.remember(paths[1], q, "A. Example")
+    answers = write_answers(paths, details)
+    assert forms.answer(q, answers, JOB) == forms.Answer("A. Example", "saved")
+    same = forms.Question("two", "preferred name *", "select", False, q.options)
+    assert forms.answer(same, answers, JOB).source == "saved"
+    for options in (("Asha",), ("A. Example", "Asha"), ("asha", "A. Example")):
+        changed = forms.Question("one", q.label, "select", True, options)
+        result = forms.answer(changed, answers, JOB)
+        assert result is None or result.source != "saved"
+
+
+def test_saved_answers_preserve_other_entries_and_mode(paths, details):
+    q = forms.Question("one", "Name pronunciation", "text", True)
+    multi = forms.Question(
+        "two", "Contact methods", "multiselect", False, ("Email", "Phone")
+    )
+    forms.remember(paths[1], q, "AH-sha")
+    forms.remember(paths[1], multi, ["Email", "Phone"])
+    answers = write_answers(paths, details)
+    assert forms.answer(q, answers, JOB).value == "AH-sha"
+    assert forms.answer(multi, answers, JOB).value == ("Email", "Phone")
+    assert paths[1].stat().st_mode & 0o777 == 0o600
+    assert len(answers.saved) == 2
+
+
+def test_saved_false_is_used(paths, details):
+    q = forms.Question("id", "I accept the privacy notice", "checkbox", True)
+    forms.remember(paths[1], q, False)
+    assert forms.answer(q, write_answers(paths, details), JOB) == forms.Answer(
+        False, "saved"
+    )
+
+
+def test_current_salary_opt_out_overrides_saved_answers(paths, details):
+    q = forms.Question("id", "Current CTC in LPA", "text", True)
+    forms.remember(paths[1], q, "12")
+    details["share_current_ctc"] = False
+    assert forms.answer(q, write_answers(paths, details), JOB) is None
+
+
+@pytest.mark.parametrize(
+    "label", ["Last CTC", "Current annual pay (INR)", "Current remuneration"]
+)
+def test_current_pay_aliases_cannot_bypass_opt_out(paths, details, label):
+    q = forms.Question("id", label, "text", True)
+    forms.remember(paths[1], q, "1200000")
+    details["share_current_ctc"] = False
+    assert forms.answer(q, write_answers(paths, details), JOB) is None
+
+
+def test_numeric_fields_do_not_use_year_options(paths, details):
+    details["expected_ctc"] = 0
+    answers = write_answers(paths, details)
+    q = forms.Question("id", "Expected CTC", "select", True, ("No experience", "0-1"))
+    assert forms.answer(q, answers, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "kind,options,value",
+    [
+        ("select", ("Yes", "No"), "yes"),
+        ("checkbox", (), "yes"),
+        ("text", (), True),
+        ("text", (), ""),
+        ("unknown", (), "x"),
+        ("multiselect", ("A", "B"), ["A", "C"]),
+        ("multiselect", ("A", "B"), ["A", "A"]),
+        ("multiselect", ("A", "B"), []),
+    ],
+)
+def test_remember_rejects_invalid_values(paths, kind, options, value):
+    with pytest.raises(forms.AnswersError):
+        forms.remember(
+            paths[1], forms.Question("id", "Question", kind, True, options), value
+        )
+    assert not paths[1].exists()
+
+
+@pytest.mark.parametrize(
+    "contents", ["{", "[]", '{"bad": {}}', '{"bad": {"label": "private"}}']
+)
+def test_invalid_saved_file_fails_closed(paths, details, contents):
+    paths[1].write_text(contents, encoding="utf-8")
+    with pytest.raises(forms.AnswersError, match="Saved answer"):
+        write_answers(paths, details)
+    assert paths[1].read_text(encoding="utf-8") == contents
+
+
+def test_atomic_write_failure_keeps_original_and_removes_staging(paths):
+    q = forms.Question("id", "Example question", "text", True)
+    forms.remember(paths[1], q, "original")
+    original = paths[1].read_bytes()
+    with patch.object(forms.os, "replace", side_effect=OSError("private path")):
+        with pytest.raises(forms.AnswersError, match="could not be written"):
+            forms.remember(paths[1], q, "replacement")
+    assert paths[1].read_bytes() == original
+    assert list(paths[1].parent.iterdir()) == [paths[1]]
+
+
+def test_settings_the_runner_reads(paths, details):
+    details.update(never_apply=["Example Labs"], resume_path="/tmp/asha.pdf")
+    answers = write_answers(paths, details)
+    assert answers.never_apply == ("Example Labs",)
+    assert answers.resume_path == "/tmp/asha.pdf"
+    del details["never_apply"], details["resume_path"]
+    answers = write_answers(paths, details)
+    assert (answers.never_apply, answers.resume_path) == ((), None)
+
+
+@pytest.mark.parametrize(
+    "source,company,label",
+    [
+        ("past_employers", "Acme Corp", "Have you previously worked here?"),
+        ("relatives_at", "Acme, Inc.", "Do you have relatives working here?"),
+        ("past_employers", "Acme Corp", "Have you worked at Acme, Inc.?"),
+        ("relatives_at", "Acme, Inc.", "Do you have relatives working at Acme Corp?"),
+    ],
+)
+def test_employer_attestations_ignore_legal_suffixes(details, source, company, label):
+    answers = forms.Answers({**details, source: (company,)}, {})
+    question = forms.Question("id", label, "select", True, ("Yes", "No"))
+    assert forms.answer(question, answers, {**JOB, "company": "Acme"}).value == "Yes"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Acme's Terms of Use, arbitration clause, and Acme",
+        "Acme or Acme",
+        "Acme background agreement",
+        "Acme marketing policy",
+        "Acme terms",
+    ],
+)
+def test_privacy_notice_rejects_bundled_clauses(answers, name):
+    question = forms.Question(
+        "id",
+        f"Before submitting your application, you must agree to {name}'s "
+        "candidate privacy notice",
+        "checkbox",
+        True,
+    )
+    assert forms.answer(question, answers, JOB) is None
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize(
+    "label,country,options,expected",
+    [
+        ("Expected CTC", "India", ("0-5", "5-10", "10-15", "15-20", "20+"), None),
+        (
+            "Expected annual salary in USD",
+            "United States",
+            ("Under 60", "60-100", "100-150", "150+"),
+            None,
+        ),
+        (
+            "Expected annual salary in USD",
+            "United States",
+            ("Under 60000", "60000-100000", "100000-150000", "150+"),
+            None,
+        ),
+        (
+            "Expected CTC in LPA",
+            "India",
+            ("0-5", "5-10", "10-15", "15-20", "20+"),
+            "5-10",
+        ),
+        (
+            "Expected annual salary in USD",
+            "United States",
+            ("Under 60000", "60000-100000", "100000-150000", "150000+"),
+            "60000-100000",
+        ),
+        (
+            "Expected CTC",
+            "India",
+            ("0-5 LPA", "5-10 LPA", "10-15 LPA", "15-20 LPA", "20+ LPA"),
+            "5-10 LPA",
+        ),
+    ],
+)
+def test_salary_bands_require_explicit_or_matching_scale(
+    details, kind, label, country, options, expected
+):
+    answers = forms.Answers(
+        {**details, "expected_ctc": 800000, "expected_usd": 85000}, {}
+    )
+    question = forms.Question("id", label, kind, True, options)
+    result = forms.answer(question, answers, {**JOB, "country": country})
+    if kind == "multiselect" and expected is not None:
+        expected = (expected,)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("country", ["India", "United States"])
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize("currency", ["INR", "rupees", "₹", "EUR", "€", "GBP", "£"])
+def test_salary_options_reject_conflicting_currency(details, country, kind, currency):
+    answers = forms.Answers({**details, "expected_usd": 120000}, {})
+    question = forms.Question(
+        "id",
+        "Expected annual salary in USD",
+        kind,
+        True,
+        tuple(
+            f"{currency} {band}"
+            for band in ("50000-100000", "100000-150000", "150000+")
+        ),
+    )
+    assert forms.answer(question, answers, {**JOB, "country": country}) is None
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize(
+    "days,options",
+    [
+        (70, ("Immediate", "2 weeks - 30 days", "30-60 days", "90+ days")),
+        (35, ("Immediate", "1 week - 30 days", "60 days", "90 days")),
+    ],
+)
+def test_notice_bands_reject_mixed_endpoint_units(details, kind, days, options):
+    question = forms.Question("id", "Notice period", kind, True, options)
+    answers = forms.Answers({**details, "notice_period_days": days}, {})
+    assert forms.answer(question, answers, JOB) is None
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+def test_notice_bands_require_a_unit(answers, kind):
+    question = forms.Question(
+        "id", "Notice period", kind, True, ("0-1", "1-2", "2-3", "3+")
+    )
+    assert forms.answer(question, answers, JOB) is None
+    question = forms.Question(
+        "id", "Notice period in days", kind, True, question.options
+    )
+    result = forms.answer(question, answers, JOB)
+    assert result.value == (("3+",) if kind == "multiselect" else "3+")
+
+
+@pytest.mark.parametrize(
+    "code,country", [("CA", "Canada"), ("IN", "India"), ("DE", "Germany")]
+)
+def test_work_country_codes_must_agree_with_job(details, code, country):
+    answers = forms.Answers({**details, "work_authorized_countries": (country,)}, {})
+    for label, expected in (
+        (f"Are you legally authorized to work in {code}?", "Yes"),
+        (f"Do you require sponsorship to work in {code}?", "No"),
+    ):
+        question = forms.Question("id", label, "select", True, ("Yes", "No"))
+        for job_country in ("United States", ""):
+            assert (
+                forms.answer(question, answers, {**JOB, "country": job_country}) is None
+            )
+        assert (
+            forms.answer(question, answers, {**JOB, "country": country}).value
+            == expected
+        )
+
+
+@pytest.mark.parametrize("city", ["Hyderabad", ""])
+def test_generic_relocation_requires_an_accepted_job_city(answers, city):
+    question = forms.Question(
+        "id", "Are you willing to relocate?", "select", True, ("Yes", "No")
+    )
+    assert forms.answer(question, answers, {**JOB, "city": city}) is None
+    assert forms.answer(question, answers, {**JOB, "city": "Bangalore"}).value == "Yes"
+    unwilling = forms.Answers({**answers.values, "relocate": False}, {})
+    assert forms.answer(question, unwilling, {**JOB, "city": city}).value == "No"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Are you legally authorized to work in the country where this job is located?",
+        "Work permission details",
+        "Right to work details",
+        "Visa details",
+        "Sponsorship details",
+        "Work permit details",
+        "Are you eligible to work?",
+        "Are you permitted to work?",
+        "Are you allowed to work?",
+        "Are you entitled to work?",
+        "Can you legally work?",
+        "Can you work legally?",
+        "Work eligibility details",
+    ],
+)
+def test_saved_work_permission_is_country_bound(paths, details, label):
+    details["work_authorized_countries"] = []
+    question = forms.Question("id", label, "select", True, ("Yes", "No"))
+    forms.remember(paths[1], question, "Yes", country="India")
+    ordinary = forms.Question("name", "Name pronunciation", "text", True)
+    forms.remember(paths[1], ordinary, "AH-sha", country="India")
+    answers = write_answers(paths, details)
+    assert forms.question_id(question, "India") == forms.question_id(question, "IN")
+    assert forms.question_id(ordinary, "India") == forms.question_id(ordinary, "Canada")
+    assert forms.answer(question, answers, JOB) == forms.Answer("Yes", "saved")
+    for country in ("Canada", "", "Atlantis"):
+        job = {**JOB, "country": country}
+        assert forms.answer(question, answers, job) is None
+        assert forms.answer(ordinary, answers, job) == forms.Answer("AH-sha", "saved")
+    forms.remember(paths[1], question, "No", country="Canada")
+    answers = write_answers(paths, details)
+    assert forms.answer(question, answers, {**JOB, "country": "Canada"}).value == "No"
+    assert forms.answer(question, answers, JOB).value == "Yes"
+    saved = json.loads(paths[1].read_text())
+    invalid = json.loads(paths[1].read_text())
+    invalid[forms.question_id(question, "India")]["country"] = "Canada"
+    paths[1].write_text(json.dumps(invalid))
+    with pytest.raises(forms.AnswersError):
+        write_answers(paths, details)
+    record = dict(saved.pop(forms.question_id(question, "India")))
+    record.pop("country")
+    saved[forms.question_id(question)] = record
+    paths[1].write_text(json.dumps(saved))
+    assert forms.answer(question, write_answers(paths, details), JOB) is None
+    with pytest.raises(forms.AnswersError, match="country"):
+        forms.remember(paths[1], question, "Yes")
+
+
+@pytest.mark.parametrize(
+    "label,expected",
+    [
+        *[
+            (f"Are you legally authorized to work in {location}?", "Yes")
+            for location in (
+                "the country in which the job you are applying for is located",
+                "the country in which this role is based",
+                "the country you are applying to",
+                "the country you are applying to work in",
+                "the country that this role is based",
+                "the country in which this position is based",
+            )
+        ],
+        ("Are you authorized to work in India for any employer?", "Yes"),
+        ("Are you authorised to work in India?", "Yes"),
+        ("Are you currently authorized to work in India?", "Yes"),
+        ("Are you currently legally authorized to work in India?", "Yes"),
+        (
+            "Will you now or in the future require visa sponsorship for employment "
+            "at Example Labs, Inc.?",
+            "No",
+        ),
+        (
+            "Will you now or in the future require sponsorship for employment "
+            "visa status to work legally for our company?",
+            "No",
+        ),
+        *[
+            (
+                f"Will you now or in the future require {qualifier}sponsorship to "
+                f"work in the country where this {role} is located?",
+                "No",
+            )
+            for qualifier in ("", "any ")
+            for role in ("job", "opportunity")
+        ],
+        (
+            "Will you now or in the future require company sponsorship for a visa "
+            "or work authorization to work in the country where this role is based?",
+            "No",
+        ),
+        (
+            "Will you now or in the future require visa sponsorship for employment "
+            "at Another Company?",
+            None,
+        ),
+        (
+            "Are you authorized to work in India and do you require sponsorship?",
+            None,
+        ),
+        (
+            "Are you authorized to work in India or will you now or in the future "
+            "require sponsorship?",
+            None,
+        ),
+        ("Preferred Last Name", "Example"),
+    ],
+)
+def test_more_work_permission_wordings(answers, label, expected):
+    question = forms.Question("id", label, "text", True)
+    result = forms.answer(question, answers, JOB)
+    assert (result.value if result else None) == expected
+    if expected in {"Yes", "No"}:
+        unauthorized = forms.Answers(
+            {**answers.values, "work_authorized_countries": ("United States",)}, {}
+        )
+        assert forms.answer(question, unauthorized, JOB).value == (
+            "No" if expected == "Yes" else "Yes"
+        )
+    if label == "Preferred Last Name":
+        for kind in ("select", "multiselect", "checkbox", "textarea"):
+            question = forms.Question("id", label, kind, True, ("Example",))
+            assert forms.answer(question, answers, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "text,city",
+    [
+        ("India - Pune", "pune"),
+        ("Pune, Maharashtra, India", "pune"),
+        ("Gurgaon, India ", "gurugram"),
+        ("New Delhi, India", "delhi"),
+        ("Pune, Hyderabad", ""),
+        ("Pune or Hyderabad", ""),
+        ("Remote - India", "remote"),
+        ("India", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_job_city_is_read_only_when_there_is_one(text, city):
+    assert forms._job_city({"city": text}) == city
+
+
+LETTERS = [
+    {"for": ["payments", "fintech"], "text": "Payments letter for {company}."},
+    {
+        "for": ["ai", "llm", "rag"],
+        "text": "AI letter for {role}.\n\nYou ask for {skills}.\n\nAsha",
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "job,expected",
+    [
+        ({"title": "Backend Engineer, Payments"}, "Payments letter for Example Labs."),
+        ({"title": "AI Engineer"}, "AI letter for AI Engineer.\n\nAsha"),
+        ({"description": "You will build AI, LLM and RAG features."},
+         "AI letter for Backend Engineer.\n\nYou ask for RAG.\n\nAsha"),
+        ({"description": "We email customers. Some AI or LLM use."}, "Default letter."),
+        ({"title": "Maintenance Engineer"}, "Default letter."),
+        ({"title": "AI Engineer | Remote | Full-time",
+          "description": "Python, golang and Postgres. Kafka. Ready to go live."},
+         "AI letter for AI Engineer.\n\nYou ask for Python, Go, and PostgreSQL."
+         "\n\nAsha"),
+        ({"title": "AI Engineer", "description": "Ready to go live."},
+         "AI letter for AI Engineer.\n\nAsha"),
+    ],
+)
+def test_cover_letter_fits_the_role_and_names_only_own_skills(
+    paths, details, job, expected
+):
+    details["cover_letter"] = "Default letter."
+    details["cover_letters"] = LETTERS
+    details["skills"] = ["Python", "Go", "PostgreSQL", "RAG"]
+    answers = write_answers(paths, details)
+    assert forms.cover_letter(answers, {**JOB, **job}) == expected
+    q = forms.Question("id", "Cover letter", "textarea", False)
+    assert forms.answer(q, answers, {**JOB, **job}).value == expected
+
+
+@pytest.mark.parametrize(
+    "letters",
+    ["text", [{"text": "Hello"}], [{"for": [], "text": "Hello"}],
+     [{"for": ["ai"], "text": "Hello {name}"}], [{"for": "ai", "text": "Hello"}]],
+)
+def test_cover_letters_are_validated(paths, details, letters):
+    details["cover_letters"] = letters
+    with pytest.raises(forms.AnswersError, match="cover letters"):
+        write_answers(paths, details)
+
+
+def test_skill_years_accept_other_spellings(paths, details):
+    details["skill_years"] = {"PostgreSQL": 1.5}
+    answers = write_answers(paths, details)
+    q = forms.Question("id", "How many years of Postgres experience do you have?",
+                       "text", True)
+    assert forms.answer(q, answers, JOB).value == "1.5"

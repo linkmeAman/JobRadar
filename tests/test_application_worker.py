@@ -24,6 +24,9 @@ class ApplicationWorkerTests(unittest.TestCase):
         patcher = patch("job_radar.application_worker.threading.Thread")
         self.thread = patcher.start()
         self.addCleanup(patcher.stop)
+        starter = patch("job_radar.application_worker.auto_apply.maybe_start")
+        self.starter = starter.start()
+        self.addCleanup(starter.stop)
 
     def test_imports_run_in_one_background_thread(self) -> None:
         with patch(
@@ -65,6 +68,7 @@ class ApplicationWorkerTests(unittest.TestCase):
                 application_worker.run_forever()
 
         process_commands.assert_called_once_with()
+        self.starter.assert_called_once_with(config)
         sleep.assert_called_once_with(30)
         log_info.assert_any_call("application_commands=%d", 3)
 

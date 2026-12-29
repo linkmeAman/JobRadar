@@ -3,6 +3,20 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-29 — Greenhouse applies from saved answers
+
+- Replaced the owner-always-submits policy with optional unattended Greenhouse
+  applications using rules, saved answers, the resume, and a cover letter.
+- Added the [automatic application contract](auto-apply.md): controls, private
+  files, default limits, unknown questions, confirmed outcomes, safe retries,
+  and duplicate prevention. Documented schema 17 and `form_runs`.
+- Documented letters by role, the `{skills}` placeholder, and
+  `python -m job_radar.auto_apply --check`.
+- Documented the three protected API routes and **Applied for you** tab,
+  including typed answer validation and audit/session-storage privacy.
+- Dash verification uses offline mocked API tests; browser checks require an
+  installed Chromium. No live employer forms or real applications were tested.
+
 ## 2026-12-28 — Fewer single alerts
 
 - Instant alerts start at priority 70 instead of 50 (`notifications.urgent_priority`),

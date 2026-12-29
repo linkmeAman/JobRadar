@@ -1,6 +1,7 @@
 # JobSpy is installed separately with --no-deps from requirements-jobspy.txt
 # because its upstream NumPy pin does not support Python 3.14.
 numpy>=2.3
+playwright>=1.52,<2
 pandas>=3.0
 PyYAML==6.0.3
 requests==2.34.2

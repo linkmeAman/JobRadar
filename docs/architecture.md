@@ -26,8 +26,11 @@ flowchart TD
     T --> H[run history and provider health]
     Q --> W[local web reports and application tracking]
     Q --> B[Resume, message, and evidence review]
-    B --> U[Owner approves and submits on the posting]
+    B --> U[Manual flow: owner approves and submits]
     U --> W
+    Q --> AA[Saved answers and Greenhouse form]
+    AA --> AC[Confirmed submission and one Telegram result]
+    AC --> W
 ```
 
 ## Module responsibilities
@@ -50,6 +53,9 @@ flowchart TD
 | `skills.py` | The single skill taxonomy: canonical terms, categories, aliases, display spellings, and case-aware matching. |
 | `resume_builder.py` | Per-job tailored resume from verified facts: selection, PDF rendering, overselling and parse checks. |
 | `application_packets.py` | Local resume evidence mapping, packet approval, and manual application recording. |
+| `auto_apply.py` | Automatic application controls, job selection, and execution. |
+| `form_answers.py` | Validated private answers, question blocking, deterministic matching, and cover letters. |
+| `greenhouse_form.py` | Greenhouse browser forms, submit boundary, and confirmation checks. |
 | `mail_applications.py` | Records applications found in mail, asks when unclear, and suggests rejection or interview stages. |
 | `contacts.py` | Private CSV of people the owner knows, matched by normalized company. |
 | `funnel.py` | Canonical hiring-stage and cohort conversion analytics. |
@@ -140,8 +146,18 @@ remain eligible for retries until delivered, deactivated, or expired.
 
 ## Application lifecycle
 
+With **Applications > Applied for you** switched on, suitable Greenhouse jobs
+follow the [automatic application contract](auto-apply.md): exact saved answers
+and attachments, no guessed answers or AI, no duplicate submission, and no
+application recorded without employer confirmation. Unknown or blocked
+questions skip a job and are reported rather than waiting for an owner.
+`form_runs` (schema 17) stores progress independently of tracked applications.
+The application worker checks for work every 30 seconds.
+
+Manual packet preparation remains available:
+
 ```text
-draft packet -> approved -> owner submits -> recorded as submitted
+draft packet -> approved -> owner applies by hand -> recorded as submitted
 
 submitted -> recruiter_screen -> assessment -> technical_interview
             -> hiring_manager -> final_interview -> offer
@@ -158,7 +174,8 @@ evidence, and it contains no template placeholders. Preparing a packet again
 after the resume changes rebuilds a draft or approved packet as a fresh
 unconfirmed draft. Approval is idempotent for approved and submitted packets.
 Draft and approved packets remain in **Applications > To finish** until applied;
-the owner opens the posting and records **I applied** after sending.
+in the manual flow the owner opens the posting and records **I applied** after
+sending.
 
 ### Tailored resumes
 

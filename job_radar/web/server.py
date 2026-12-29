@@ -949,6 +949,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 if not self._guard():
                     return
                 self._json({"items": automations.list_automations()})
+            elif parsed.path == "/api/auto-apply":
+                if not self._guard():
+                    return
+                from .. import auto_apply
+
+                self._json(auto_apply.overview(main.load_config()))
             elif parsed.path == "/api/unfinished":
                 if not self._guard():
                     return
@@ -1052,6 +1058,42 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in {"/api/auto-apply", "/api/auto-apply/answers"}:
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                if path.endswith("/answers"):
+                    if set(body) != {"question_id", "value"} or not isinstance(
+                        body["question_id"], str
+                    ) or not body["question_id"].strip():
+                        raise ValueError("provide question_id and value")
+                    value = body["value"]
+                    if not (
+                        isinstance(value, (str, bool))
+                        or isinstance(value, list)
+                        and all(isinstance(item, str) for item in value)
+                    ):
+                        raise ValueError("value must be text, a list of text, or boolean")
+                    from .. import auto_apply
+
+                    auto_apply.save_answer(
+                        main.load_config(), body["question_id"], value
+                    )
+                    _audit("auto_apply_answer_saved", None, {
+                        "question_id": body["question_id"],
+                    })
+                else:
+                    if set(body) != {"on"} or not isinstance(body["on"], bool):
+                        raise ValueError("on must be true or false")
+                    from .. import auto_apply
+
+                    auto_apply.turn(main.load_config(), body["on"])
+                    _audit("auto_apply_turned", None, {"on": body["on"]})
+                self._json({"ok": True})
+            except (ValueError, sqlite3.Error) as exc:
+                self._error(str(exc), HTTPStatus.BAD_REQUEST)
+            return
         if path in {"/api/automations", "/api/automations/preview"}:
             if not self._guard(mutating=True):
                 return

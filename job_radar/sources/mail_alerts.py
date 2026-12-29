@@ -8,6 +8,7 @@ import json
 import os
 import re
 import ssl
+import time
 from calendar import month_abbr
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -312,7 +313,7 @@ def _authentic(message: Any, host: str) -> bool:
     # Gmail adds its own result on top; anything lower came with the message.
     result = _text((message.get_all("Authentication-Results") or [""])[0]).lower()
     domain = parseaddr(message.get("From", ""))[1].rpartition("@")[2].lower()
-    signed = re.search(r"\bdmarc=pass\b.*?\bheader\.from=([\w.-]+)", result)
+    signed = re.search(r"\bdmarc=pass\b[^;]*?\bheader\.from=([\w.-]+)", result)
     return bool(
         result.startswith("mx.google.com;")
         and signed
@@ -536,6 +537,92 @@ def _search(mailbox: Any, criteria: str) -> list[int]:
 
 def _parse(raw_message: bytes) -> Any:
     return BytesParser(policy=policy.default).parsebytes(raw_message)
+
+
+def greenhouse_code(after: datetime) -> str | None:
+    """Poll readonly for a fresh Greenhouse verification code, without a checkpoint."""
+    deadline = time.monotonic() + 90
+    checked: set[int] = set()
+    since = after - timedelta(days=1)
+    date = f"{since.day:02d}-{month_abbr[since.month]}-{since.year}"
+    criteria = f'(SINCE {date} OR FROM "greenhouse.io" FROM "greenhouse-mail.io")'
+    try:
+        with _mailbox(10) as (mailbox, host, _state):
+            host = host.strip().lower().rstrip(".")
+            if host != DEFAULT_HOST:
+                return None
+
+            def limit() -> None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                mailbox.sock.settimeout(min(10, remaining))
+
+            try:
+                while time.monotonic() < deadline:
+                    limit()
+                    for uid in reversed(_search(mailbox, criteria)):
+                        if time.monotonic() >= deadline:
+                            return None
+                        if uid in checked:
+                            continue
+                        checked.add(uid)
+                        limit()
+                        if _message_size(mailbox, uid) > MAX_MESSAGE_BYTES:
+                            continue
+                        limit()
+                        status, values = mailbox.uid(
+                            "fetch", str(uid), "(INTERNALDATE BODY.PEEK[])"
+                        )
+                        _require_ok(status, "code fetch")
+                        for value in values or []:
+                            if not isinstance(value, tuple) or len(value) < 2:
+                                continue
+                            stamp = re.search(rb'INTERNALDATE "([^"]+)"', value[0])
+                            if not stamp or len(value[1]) > MAX_MESSAGE_BYTES:
+                                continue
+                            received = datetime.strptime(
+                                stamp[1].decode("ascii"), "%d-%b-%Y %H:%M:%S %z"
+                            )
+                            if received < after.replace(microsecond=0):
+                                continue
+                            message = _parse(value[1])
+                            sender = parseaddr(message.get("From", ""))[1]
+                            domain = sender.rpartition("@")[2]
+                            if _provider(domain, _HIRING_DOMAINS) != "greenhouse":
+                                continue
+                            if not _authentic(message, host):
+                                continue
+                            plain = message.get_body(preferencelist=("plain",))
+                            text = " ".join([
+                                _text(message.get("Subject", "")),
+                                application_mail.body_text(
+                                    _html_part(message),
+                                    plain.get_content() if plain else None,
+                                ),
+                            ])
+                            label = re.search(r"\bcode\b", text, re.I)
+                            if not label:
+                                continue
+                            codes = [
+                                token
+                                for token in re.findall(
+                                    r"\b[A-Za-z0-9]{8}\b", text[label.end():]
+                                )
+                                if re.search(r"[0-9]|(?<=[A-Za-z0-9])[A-Z]", token)
+                            ]
+                            if len(codes) == 1:
+                                return codes.pop()
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(min(3, remaining))
+            finally:
+                mailbox.sock.settimeout(
+                    max(0.001, min(10, deadline - time.monotonic()))
+                )
+    except Exception:
+        return None
+    return None
 
 
 def application_events(days: int) -> tuple[list[dict[str, Any]], int]:

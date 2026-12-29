@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-from . import application_tracker, environment, job_import, scrape_state
+from . import application_tracker, auto_apply, environment, job_import, scrape_state
 from .main import _alert_once, load_config, worker_heartbeat_path
 
 STALE_SECONDS = 2 * 60 * 60
@@ -59,6 +59,7 @@ def run_forever() -> None:
                         logging.info("application_commands=%d", commands)
                 except (RuntimeError, ValueError, sqlite3.Error) as exc:
                     logging.error("application_commands=failed error=%s", exc)
+            auto_apply.maybe_start(config)
         except Exception:
             logging.exception("application_worker=failed")
         time.sleep(poll_seconds)
