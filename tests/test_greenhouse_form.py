@@ -196,3 +196,415 @@ class SubmitTests(unittest.TestCase):
                     options.nth.assert_called_once_with(texts.index(expected))
                     options.nth.return_value.click.assert_called_once_with()
 
+    def test_page_address_is_checked_on_open_and_confirmation(self) -> None:
+        for url in (
+            URL.replace("https:", "http:"),
+            URL.replace("//", "//asha:password@"),
+            URL.replace(".io/", ".io:444/"),
+            URL.replace(".io/", ".io:invalid/"),
+            URL.replace("greenhouse.io", "example.com"),
+        ):
+            with self.subTest(url=url):
+                page = mock.MagicMock(url=url)
+                page.goto.return_value.status = 200
+                page.locator.return_value.all_inner_texts.return_value = ["Engineer"]
+                with self.assertRaisesRegex(
+                    greenhouse_form.Skip, "^the page left the application form$"
+                ):
+                    greenhouse_form._open(page, URL, "Engineer", "Example")
+                page.url = f"{url}/confirmation"
+                result = greenhouse_form._outcome(page, URL, code_sent=False)
+                self.assertEqual(
+                    result,
+                    greenhouse_form.Result(
+                        "unsure", "the page left the application form"
+                    ),
+                )
+
+    def test_page_address_is_checked_before_upload(self) -> None:
+        page = mock.MagicMock(url="https://example.com/")
+        fields = [{"key": "resume", "label": "Resume/CV", "kind": "file",
+                   "required": True}]
+        with tempfile.TemporaryDirectory() as folder:
+            resume = Path(folder) / "Asha Example.pdf"
+            resume.write_bytes(b"made up")
+            with (
+                mock.patch.object(greenhouse_form, "_fields", return_value=fields),
+                mock.patch.object(greenhouse_form, "_upload") as upload,
+                mock.patch.object(greenhouse_form, "_check_entries"),
+                self.assertRaisesRegex(
+                    greenhouse_form.Skip, "^the page left the application form$"
+                ),
+            ):
+                greenhouse_form._fill_form(page, lambda question: None, resume, None)
+            upload.assert_not_called()
+
+    def test_page_address_is_checked_before_submit_callback(self) -> None:
+        page = mock.MagicMock(url=URL)
+        context = mock.MagicMock(pages=[page])
+        before = mock.Mock()
+
+        def moved(*args: Any) -> None:
+            page.url = "https://example.com/"
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(greenhouse_form, "_launch", return_value=context),
+            mock.patch.object(greenhouse_form, "_open"),
+            mock.patch.object(greenhouse_form, "_fill_form", return_value=()),
+            mock.patch.object(greenhouse_form, "_wait_until_ready"),
+            mock.patch.object(greenhouse_form, "_screenshot", side_effect=moved),
+            mock.patch.object(greenhouse_form, "_submit") as submit,
+        ):
+            result = greenhouse_form.apply(
+                URL, title="Engineer", company="Example",
+                resolve=lambda question: None,
+                resume="unused", cover_letter=None, before_submit=before,
+                email_code=lambda: None, profile_dir=Path(folder) / "profile",
+                evidence_dir=Path(folder) / "evidence", headless=True,
+            )
+        self.assertEqual(
+            result,
+            greenhouse_form.Result("skipped", "the page left the application form"),
+        )
+        before.assert_not_called()
+        submit.assert_not_called()
+
+    def test_page_address_is_checked_before_code_and_second_submit(self) -> None:
+        for stage in ("code", "second submit"):
+            with self.subTest(stage=stage):
+                page = mock.MagicMock(url=URL)
+
+                def code() -> str:
+                    if stage == "code":
+                        page.url = "https://example.com/"
+                    return "AB12cd34"
+
+                def entered(*args: Any) -> None:
+                    page.url = "https://example.com/"
+
+                with (
+                    mock.patch.object(greenhouse_form, "_outcome", side_effect=[
+                        None, greenhouse_form.Result("confirmed"),
+                    ]),
+                    mock.patch.object(greenhouse_form, "_input") as field,
+                    mock.patch.object(greenhouse_form, "_button") as button,
+                ):
+                    if stage == "second submit":
+                        field.return_value.fill.side_effect = entered
+                    result = greenhouse_form._submit(page, code)
+                self.assertEqual(result, greenhouse_form.Result(
+                    "unsure", "the page left the application form"
+                ))
+                self.assertEqual(button.return_value.click.call_count, 1)
+                if stage == "code":
+                    field.assert_not_called()
+
+    def test_upload_errors_never_include_answers(self) -> None:
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out):
+                page = mock.MagicMock()
+                state = page.locator.return_value.locator.return_value
+                state.count.return_value = 1
+                state.first.inner_text.return_value = "asha@example.com"
+                if timed_out:
+                    state.or_.return_value.first.wait_for.side_effect = (
+                        PlaywrightTimeout("asha@example.com")
+                    )
+                with self.assertRaisesRegex(
+                    greenhouse_form.Skip, "^the resume upload failed$"
+                ):
+                    greenhouse_form._upload(page, "resume", "Asha Example.pdf", b"fake")
+
+    def test_submit_error_never_includes_answers(self) -> None:
+        page = mock.MagicMock(url=URL)
+        page.locator.return_value.count.return_value = 0
+        page.locator.return_value.is_visible.side_effect = [False, True]
+        page.locator.return_value.inner_text.return_value = "asha@example.com"
+        with (
+            mock.patch.object(greenhouse_form, "_fields", return_value=[]),
+            mock.patch.object(greenhouse_form, "_form") as form,
+        ):
+            form.return_value.count.return_value = 1
+            form.return_value.evaluate.return_value = []
+            result = greenhouse_form._outcome(page, URL, code_sent=False)
+        self.assertEqual(result, greenhouse_form.Result(
+            "unsure", "the site reported an error after Submit"
+        ))
+
+    def test_browser_that_dies_on_the_click_is_unsure(self) -> None:
+        page = mock.MagicMock(url=URL)
+        page.locator.return_value.locator.return_value.click.side_effect = Error("gone")
+        result = greenhouse_form._submit(page, lambda: None)
+        self.assertEqual(result.status, "unsure")
+
+
+class ApplyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        with sync_playwright() as playwright:
+            try:
+                playwright.chromium.launch(channel="chrome").close()
+            except Error:
+                raise unittest.SkipTest("Chrome is not installed") from None
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.resume = self.folder / "Asha Example.pdf"
+        self.resume.write_bytes(b"%PDF-1.4 made up")
+        self.answers = dict(ANSWERS)
+        self.page = PAGE
+        self.page_status = 200
+        self.replies: list[tuple[int, dict[str, Any]] | None] = [(200, {})]
+        self.upload_works = True
+        self.uploads = 0
+        self.posts: list[dict[str, Any]] = []
+        self.calls: list[str] = []
+        self.unexpected: list[str] = []
+        launch = greenhouse_form._launch
+
+        def offline(*args: Any) -> BrowserContext:
+            context = launch(*args)
+            context.route("**/*", self.serve)
+            return context
+
+        for name, value in {
+            "_launch": offline, "_UPLOAD_SECONDS": 1, "_RESULT_SECONDS": 2,
+        }.items():
+            patch = mock.patch.object(greenhouse_form, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def serve(self, route: Route) -> None:
+        request = route.request
+        headers = {"access-control-allow-origin": "*"}
+        if request.url == URL:
+            route.fulfill(
+                status=self.page_status, content_type="text/html", body=self.page
+            )
+        elif request.url == f"{URL}/confirmation":
+            route.fulfill(content_type="text/html", body="<h1>Received</h1>")
+        elif request.url == "https://upload.example/":
+            self.uploads += 1
+            if self.upload_works:
+                route.fulfill(headers=headers, body="")
+            else:
+                route.abort()
+        elif request.method == "POST" and "/example/jobs/123" in request.url:
+            self.posts.append(json.loads(request.post_data or "{}"))
+            reply = self.replies.pop(0)
+            if reply is not None:  # None: the site never answers
+                status, body = reply
+                route.fulfill(status=status, headers=headers, body=json.dumps(body))
+        else:
+            self.unexpected.append(request.url)
+            route.abort()
+
+    def resolve(self, question: Question) -> Answer | None:
+        value = self.answers.get(question.label)
+        return None if value is None else Answer(value, "test")
+
+    def apply(self, **changes: Any) -> greenhouse_form.Result:
+        options: dict[str, Any] = {
+            "title": "Backend engineer - Python", "company": "Example Labs",
+            "resolve": self.resolve, "resume": self.resume,
+            "cover_letter": "Dear team,\n\nHello.",
+            "before_submit": lambda: self.calls.append("before"),
+            "email_code": lambda: self.calls.append("code") or "AB12cd34",
+            "profile_dir": self.folder / "profile",
+            "evidence_dir": self.folder / "evidence", "headless": True,
+        }
+        result = greenhouse_form.apply(URL, **{**options, **changes})
+        self.assertEqual(self.unexpected, [])
+        return result
+
+    def assert_not_sent(self, result: greenhouse_form.Result, reason: str) -> None:
+        self.assertEqual((result.status, result.reason), ("skipped", reason))
+        self.assertEqual((self.posts, self.calls, result.sent), ([], [], ()))
+
+    def test_fills_everything_and_submits_once(self) -> None:
+        result = self.apply()
+
+        self.assertEqual((result.status, result.reason), ("confirmed", ""))
+        self.assertEqual(self.calls, ["before"])
+        self.assertEqual(len(self.posts), 1)
+        sent = self.posts[0]
+        self.assertEqual(sent["first_name"], "Asha")
+        self.assertEqual(sent["cover_letter_text"], "Dear team,\n\nHello.")
+        self.assertTrue(sent["question_3[]_1"] and sent["gdpr_consent_given_1"])
+        self.assertEqual(sent["question_4"], "")
+        shown = dict(result.sent)
+        self.assertEqual(shown["Resume/CV"], "Asha Example.pdf")
+        self.assertEqual(shown["Location (City)"], "Pune, Maharashtra, India")
+        self.assertEqual(shown["Do you need sponsorship?"], "No")
+        evidence = self.folder / "evidence"
+        self.assertEqual(stat.S_IMODE(evidence.stat().st_mode), 0o700)
+        for name in ("before-submit.png", "after-submit.png"):
+            self.assertEqual(stat.S_IMODE((evidence / name).stat().st_mode), 0o600)
+
+    def test_optional_list_without_a_match_stays_empty(self) -> None:
+        self.page = PAGE.replace(
+            'data-label="Location (City)" data-required="true"',
+            'data-label="Location (City)" data-required="false"',
+        )
+        self.assertNotEqual(self.page, PAGE)
+        self.answers["Location (City)"] = "Atlantis"
+        with mock.patch.object(greenhouse_form, "_STEP_SECONDS", 3):
+            result = self.apply()
+        self.assertEqual(result.status, "confirmed")
+        self.assertNotIn("Location (City)", dict(result.sent))
+
+    def test_reports_every_required_question_without_a_usable_answer(self) -> None:
+        del self.answers["First Name"], self.answers["Notice period"]
+        self.answers["Do you need sponsorship?"] = "Maybe"
+        result = self.apply()
+
+        self.assert_not_sent(result, "required questions have no answer")
+        self.assertEqual(
+            [question.label for question in result.unanswered],
+            ["First Name", "Notice period", "Do you need sponsorship?"],
+        )
+        self.assertEqual(result.unanswered[2].options, ("Yes", "No"))
+        self.assertEqual(self.uploads, 0)
+
+    def test_reads_questions_that_an_answer_reveals(self) -> None:
+        self.answers["Do you need sponsorship?"] = "Yes"
+        result = self.apply()
+
+        self.assert_not_sent(result, "required questions have no answer")
+        self.assertEqual([q.label for q in result.unanswered], ["Which visa?"])
+        self.assertEqual(self.uploads, 0)
+
+        self.answers["Which visa?"] = "H-1B"
+        self.assertEqual(self.apply().status, "confirmed")
+        self.assertEqual(self.posts[0]["question_5"], "H-1B")
+
+    def test_national_phone_number_asks_for_the_country(self) -> None:
+        self.answers |= {"Phone": "98123 45678", "Country": "India +91"}
+        result = self.apply()
+
+        self.assertEqual(result.status, "confirmed")
+        self.assertEqual(dict(result.sent)["Country"], "+91")
+
+    def test_skips_before_the_click(self) -> None:
+        def blocked(question: Question) -> None:
+            raise greenhouse_form.Skip("asks for a national id")
+
+        file_question = (
+            '<div class="file-upload" aria-required="true"><div class="upload-label"'
+            ' id="upload-label-question_9">Transcript</div></div><div id="code">'
+        )
+        cases: dict[str, tuple[str, dict[str, Any]]] = {
+            "different job": (PAGE, {"title": "Backend Engineer"}),
+            "asks for a national id": (PAGE, {"resolve": blocked}),
+            "job is closed": ("<p>This job is no longer open.</p>", {}),
+            "the site wants a login": ("<input type=password>", {}),
+            "the form needs something the tool cannot fill: Transcript": (
+                PAGE.replace('<div id="code">', file_question), {},
+            ),
+            "the site shows a CAPTCHA": (
+                PAGE + '<iframe src="about:blank?/bframe"></iframe>', {},
+            ),
+            "the form did not keep the answer to: Website": (
+                PAGE + "<script>byId('phone').onblur = () =>"
+                " { byId('question_4').value = 'x'; }</script>", {},
+            ),
+            "the form's list has no single match for: Location (City)": (
+                PAGE.replace("Limpopo, South Africa", "Goa, India"), {},
+            ),
+        }
+        with mock.patch.object(greenhouse_form, "_STEP_SECONDS", 1):
+            for reason, (page, changes) in cases.items():
+                with self.subTest(reason):
+                    self.page = page
+                    self.assert_not_sent(self.apply(**changes), reason)
+
+    def test_closed_job_and_broken_site(self) -> None:
+        self.page_status = 404
+        self.assert_not_sent(self.apply(), "job is closed")
+        self.page_status = 503
+        self.assertEqual(self.apply().status, "retry")
+        self.assertEqual(self.calls, [])
+
+    def test_failed_upload_is_not_submitted(self) -> None:
+        self.upload_works = False
+        self.assert_not_sent(
+            self.apply(), "the resume upload failed"
+        )
+
+    def test_field_errors_before_submit_never_include_answers(self) -> None:
+        errors = (
+            '<p id="email-error" class="helper-text--error">asha@example.com</p>'
+            '<p id="phone-error" class="helper-text--error">+919812345678</p>'
+        )
+        self.page = PAGE.replace('<div id="code">', errors + '<div id="code">')
+        self.assert_not_sent(
+            self.apply(), "Email was not accepted; Phone was not accepted"
+        )
+
+    def test_unlabelled_field_error_never_includes_answers(self) -> None:
+        errors = '<p class="helper-text--error">asha@example.com</p>'
+        self.page = PAGE.replace('<div id="code">', errors + '<div id="code">')
+        self.assert_not_sent(self.apply(), "a field was not accepted")
+
+    def test_upload_error_never_includes_answers(self) -> None:
+        self.page = PAGE.replace(
+            "await fetch('https://upload.example/', "
+            "{method: 'POST', body: input.files[0]});",
+            "box.innerHTML = '<p class=helper-text--error>asha@example.com</p>'; "
+            "return;",
+        )
+        self.assertNotEqual(self.page, PAGE)
+        self.assert_not_sent(self.apply(), "the resume upload failed")
+
+    def test_error_in_before_submit_prevents_the_click(self) -> None:
+        def refuse() -> None:
+            raise RuntimeError("daily limit")
+
+        with self.assertRaisesRegex(RuntimeError, "daily limit"):
+            self.apply(before_submit=refuse)
+        self.assertEqual(self.posts, [])
+
+    def test_types_the_emailed_code_and_submits_once_more(self) -> None:
+        self.replies = [ASK_CODE, (200, {})]
+        self.assertEqual(self.apply().status, "confirmed")
+        self.assertEqual(self.calls, ["before", "code"])
+        self.assertEqual([post["code"] for post in self.posts], ["", "AB12cd34"])
+
+    def test_unsure_when_the_code_is_missing_or_asked_twice(self) -> None:
+        self.replies = [ASK_CODE]
+        result = self.apply(email_code=lambda: None)
+        self.assertEqual(result.status, "unsure")
+        self.assertIn("did not arrive", result.reason)
+        self.assertEqual(len(self.posts), 1)
+
+        self.replies = [ASK_CODE, ASK_CODE]
+        self.assertEqual(self.apply().status, "unsure")
+        self.assertEqual(self.calls.count("code"), 1)
+
+    def test_reactions_after_the_click(self) -> None:
+        self.page = PAGE.replace(
+            "There was an error processing your application.", "asha@example.com"
+        )
+        refused = {"code": "x", "field": "email", "message": "asha@example.com"}
+        cases = [
+            ((428, {"code": "captcha-retry"}), "unsure",
+             "the site reported an error after Submit"),
+            ((422, refused), "skipped", "Email was not accepted"),
+            (None, "unsure", "no confirmation after Submit"),
+        ]
+        for reply, status, reason in cases:
+            with self.subTest(reason):
+                self.posts.clear()
+                self.replies = [reply]
+                result = self.apply()
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(len(self.posts), 1)
+                self.assertTrue(result.sent)
+
+
+if __name__ == "__main__":
+    unittest.main()
