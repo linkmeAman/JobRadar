@@ -121,19 +121,16 @@ _READ_FIELDS = r"""form => {
   }
   return [...fields.values()];
 }"""
-_READ_ERRORS = r"""form => {
-  const flat = text => text.replace(/\s+/g, ' ').trim();
-  const errors = [...form.querySelectorAll('.helper-text--error')]
+_READ_ERRORS = r"""(form, fields) => {
+  const keys = [...form.querySelectorAll('.helper-text--error')]
     .filter(error => error.id !== 'submit-error' && error.checkVisibility())
-    .map(error => {
-      const key = error.id.replace(/-error$/, '');
-      const label = document.getElementById(`${key}-label`)
-        || document.getElementById(`upload-label-${key}`);
-      const name = label ? flat(label.textContent).replace(/[\s*]+$/, '') : '';
-      return (name ? `${name}: ` : '') + flat(error.textContent);
-    });
-  const marked = form.querySelector('[aria-invalid=true], [data-error=true]');
-  return errors.length || !marked ? errors : ['a field was not accepted'];
+    .map(error => error.id.replace(/-error$/, ''));
+  for (const input of form.querySelectorAll('[aria-invalid=true], [data-error=true]'))
+    keys.push(input.id);
+  return [...new Set(keys)].map(key => {
+    const name = fields.find(field => field.key === key)?.label;
+    return name ? `${name} was not accepted` : 'a field was not accepted';
+  });
 }"""
 
 
@@ -169,16 +166,40 @@ def _job_id(url: str) -> str | None:
     return number if re.fullmatch(r"[0-9]+", number) else None
 
 
+def _trusted_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return (
+            parts.scheme == "https"
+            and parts.hostname in _HOSTS
+            and parts.username is None
+            and parts.password is None
+            and parts.port in (None, 443)
+        )
+    except ValueError:
+        return False
+
+
 def form_url(job_url: str, board: str | None) -> str | None:
     """Return the Greenhouse page that holds this job's form, if there is one."""
     try:
         parts = urlsplit(job_url.strip())
         host = parts.hostname
+        if (
+            parts.scheme != "https"
+            or parts.username is not None
+            or parts.password is not None
+            or parts.port not in (None, 443)
+        ):
+            return None
     except ValueError:
         return None
-    if parts.scheme != "https":
-        return None
     if host in _HOSTS:
+        url_board = parts.path.strip("/").split("/")[0]
+        if url_board.casefold() == "embed":
+            url_board = parse_qs(parts.query).get("for", [""])[0]
+        if board is not None and url_board.casefold() != board.casefold():
+            return None
         return job_url.strip() if _job_id(job_url.strip()) else None
     number = parse_qs(parts.query).get("gh_jid", [""])[0]
     if not re.fullmatch(r"[0-9]+", number):
@@ -219,6 +240,9 @@ def apply(
                 _open(page, url, title, company)
                 sent = _fill_form(page, resolve, Path(resume), cover_letter)
                 _wait_until_ready(page)
+                _screenshot(page, evidence / "before-submit.png")
+                if not _trusted_url(page.url):
+                    raise Skip("the page left the application form")
             except Skip as stop:
                 return Result("skipped", str(stop), stop.unanswered)
             except _Retry as stop:
@@ -227,7 +251,6 @@ def apply(
                 if not context.pages or page.is_closed():
                     return Result("retry", "the browser closed before Submit")
                 return Result("skipped", "the form did not behave as expected")
-            _screenshot(page, evidence / "before-submit.png")
             before_submit()
             result = _submit(page, email_code)
             _screenshot(page, evidence / "after-submit.png")
@@ -265,8 +288,8 @@ def _input(page: Page, key: str) -> Locator:
     return page.locator(f'[id="{key}"]')
 
 
-def _fields(page: Page) -> list[dict[str, Any]]:
-    return _form(page).evaluate(_READ_FIELDS)
+def _fields(page: Page, timeout: float | None = None) -> list[dict[str, Any]]:
+    return _form(page).evaluate(_READ_FIELDS, timeout=timeout)
 
 
 def _open(page: Page, url: str, title: str, company: str) -> None:
@@ -274,13 +297,13 @@ def _open(page: Page, url: str, title: str, company: str) -> None:
         response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
     except PlaywrightError:
         raise _Retry("the job page did not load") from None
+    if not _trusted_url(page.url):
+        raise Skip("the page left the application form")
     status = response.status if response else 0
     if status in (404, 410):
         raise Skip("job is closed")
     if status in (0, 408, 429) or status >= 500:
         raise _Retry(f"the job page answered {status}")
-    if urlsplit(page.url).hostname not in _HOSTS:
-        raise Skip("the job page moved to another site or a login")
     if _job_id(page.url) != _job_id(url):
         raise Skip("job is closed")
     try:
@@ -337,6 +360,8 @@ def _fill_form(
         content = resume.read_bytes()
     except OSError:
         raise Skip("the resume file cannot be read") from None
+    if not _trusted_url(page.url):
+        raise Skip("the page left the application form")
     expected["resume"] = _upload(page, "resume", name, content)
     if cover_letter and "cover_letter" in asked:
         expected["cover_letter"] = _write_cover_letter(page, cover_letter.strip())
@@ -500,10 +525,9 @@ def _upload(page: Page, key: str, name: str, content: bytes) -> str:
     try:
         done.or_(failed).first.wait_for(timeout=_UPLOAD_SECONDS * 1000)
     except PlaywrightTimeout:
-        raise Skip(f"the upload did not finish: {name}") from None
+        raise Skip("the resume upload failed") from None
     if failed.count():
-        message = " ".join(failed.first.inner_text().split())
-        raise Skip(f"the upload failed: {message}")
+        raise Skip("the resume upload failed")
     return name
 
 
@@ -559,7 +583,7 @@ def _button(page: Page) -> Locator:
 
 
 def _wait_until_ready(page: Page) -> None:
-    if errors := _form(page).evaluate(_READ_ERRORS):
+    if errors := _form(page).evaluate(_READ_ERRORS, _fields(page)):
         raise Skip("; ".join(errors))
     if page.locator(_PUZZLE).count():
         raise Skip("the site shows a CAPTCHA")
@@ -580,8 +604,12 @@ def _submit(page: Page, email_code: Callable[[], str | None]) -> Result:
         code = (email_code() or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9]{8}", code):
             return Result("unsure", "the emailed security code did not arrive")
+        if not _trusted_url(page.url):
+            return Result("unsure", "the page left the application form")
         for index, character in enumerate(code):
             _input(page, f"security-input-{index}").fill(character)
+        if not _trusted_url(page.url):
+            return Result("unsure", "the page left the application form")
         _button(page).click()
         return _outcome(page, start, code_sent=True) or Result("unsure")
     except Exception as error:  # after the click nothing may look like "not sent"
@@ -593,10 +621,11 @@ def _outcome(page: Page, start: str, *, code_sent: bool) -> Result | None:
     path = urlsplit(start).path.rstrip("/").casefold() + "/confirmation"
     deadline = time.monotonic() + _RESULT_SECONDS
     while time.monotonic() < deadline:
+        if not _trusted_url(page.url):
+            return Result("unsure", "the page left the application form")
         now = urlsplit(page.url)
         if (
-            now.hostname in _HOSTS
-            and now.path.rstrip("/").casefold() == path
+            now.path.rstrip("/").casefold() == path
             and _job_id(page.url) == _job_id(start)
         ):
             return Result("confirmed")
@@ -606,11 +635,13 @@ def _outcome(page: Page, start: str, *, code_sent: bool) -> Result | None:
             if not code_sent and page.locator("#security-input-0").is_visible():
                 return None
             if _form(page).count():
-                if errors := _form(page).evaluate(_READ_ERRORS, timeout=1000):
+                if errors := _form(page).evaluate(
+                    _READ_ERRORS, _fields(page, timeout=1000), timeout=1000
+                ):
                     return Result("skipped", "; ".join(errors))
                 general = page.locator("#submit-error")
                 if general.is_visible():
-                    return Result("unsure", general.inner_text(timeout=1000))
+                    return Result("unsure", "the site reported an error after Submit")
         except PlaywrightError:
             # The page changes under these reads when the confirmation loads.
             if page.is_closed():

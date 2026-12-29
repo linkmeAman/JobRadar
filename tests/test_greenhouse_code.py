@@ -37,6 +37,7 @@ def message(
 @pytest.fixture
 def mailbox(monkeypatch):
     connection = Mock()
+    connection.host = mail_alerts.DEFAULT_HOST
     connection.messages = {1: message()}
     connection.stamps = {1: b"29-Dec-2026 08:00:01 +0000"}
 
@@ -57,7 +58,7 @@ def mailbox(monkeypatch):
     @contextmanager
     def opened(timeout):
         assert timeout <= 10
-        yield connection, mail_alerts.DEFAULT_HOST, "unused"
+        yield connection, connection.host, "unused"
 
     monkeypatch.setattr(mail_alerts, "_mailbox", opened)
     monkeypatch.setattr(
@@ -90,6 +91,44 @@ def test_sender_domain_and_authentication_are_checked(mailbox, sender, authentic
 def test_greenhouse_subdomain_is_accepted(mailbox):
     mailbox.messages[1] = message(sender="verify@notifications.greenhouse-mail.io")
     assert mail_alerts.greenhouse_code(AFTER) == "aB3dE6gH"
+
+
+@pytest.mark.parametrize("host", ["imap.example.com", "imap.gmail.com.example.com"])
+def test_code_requires_gmail_host(mailbox, host):
+    mailbox.host = host
+    mailbox.messages[1] = message(authenticated=False)
+    assert mail_alerts.greenhouse_code(AFTER) is None
+    mailbox.uid.assert_not_called()
+
+
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_gmail_host_is_normalized_before_authentication(mailbox, authenticated):
+    mailbox.host = " IMAP.GMAIL.COM. "
+    mailbox.messages[1] = message(authenticated=authenticated)
+    expected = "aB3dE6gH" if authenticated else None
+    assert mail_alerts.greenhouse_code(AFTER) == expected
+
+
+def test_dmarc_pass_cannot_borrow_from_another_clause(mailbox):
+    parsed = mail_alerts._parse(message())
+    parsed.replace_header(
+        "Authentication-Results",
+        "mx.google.com; dmarc=pass header.from=example.com; "
+        "spf=pass header.from=greenhouse.io",
+    )
+    mailbox.messages[1] = parsed.as_bytes()
+    assert mail_alerts.greenhouse_code(AFTER) is None
+    parsed.replace_header(
+        "Authentication-Results",
+        "mx.google.com; dmarc=pass; spf=pass header.from=greenhouse.io",
+    )
+    mailbox.messages[1] = parsed.as_bytes()
+    assert mail_alerts.greenhouse_code(AFTER) is None
+
+
+def test_other_hosts_keep_existing_alert_authentication():
+    parsed = mail_alerts._parse(message(authenticated=False))
+    assert mail_alerts._authentic(parsed, "imap.example.com")
 
 
 def test_old_and_unlabelled_numbers_are_not_codes(mailbox):
