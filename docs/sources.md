@@ -155,8 +155,8 @@ These feeds ask that listings link back to them; the original URL is kept.
 before `ats_apis`: employers with an eligible `market_jobs` row from a non-ATS
 source, newest first. `runtime_state.employer_boards_checked` remembers the
 employers already checked, so the backlog is worked off over many runs and
-afterwards only new employers are checked. An unreachable board is tried on up
-to three runs. A checked employer is not read again.
+afterwards only new employers are checked. An unreachable board or unexpected
+response is tried on up to three runs. A checked employer is not read again.
 
 For each employer it tries joined and hyphenated slugs against Greenhouse's
 board metadata API and Ashby/Lever's public board page titles. Known boards in
@@ -165,10 +165,14 @@ Reads are bounded, slugs validated, and a missing board is silent. Board names
 must match after company normalization and ignoring spaces, allowing only
 generic trailing words such as Software, Labs, India, or GmbH. Sandbox, test,
 testing, demo, and partner accounts are refused.
+When employers in the same group share a slug, only the first one's name is
+checked against it; the second employer remains unchecked for the next run.
 
 A matching board is read once with its existing ATS fetcher. It is saved only
 when it has an open engineering job, of any age, in `countries` (default `[india]`) or a remote
-role without a foreign restriction. It keeps the employer's most common stored
+role without a foreign restriction, including the matcher's worldwide, global,
+anywhere, APAC, and Asia terms (also in mixed regions such as US or Worldwide).
+It keeps the employer's most common stored
 display spelling so board and LinkedIn copies share the same company identity.
 Validation reads never commit ETags: the ATS adapter still reads the new jobs.
 Both sources have the same interval, so new boards are normally read in the

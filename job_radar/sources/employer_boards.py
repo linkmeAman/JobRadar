@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup
 
 from .. import scrape_state, storage
 from ..dedupe import normalize_company
-from ..matcher import _country_matches
+from ..matcher import _GLOBAL_REMOTE_TERMS, _country_matches
 from . import ats_apis
 from .common import bounded_json, bounded_text, frame, remote_restriction, validate_slug
 
@@ -107,7 +107,10 @@ def _suitable(row: dict[str, Any], countries: list[str]) -> bool:
         and (
             not restriction
             or _country_matches(str(restriction), countries)
-            or str(restriction).lower() in {"worldwide", "global", "anywhere"}
+            or any(
+                term in str(row.get("remote_restriction") or location).lower()
+                for term in _GLOBAL_REMOTE_TERMS
+            )
         )
     )
 
@@ -203,15 +206,15 @@ def scrape(
                         if outcome and persist:
                             scrape_state.save_discovered_company(*pair, pairs[pair])
                             known.add(pair)
-                for name, _ in group:
+                for name, company in group:
                     mine = [
-                        outcomes[pair]
+                        outcomes[pair] if pairs[pair] == company else None
                         for pair in product(_BOARD_URLS, _slugs(name))
                         if pair in outcomes
                     ]
                     if None in mine or any(map(_limited, mine)):
                         continue
-                    failed = any(isinstance(item, requests.RequestException) for item in mine)
+                    failed = any(isinstance(item, Exception) for item in mine)
                     # shortcut: a checked employer is never read again, add a date to revisit.
                     checked[name] = checked.get(name, 0) + 1 if failed else MAX_TRIES
                 if expired():

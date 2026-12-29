@@ -145,6 +145,32 @@ def test_an_unreachable_board_is_retried_three_times(monkeypatch):
     assert sum(url == failing for url, _ in session.calls) == 3
 
 
+@pytest.mark.parametrize("outcome", [response({}), KeyError("name"), TypeError("name")])
+def test_unexpected_board_answers_count_as_one_failed_try(outcome):
+    add_employer("acme")
+    session = RoutingSession({GREENHOUSE + "acme": outcome})
+    for tries in (1, 2, 3, 3):
+        employer_boards.scrape({}, session, 10)
+        assert checked() == {"acme": tries}
+    assert sum(url == GREENHOUSE + "acme" for url, _ in session.calls) == 3
+
+
+def test_shared_slug_does_not_reuse_another_employers_name_check(monkeypatch):
+    add_employer("acmelabs", company="AcmeLabs", seen=SECOND)
+    add_employer("acme labs", company="Acme Labs")
+    session = RoutingSession(
+        {GREENHOUSE + "acmelabs": response({"name": "Another Employer"})}
+    )
+    fetcher = Mock()
+    monkeypatch.setitem(ats_apis.FETCHERS, "greenhouse", fetcher)
+    employer_boards.scrape({}, session, 10)
+    assert checked() == {"acmelabs": 3}
+    employer_boards.scrape({}, session, 10)
+    assert checked() == {"acmelabs": 3, "acme labs": 3}
+    assert sum(url == GREENHOUSE + "acmelabs" for url, _ in session.calls) == 2
+    fetcher.assert_not_called()
+
+
 def test_a_recovered_board_is_found_on_the_next_run(monkeypatch):
     add_employer("acme")
     session = RoutingSession()
@@ -307,6 +333,21 @@ def test_only_boards_with_suitable_tech_jobs_are_kept(monkeypatch, rows, expecte
     mock_board(monkeypatch, session, rows=rows)
     employer_boards.scrape({}, session, 10)
     assert bool(scrape_state.get_discovered_companies()) is expected
+
+
+@pytest.mark.parametrize("region", ["APAC", "Asia", "US or Worldwide"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_remote_regions_accepted_by_matcher_are_kept(monkeypatch, region, explicit):
+    add_employer("acme")
+    session = RoutingSession()
+    row = (
+        job(location="Remote", is_remote=True, remote_restriction=region)
+        if explicit
+        else job(location=f"Remote, {region}", is_remote=True)
+    )
+    mock_board(monkeypatch, session, rows=[row])
+    employer_boards.scrape({}, session, 10)
+    assert len(scrape_state.get_discovered_companies()) == 1
 
 
 def test_configured_countries_are_used(monkeypatch):
