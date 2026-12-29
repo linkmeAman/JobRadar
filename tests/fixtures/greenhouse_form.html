@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- Hand-written stand-in with the ids, classes and behaviour of a Greenhouse form. -->
+<title>Job Application for Backend Engineer (Python) at Example Labs</title>
+<style>.visually-hidden { position: absolute; opacity: 0; width: 1px }</style>
+<h1>Backend Engineer (Python)</h1>
+<form id="application-form" novalidate>
+  <label for="first_name" id="first_name-label">First Name<span aria-hidden="true">*</span></label>
+  <input id="first_name" type="text" aria-required="true" maxlength="255">
+  <label for="email" id="email-label">Email<span aria-hidden="true">*</span></label>
+  <input id="email" type="text" aria-required="true" maxlength="255">
+  <fieldset class="phone-input">
+    <div data-select="country" data-label="Country" data-required="true"
+      data-options="United States +1|India +91"></div>
+    <label for="phone" id="phone-label">Phone<span aria-hidden="true">*</span></label>
+    <div class="iti">
+      <div class="iti__dropdown-content" hidden><input role="combobox" type="search"></div>
+      <input id="phone" type="tel" aria-required="true" maxlength="255">
+    </div>
+  </fieldset>
+  <div class="file-upload" role="group" aria-labelledby="upload-label-resume" aria-required="true">
+    <div class="upload-label" id="upload-label-resume">Resume/CV<span class="required">*</span></div>
+    <div class="files"><input id="resume" class="visually-hidden" type="file"></div>
+  </div>
+  <div class="file-upload" role="group" aria-labelledby="upload-label-cover_letter" aria-required="false">
+    <div class="upload-label" id="upload-label-cover_letter">Cover Letter</div>
+    <div class="files">
+      <input id="cover_letter" class="visually-hidden" type="file">
+      <button type="button" data-testid="cover_letter-text">Enter manually</button>
+    </div>
+  </div>
+  <div data-select="candidate-location" data-label="Location (City)" data-required="true"
+    data-options="Pune, Maharashtra, India|Punta Arenas, Chile|Pune, Limpopo, South Africa"></div>
+  <!-- Only the star in the text says that this one is required. -->
+  <label for="question_1" id="question_1-label">Notice period*</label>
+  <input id="question_1" type="text" aria-required="false" maxlength="255">
+  <div data-select="question_2" data-label="Do you need sponsorship?" data-required="true"
+    data-options="Yes|No"></div>
+  <div id="more"></div>
+  <fieldset class="checkbox" id="question_3[]" aria-required="false">
+    <legend>Languages</legend>
+    <input type="checkbox" id="question_3[]_1"><label for="question_3[]_1">Python</label>
+    <input type="checkbox" id="question_3[]_2"><label for="question_3[]_2">Go</label>
+  </fieldset>
+  <label for="question_4" id="question_4-label">Website</label>
+  <input id="question_4" type="text" aria-required="false" maxlength="255">
+  <div class="checkbox" id="gdpr_consent_given">
+    <input type="checkbox" id="gdpr_consent_given_1" aria-required="true" required>
+    <label for="gdpr_consent_given_1">I agree to the
+      <a href="https://example.com/privacy">privacy notice</a><span class="required">*</span></label>
+  </div>
+  <div id="code"></div>
+  <p id="submit-error" class="helper-text helper-text--error" hidden></p>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+const form = document.querySelector('#application-form');
+const byId = id => document.getElementById(id);
+
+function makeSelect(root) {
+  const {select: key, label, options, required} = root.dataset;
+  const search = key === 'candidate-location';
+  root.innerHTML = `<label for="${key}" id="${key}-label">${label}${required === 'true' ? '<span aria-hidden="true">*</span>' : ''}
+    </label><div class="select-shell"><div class="select__value-container">
+    <input id="${key}" role="combobox" type="text" aria-required="${required}"></div>
+    <div class="menu"></div><input aria-hidden="true" required tabindex="-1"></div>`;
+  const input = byId(key), menu = root.querySelector('.menu');
+  const close = () => { menu.replaceChildren(); input.value = ''; };
+  const open = () => {
+    const found = options.split('|').filter(option => !search
+      || (input.value && option.toLowerCase().includes(input.value.toLowerCase())));
+    menu.replaceChildren(...found.map((option, index) => {
+      const row = document.createElement('div');
+      row.id = `react-select-${key}-option-${index}`;
+      row.textContent = option;
+      row.onmousedown = event => event.preventDefault();
+      row.onclick = () => { close(); show(root, option); };
+      return row;
+    }));
+  };
+  input.onmouseup = () => menu.childElementCount ? close() : open();
+  if (search) input.oninput = open;
+  input.onkeyup = event => { if (event.key === 'Escape') close(); };
+  input.onblur = close;
+}
+function show(root, option) {
+  root.querySelector('.select__single-value')?.remove();
+  const value = document.createElement('div');
+  value.className = 'select__single-value';
+  value.textContent = root.dataset.select === 'country' ? option.split(' ').pop() : option;
+  root.querySelector('.select__value-container').prepend(value);
+  if (root.dataset.select === 'question_2') byId('more').innerHTML = option === 'Yes'
+    ? '<label for="question_5" id="question_5-label">Which visa?<span aria-hidden="true">*</span></label>'
+      + '<input id="question_5" type="text" aria-required="true">' : '';
+}
+document.querySelectorAll('[data-select]').forEach(makeSelect);
+byId('phone').oninput = event => {
+  if (event.target.value.startsWith('+91')) {
+    show(document.querySelector('[data-select=country]'), 'India +91');
+  }
+};
+for (const input of document.querySelectorAll('[type=file]')) input.onchange = async () => {
+  const name = input.files[0].name;
+  input.parentElement.innerHTML = '<div role="progressbar"></div>';
+  const box = document.querySelector(`[aria-labelledby=upload-label-${input.id}] .files`);
+  await fetch('https://upload.example/', {method: 'POST', body: input.files[0]});
+  box.innerHTML = '<div class="file-upload__filename"><p></p><button type="button"></button></div>';
+  box.querySelector('p').textContent = name;
+};
+document.querySelector('[data-testid=cover_letter-text]').onclick = event => {
+  event.target.parentElement.insertAdjacentHTML('afterend', '<textarea id="cover_letter_text"></textarea>');
+};
+form.onsubmit = async event => {
+  event.preventDefault();
+  const button = form.querySelector('[type=submit]');
+  button.disabled = true;
+  const reply = await fetch('https://boards.greenhouse.io/example/jobs/123', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...Object.fromEntries([...form.querySelectorAll('input[id], textarea')]
+        .map(input => [input.id, input.type === 'checkbox' ? input.checked : input.value])),
+      code: [...document.querySelectorAll('.email-verification input')].map(x => x.value).join(''),
+    }),
+  });
+  if (reply.ok) { location.assign('/example/jobs/123/confirmation'); return; }
+  const {code, field, message} = await reply.json();
+  if (code === 'captcha-failed') {
+    byId('code').innerHTML = '<div class="email-verification">' + [...Array(8).keys()]
+      .map(n => `<input id="security-input-${n}" type="text" maxlength="1">`).join('') + '</div>';
+  } else if (code === 'captcha-retry') {
+    byId('submit-error').textContent = 'There was an error processing your application.';
+    byId('submit-error').hidden = false;
+  } else {
+    byId(field).setAttribute('aria-invalid', 'true');
+    byId(field).insertAdjacentHTML('afterend',
+      `<p id="${field}-error" class="helper-text helper-text--error">${message}</p>`);
+  }
+  button.disabled = false;
+};
+form.__reactFixture = true;
+</script>
