@@ -934,7 +934,7 @@
     }
     const ageHours = job => (Date.now() - new Date(job.date_posted || job.first_seen_at).getTime()) / 3600000;
     const ageText = hours => hours < 1 ? `${Math.max(1, Math.round(hours * 60))}m` : hours < 48 ? `${Math.floor(hours)}h` : `${Math.floor(hours / 24)}d`;
-    const sourceNames = { linkedin:'LinkedIn', indeed:'Indeed', hirist:'Hirist', cutshort:'Cutshort', hn_whos_hiring:'Hacker News', ats_apis:'Company career pages', himalayas:'Himalayas', remoteok:'RemoteOK', jobicy:'Jobicy', weworkremotely:'We Work Remotely', manual:'Added by you', ats:'Company career pages', linkedin_details:'LinkedIn descriptions', naukri:'Naukri', google:'Google Jobs', discovery:'Company discovery' };
+    const sourceNames = { linkedin:'LinkedIn', indeed:'Indeed', hirist:'Hirist', cutshort:'Cutshort', hn_whos_hiring:'Hacker News', ats_apis:'Company career pages', employer_boards:'New career pages', himalayas:'Himalayas', remoteok:'RemoteOK', jobicy:'Jobicy', weworkremotely:'We Work Remotely', manual:'Added by you', ats:'Company career pages', linkedin_details:'LinkedIn descriptions', naukri:'Naukri', google:'Google Jobs', discovery:'Company discovery' };
     const sourceName = site => sourceNames[site] || String(site || 'Unknown').replace(/^ats:(.)/, (_, letter) => letter.toUpperCase());
     const placeText = job => { const text = [job.city, job.is_remote && !/remote/i.test(job.city || '') ? 'Remote' : null].filter(Boolean).join(', '); return text.length > 80 ? `${text.slice(0, 80)}…` : text || 'Location not listed'; };
     const skipReasons = { seniority:'Too senior', experience:'Too many years', stack:'Wrong stack', location:'Location', compensation:'Pay', company:'Company', other:'Other' };

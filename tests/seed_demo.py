@@ -1,4 +1,4 @@
-"""Fill a new database with deterministic invented demo data."""
+"""Fill a new folder with deterministic invented demo data for every page."""
 
 from __future__ import annotations
 
@@ -10,11 +10,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
-from job_radar import automations, dedupe, funnel, market, storage
+from job_radar import (
+    auto_apply,
+    automations,
+    dedupe,
+    document_library,
+    funnel,
+    job_import,
+    market,
+    resume_builder,
+    storage,
+)
 from job_radar.web import server
 
-SOURCES = "linkedin indeed hirist cutshort ats:acme remoteok".split()
+SOURCES = "linkedin indeed hirist cutshort ats:greenhouse remoteok".split()
 CITIES = dict(zip("bengaluru pune mumbai chennai gurugram kolkata".split(),
                   "karnataka maharashtra maharashtra tamil-nadu haryana west-bengal".split()))
 SKILLS = "python postgresql docker aws kubernetes fastapi redis go kafka".split()
@@ -23,6 +34,44 @@ TITLES = ("Python Backend Engineer|Backend Engineer|Platform Engineer|API Engine
 COMPANIES = [f"{a} {b}" for a in "Larkspur Quilonix Bramblex Zentrava Kestrelio Nimbusly".split()
              for b in "Systems Labs Works Cloud Analytics Foundry".split()]
 PEOPLE = "Asha Sample|Vikram Example|Neha Demo|Rohan Placeholder|Priya Sample".split("|")
+FACTS = Path(__file__).resolve().parents[1] / "docs/resume-facts.example.yaml"
+ANSWERS = {
+    "legal_first_name": "Ada", "legal_last_name": "Lovelace", "preferred_name": "Ada",
+    "email": "ada@example.test", "phone": "+919000000000", "city": "Pune",
+    "state": "Maharashtra", "postal_code": "411001", "address_line": "1 Example Street",
+    "country": "India", "linkedin": "https://linkedin.com/in/ada-example",
+    "current_company": "Example Payments", "current_title": "Backend Engineer",
+    "current_start": "2022-07-01", "total_years": 4, "notice_period_days": 30,
+    "shorten_notice": False, "current_ctc": 1000000, "share_current_ctc": False,
+    "expected_ctc": 1500000, "expected_usd": 30000, "degree": "B.Tech",
+    "college": "Example Institute", "graduation_year": 2022,
+    "skill_years": {"Python": 4, "PostgreSQL": 4, "Docker": 3},
+    "citizenship": "India", "work_authorized_countries": ["India"], "over_18": True,
+    "relocate": True, "accepted_cities": ["Pune", "Bengaluru"], "office_days": 3,
+    "accept_privacy_notice": True, "resume_path": "resumes/resume.pdf",
+    "cover_letter": "Hello {company} team,\n\nI am applying for the {role} role.",
+}
+QUESTIONS = [
+    {"key": key, "label": label, "kind": kind, "required": True, "options": options}
+    for key, label, kind, options in (
+        ("first", "First Name", "text", []), ("last", "Last Name", "text", []),
+        ("email", "Email", "text", []), ("phone", "Phone", "text", []),
+        ("notice", "What is your notice period?", "text", []),
+        ("age", "Are you at least 18 years old?", "select", ["Yes", "No"]),
+        ("scale", "What is the largest system you have worked on?", "textarea", []),
+        ("oncall", "Are you comfortable with an on-call rotation?", "select", ["Yes", "No"]),
+    )
+]
+SENT = list(zip((q["label"] for q in QUESTIONS), (
+    "Ada", "Lovelace", "ada@example.test", "+919000000000", "30 days", "Yes")))
+PASTED = """Backend Engineer
+Company: Larkspur Studio
+Location: Pune, India
+Experience: 3 to 5 years
+
+We are hiring a Backend Engineer for our Pune team. You will build Python and
+FastAPI services, own PostgreSQL data models and run them on Docker and AWS.
+"""
 STATUSES = "submitted recruiter_screen technical_interview rejected ghosted".split()
 
 def _description(company, title, city, skills, person):
@@ -58,15 +107,22 @@ def _rows(rng, now):
         state = "india" if remote else CITIES[city]
         seen = now - timedelta(hours=(rng.uniform(1, 132) if i < 60 else rng.uniform(192, 696)))
         skills = [market.display_name(t) for t in rng.sample(SKILLS, 5)]
-        desc = _description(company, title, city, skills, rng.choice(PEOPLE)) if i in described else None
+        desc = _description(company, title, city.title(), skills, rng.choice(PEOPLE)) if i in described else None
         low = rng.randrange(900000, 2600000, 50000) if rng.random() < 0.45 else None
         high = low + rng.randrange(200000, 900000, 50000) if low else None
         opp = f"fit {rng.randint(55, 95)}/100, direct source" + (", salary listed" if low else "")
+        url = f"https://jobs.example.com/{site}/{i:03d}"
+        posted = seen - timedelta(days=rng.randint(0, 5))
+        if site == "ats:greenhouse":
+            url = f"https://job-boards.greenhouse.io/demo-example/jobs/{i:03d}"
+            if i < 60:
+                seen = posted = now - timedelta(hours=1 + i)
+                desc = desc or _description(company, title, city.title(), skills, PEOPLE[0])
         rows.append({
             "title": title, "company": company, "site": site, "description": desc,
-            "job_url": f"https://jobs.example.com/{site.replace(':', '-')}/{i:03d}",
-            "city": city, "state": state, "country": "india", "is_remote": remote,
-            "date_posted": (seen - timedelta(days=rng.randint(0, 5))).isoformat(),
+            "job_url": url,
+            "city": city.title(), "state": state, "country": "india", "is_remote": remote,
+            "date_posted": posted.isoformat(),
             "min_amount": low, "max_amount": high, "currency": "INR" if low else None,
             "matched": True, "country_eligible": True, "country_eligibility": "india",
             "required_experience": rng.randint(1, 8), "match_score": rng.randint(55, 96),
@@ -79,6 +135,43 @@ def _rows(rng, now):
 def _insert(connection, table, columns, rows):
     marks = ",".join("?" * len(columns.split(",")))
     connection.executemany(f"INSERT INTO {table} ({columns}) VALUES ({marks})", rows)
+
+def _seed_forms(connection, config, ids, now):
+    """Automatic applications in every state the dashboard shows."""
+    results = [("confirmed", "", 6), ("confirmed", "", 6),
+               ("skipped", "Unknown answer: What is the largest system you have worked on?", 8),
+               ("unsure", "Submit was pressed but no confirmation page appeared", 6),
+               ("confirmed", "", 6)]
+    for number, (job_id, (status, reason, asked)) in enumerate(zip(ids, results)):
+        at = (now - timedelta(minutes=25 + number * 170)).isoformat()
+        missing = QUESTIONS[6:asked]
+        _insert(connection, "form_runs",
+                "job_id,system,form_url,status,reason,questions,attempts,created_at,updated_at,sent_at",
+                [(job_id, "greenhouse", "https://job-boards.greenhouse.io/demo-example", status,
+                  reason, json.dumps(missing), 1, at, at, None if missing else at)])
+        auto_apply._write_private(auto_apply._asked_path(config, job_id), QUESTIONS[:asked])
+        if not missing:
+            auto_apply._write_evidence(config, job_id, SENT)
+        if status == "confirmed":
+            _insert(connection, "application_events",
+                    "job_id,event_type,old_status,new_status,occurred_at",
+                    [(job_id, "submitted", None, "submitted", at)])
+            _insert(connection, "applications",
+                    "job_id,applied_at,status,last_contact,channel,resume_version",
+                    [(job_id, at, "submitted", at, "cold", "resume.pdf")])
+
+def _seed_files(root):
+    """A CV, saved answers and one pasted job, read by the app's own code."""
+    resume = root / "resumes" / "resume.pdf"
+    resume.parent.mkdir(exist_ok=True)
+    (resume.parent / "answers.yaml").write_text(yaml.safe_dump(ANSWERS, sort_keys=False))
+    facts = resume_builder.load_facts(FACTS)
+    resume_builder.render_pdf(resume_builder.tailor(facts, [], ""), resume)
+    document_library.DOCUMENTS_DIR = root / "data" / "documents"
+    document = document_library.create_document(
+        "Ada Lovelace - Backend Engineer.pdf", resume.read_bytes(), use_as_cv=True)
+    document_library.process_document(document["document_id"])
+    job_import.process_import(job_import.create_text_import(PASTED)["import_id"])
 
 def _seed(root):
     db_path = root / "data" / "jobs.db"
@@ -147,6 +240,8 @@ def _seed(root):
             runs = []
             for run in range(30):
                 started = now - timedelta(days=29 - run, hours=rng.uniform(0, 12))
+                if run == 29:
+                    started = now - timedelta(minutes=9)
                 duration, failed = rng.uniform(8, 90), run == 24
                 status_json = json.dumps({**base, "remoteok": {"status": "error"}}
                                          if failed else base)
@@ -169,8 +264,11 @@ def _seed(root):
                       for i, p in enumerate(SOURCES)]
             _insert(connection, "provider_state",
                     "provider,consecutive_failures,failure_alert_sent,alert_state,last_status,last_result_count,updated_at", states)
+            config = {"auto_apply": {"evidence_path": str(root / "data/application-evidence")}}
+            _seed_forms(connection, config, ids[4:60:6], now)
     finally:
         connection.close()
+    _seed_files(root)
     rules = [
         {"name": "Backend roles from LinkedIn", "filters": {"sources": ["linkedin"], "min_fit": 9},
          "actions": ["alert", "save"], "enabled": True},
@@ -182,8 +280,8 @@ def _seed(root):
     today = market.today_page(limit=1, filters={"days": 7})
     pending, run_rows, source_rows = server.unfinished(), server.runs(), server.sources()
     metrics = funnel.metrics()
-    assert (page["total"], today["total"], pending["total"]) == (400, 60, 6)
-    assert (len(run_rows), len(source_rows), metrics["applications"]) == (30, 6, 25)
+    assert (page["total"], today["total"], pending["total"]) == (401, 55, 6)
+    assert (len(run_rows), len(source_rows), metrics["applications"]) == (30, 6, 28)
     print(f"jobs={page['total']} inbox7d={today['total']} unfinished={pending['total']} "
           f"runs={len(run_rows)} sources={len(source_rows)} "
           f"applications={metrics['applications']} screens={metrics['screens']}")

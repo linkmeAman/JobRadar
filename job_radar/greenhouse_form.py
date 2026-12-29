@@ -202,9 +202,8 @@ def form_url(job_url: str, board: str | None) -> str | None:
         url_board = parts.path.strip("/").split("/")[0]
         if url_board.casefold() == "embed":
             url_board = parse_qs(parts.query).get("for", [""])[0]
-        if board is not None and url_board.casefold() != board.casefold():
-            return None
-        return job_url.strip() if _job_id(job_url.strip()) else None
+        # The address names its own board; an employer can have more than one.
+        return job_url.strip() if url_board and _job_id(job_url.strip()) else None
     number = parse_qs(parts.query).get("gh_jid", [""])[0]
     if not re.fullmatch(r"[0-9]+", number):
         return None

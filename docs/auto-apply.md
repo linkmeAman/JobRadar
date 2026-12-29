@@ -20,6 +20,12 @@ eligible Greenhouse jobs within the configured priority, age, and daily limits
 are candidates. Defaults are priority **50+**, at most **10 per day**, and at
 most **3 days old**. See [configuration](configuration.md#auto_apply).
 
+Greenhouse board names come from the shipped `sources/ats_boards.json`, the
+top-level `ats_companies` configuration list, and saved `discovered_companies`.
+An employer-domain link such as `https://careers.example.com/job?gh_jid=123`
+can reach its form only when the company has exactly one Greenhouse board
+across those sources. Multiple boards leave the board name unresolved.
+
 Letters can differ by role: see `skills`, `cover_letter` and `cover_letters` in the
 example file. Fixed rules pick the letter; no text is generated.
 
@@ -74,6 +80,14 @@ pressed. The UI calls these **Sent**, **Skipped**, **Not sure**, and **Working**
 (including pending work and safe retries). Turning off or reaching a limit
 prevents further submissions; duplicate protection survives restarts.
 
+For 30 days after a sent application is recorded, other copies of the same
+company and opening are excluded from the Inbox, daily top three, and single-job
+alerts. This comparison ignores whole company, recognized place, work-mode, and
+contract fragments, but keeps every role or team qualifier, including comma
+tails and extra dash or pipe parts. A skipped form run alone does not hide
+another copy. Employer-facing title cleanup and automatic submission's duplicate
+check are separate and unchanged.
+
 The saved-answer path, Chrome profile, and evidence directory must be writable
 by the worker (the UI also writes saved answers). The existing Docker setup
 mounts `resumes/` read-only, so its default saved-answer path needs a writable
@@ -92,6 +106,13 @@ enter now (`null` when it is left empty). The questions come from
 `flow(config)` returns `days` and `steps`: for each step from found to sent, how
 many recent jobs reached it, and the ones that `stopped` before it by reason.
 It uses the same `_due` selection as the worker.
+At the form step, a listing on another job site with the same company and
+cleaned title as a recent Greenhouse listing says **The employer's own page is
+used instead** only if that copy has full posting text, meets the minimum
+priority, and is unhandled or confirmed. Jobs added by hand keep **Added by you**.
+Ashby and Lever listings say **On Ashby: it checks for bots, so
+apply yourself** and **On Lever: it checks for bots, so apply yourself**. The tool
+fills Greenhouse forms only.
 `turn(config, on)` refuses an invalid setup with `ValueError`.
 `save_answer(config, question_id, value)` rejects unknown IDs and wrong values.
 The worker calls `maybe_start(config)`; `due`, `run`, and `main` own selection

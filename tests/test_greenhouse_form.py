@@ -33,12 +33,11 @@ ASK_CODE = (428, {"code": "captcha-failed", "security_code_recipient": "a"})
 
 
 class FormUrlTests(unittest.TestCase):
-    def test_hosted_board_and_url_authority_must_match(self) -> None:
+    def test_direct_address_keeps_its_own_board_and_authority_is_checked(self) -> None:
         embed = "https://boards.greenhouse.io/embed/job_app?for=Example&token=123"
         cases = [
-            (URL, "other", None),
-            (URL, "EXAMPLE", URL),
-            (embed, "other", None),
+            (URL, "other", URL),
+            (embed, "other", embed),
             (embed, "example", embed),
             ("https://boards.greenhouse.io/embed/job_app?token=123", "example", None),
         ]

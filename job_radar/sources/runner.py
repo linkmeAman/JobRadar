@@ -10,7 +10,16 @@ import requests
 
 from .. import scrape_state
 from ..scraper import ScrapeOutcome
-from . import ats_apis, cutshort, discovery, feeds, hacker_news, hirist, mail_alerts
+from . import (
+    ats_apis,
+    cutshort,
+    discovery,
+    employer_boards,
+    feeds,
+    hacker_news,
+    hirist,
+    mail_alerts,
+)
 from .common import frame
 
 Adapter = Callable[[dict[str, Any], requests.Session, int], pd.DataFrame]
@@ -18,6 +27,7 @@ ADAPTERS: dict[str, Adapter] = {
     "hn_whos_hiring": hacker_news.scrape,
     "cutshort": cutshort.scrape,
     "hirist": hirist.scrape,
+    "employer_boards": employer_boards.scrape,
     "ats_apis": ats_apis.scrape,
     "discovery": discovery.scrape,
     "himalayas": feeds.himalayas,
@@ -66,6 +76,8 @@ def run_all(
 
     for name in configured_names(config):
         settings = dict(config["sources"][name])
+        if name == "employer_boards":
+            settings["persist_state"] = persist_state
         settings.setdefault("max_posting_age_days", max_posting_age_days)
         if "ats_companies" in config and "ats_companies" not in settings:
             settings["ats_companies"] = config["ats_companies"]

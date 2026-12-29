@@ -14,6 +14,20 @@ application only after confirmation. Enable or disable it under
 **Applications > Applied for you**; it starts off. See
 [automatic applications](docs/auto-apply.md) for setup, limits, and stop reasons.
 
+## What it looks like
+
+The flow below is a design made with Google Stitch, not a screenshot.
+
+![Google Stitch design of the full Job Radar flow](docs/images/how-it-works.png)
+
+The dashboard photos show invented demo data.
+
+![Inbox with new matches and the selected job](docs/images/inbox.png)
+
+![Applied for you with the automatic application switch and recent job flow](docs/images/applied-for-you.png)
+
+[See all dashboard photos](docs/screens.md).
+
 ## Set up your own copy
 
 1. Clone this repository and enter its folder: `git clone <repository-url> JobRadar`,

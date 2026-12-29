@@ -14,6 +14,8 @@ The tests are written with `unittest` and use mocks, temporary databases, and
 local fixtures. They should not make live external requests. A dry run is a
 separate live integration check and can contact every enabled source.
 
+Use `python -m tests.seed_demo <new folder>` for invented demo data; see [dashboard photos](screens.md) for the full setup and start command.
+
 `pyproject.toml` contains package metadata plus Ruff, mypy, and pytest settings.
 The checked-in GitHub Actions workflow runs linting, focused static type checks,
 and the full offline suite. Install the same developer tools locally with:

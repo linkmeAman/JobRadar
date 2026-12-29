@@ -6,6 +6,7 @@ overview; these documents explain the contracts behind it.
 
 ## Documentation map
 
+- [Dashboard photos](screens.md): the main pages, phone views, and demo setup.
 - [Developer notes](developer-notes.md): start here before changing code:
   decisions with evidence, known blocked sources, traps, and the backlog.
 - [Market research and next steps](market-research.md): what raises interview

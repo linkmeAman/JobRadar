@@ -240,6 +240,49 @@ def _opening(company: Any, title: Any) -> tuple[str, str] | None:
     return key if all(key) else None
 
 
+# shortcut: places use matcher aliases; extend those when a new place needs matching.
+_OPENING_TITLE_NOISE = re.compile(
+    r"(?:(?:remote|hybrid|on ?site|wfh|full ?time|part ?time|contract(?:or)?|"
+    r"freelance|temporary|permanent|worldwide|global|anywhere|"
+    + "|".join(
+        re.escape(dedupe.normalize_title(alias))
+        for aliases in matcher._COUNTRY_ALIASES.values() for alias in aliases
+    ) + r")\s*)+"
+)
+
+
+def _applied_opening(connection: sqlite3.Connection):
+    """Know the openings applied to lately; a later repost is offered again."""
+    def title_key(company, title):
+        # Keep every role qualifier; only whole company/place/work fragments go.
+        parts = re.split(r"\s+[-–]\s+|[|()[\]]", str(title or ""))
+        return " ".join(
+            part for raw in parts if (part := dedupe.normalize_title(raw))
+            and dedupe.normalize_company(raw) != company
+            and not _OPENING_TITLE_NOISE.fullmatch(part)
+        )
+
+    applied: dict[str, set[str]] = {}
+    for company, title in connection.execute(
+        """SELECT COALESCE(m.company,s.company),COALESCE(m.title,s.title)
+           FROM applications a LEFT JOIN market_jobs m USING(job_id)
+           LEFT JOIN seen_jobs s USING(job_id) WHERE a.status!='planned'
+             AND julianday(a.applied_at)>=julianday('now','-30 days')"""
+    ):
+        company = dedupe.normalize_company(company)
+        if company and (title := title_key(company, title)):
+            applied.setdefault(company, set()).add(title)
+
+    def contains(company, title):
+        if not applied:
+            return False
+        company = dedupe.normalize_company(company)
+        return company in applied and title_key(company, title) in applied[company]
+
+    connection.create_function("opening_applied", 2, contains, deterministic=True)
+    return contains
+
+
 def _reposted(jobs: pd.DataFrame, days: int = 30) -> list[bool]:
     """Say which jobs were first seen long ago under another ID."""
     openings = [_opening(row.get("company"), row.get("title")) for _, row in jobs.iterrows()]
@@ -530,8 +573,10 @@ def today_page(
     connection = _connection()
     try:
         connection.execute("BEGIN")
+        _applied_opening(connection)
         conditions = f"""FROM market_jobs m {delivery_join}
             WHERE {job_filters.INBOX_WHERE} {delivery_filter}
+              AND NOT opening_applied(m.company,m.title)
               AND {filter_sql}"""
         if cutoff:
             conditions += " AND julianday(m.first_seen_at) >= julianday(?)"
@@ -596,9 +641,11 @@ def inbox_count() -> int:
     filter_sql, parameters = job_filters.where({"days": 7})
     connection = _connection()
     try:
+        _applied_opening(connection)
         return int(connection.execute(
             f"""SELECT COUNT(*) FROM market_jobs m
-                WHERE {job_filters.INBOX_WHERE} AND {filter_sql}""", parameters,
+                WHERE {job_filters.INBOX_WHERE} AND {filter_sql}
+                  AND NOT opening_applied(m.company,m.title)""", parameters,
         ).fetchone()[0])
     finally:
         connection.close()
@@ -640,11 +687,13 @@ def filter_options() -> dict[str, list[dict[str, Any]]]:
     cutoff = (_now() - timedelta(days=30)).isoformat()
     connection = _connection()
     try:
+        _applied_opening(connection)
         sources = connection.execute(
             f"""SELECT CASE WHEN m.site LIKE 'ats:%' THEN 'ats' ELSE m.site END,
                        COUNT(*) AS n
                 FROM market_jobs m
                 WHERE {job_filters.INBOX_WHERE} AND m.first_seen_at >= ?
+                  AND NOT opening_applied(m.company,m.title)
                   AND m.site IS NOT NULL AND m.site != ''
                 GROUP BY 1 ORDER BY n DESC,1""", (cutoff,),
         ).fetchall()
@@ -652,6 +701,7 @@ def filter_options() -> dict[str, list[dict[str, Any]]]:
             f"""SELECT r.normalized_term,COUNT(DISTINCT m.job_id) AS n
                 FROM market_jobs m JOIN job_requirements r ON r.job_id=m.job_id
                 WHERE {job_filters.INBOX_WHERE} AND m.first_seen_at >= ?
+                  AND NOT opening_applied(m.company,m.title)
                 GROUP BY r.normalized_term ORDER BY n DESC,r.normalized_term
                 LIMIT 40""", (cutoff,),
         ).fetchall()
@@ -743,6 +793,7 @@ def pending_urgent_jobs(
     current = _now(now)
     connection = _connection()
     try:
+        _applied_opening(connection)
         rows = connection.execute(
             """
             SELECT m.job_id,m.title,m.company,m.site,m.job_url,m.description,
@@ -756,6 +807,7 @@ def pending_urgent_jobs(
             JOIN seen_jobs s ON s.job_id = m.job_id
             WHERE s.notified_at IS NULL AND s.expired_at IS NULL
               AND s.is_active = 1 AND m.matched = 1
+              AND NOT opening_applied(m.company,m.title)
               AND NOT EXISTS (SELECT 1 FROM job_triage t WHERE t.job_id=m.job_id
                               AND t.decision IN ('reject','ineligible'))
             ORDER BY m.action_priority DESC,m.first_seen_at DESC
@@ -807,11 +859,12 @@ def pending_urgent_jobs(
 
 
 def without_hidden_jobs(jobs: pd.DataFrame) -> pd.DataFrame:
-    """Remove rejected jobs from realtime notification delivery."""
+    """Remove rejected jobs and applied openings from realtime notifications."""
     if jobs.empty:
         return jobs.copy()
     connection = _connection()
     try:
+        applied = _applied_opening(connection)
         hidden = {
             row[0] for row in connection.execute(
                 "SELECT job_id FROM job_triage WHERE decision IN ('reject','ineligible')"
@@ -820,7 +873,8 @@ def without_hidden_jobs(jobs: pd.DataFrame) -> pd.DataFrame:
     finally:
         connection.close()
     ids = jobs["job_id"] if "job_id" in jobs else jobs.apply(dedupe.job_id_for, axis=1)
-    return jobs.loc[~ids.isin(hidden)].copy().reset_index(drop=True)
+    sent = jobs.apply(lambda row: applied(row.get("company"), row.get("title")), axis=1)
+    return jobs.loc[~ids.isin(hidden) & ~sent].copy().reset_index(drop=True)
 
 
 def urgent_jobs(jobs: pd.DataFrame, threshold: int = 75, *, now: datetime | None = None) -> pd.DataFrame:
