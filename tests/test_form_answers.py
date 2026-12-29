@@ -1,5 +1,6 @@
 """Offline answer rules; all applicant details are invented."""
 
+import json
 from dataclasses import FrozenInstanceError
 from datetime import date, timedelta
 from pathlib import Path
@@ -1316,3 +1317,292 @@ def test_settings_the_runner_reads(paths, details):
     del details["never_apply"], details["resume_path"]
     answers = write_answers(paths, details)
     assert (answers.never_apply, answers.resume_path) == ((), None)
+
+
+@pytest.mark.parametrize(
+    "source,company,label",
+    [
+        ("past_employers", "Acme Corp", "Have you previously worked here?"),
+        ("relatives_at", "Acme, Inc.", "Do you have relatives working here?"),
+        ("past_employers", "Acme Corp", "Have you worked at Acme, Inc.?"),
+        ("relatives_at", "Acme, Inc.", "Do you have relatives working at Acme Corp?"),
+    ],
+)
+def test_employer_attestations_ignore_legal_suffixes(details, source, company, label):
+    answers = forms.Answers({**details, source: (company,)}, {})
+    question = forms.Question("id", label, "select", True, ("Yes", "No"))
+    assert forms.answer(question, answers, {**JOB, "company": "Acme"}).value == "Yes"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Acme's Terms of Use, arbitration clause, and Acme",
+        "Acme or Acme",
+        "Acme background agreement",
+        "Acme marketing policy",
+        "Acme terms",
+    ],
+)
+def test_privacy_notice_rejects_bundled_clauses(answers, name):
+    question = forms.Question(
+        "id",
+        f"Before submitting your application, you must agree to {name}'s "
+        "candidate privacy notice",
+        "checkbox",
+        True,
+    )
+    assert forms.answer(question, answers, JOB) is None
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize(
+    "label,country,options,expected",
+    [
+        ("Expected CTC", "India", ("0-5", "5-10", "10-15", "15-20", "20+"), None),
+        (
+            "Expected annual salary in USD",
+            "United States",
+            ("Under 60", "60-100", "100-150", "150+"),
+            None,
+        ),
+        (
+            "Expected annual salary in USD",
+            "United States",
+            ("Under 60000", "60000-100000", "100000-150000", "150+"),
+            None,
+        ),
+        (
+            "Expected CTC in LPA",
+            "India",
+            ("0-5", "5-10", "10-15", "15-20", "20+"),
+            "5-10",
+        ),
+        (
+            "Expected annual salary in USD",
+            "United States",
+            ("Under 60000", "60000-100000", "100000-150000", "150000+"),
+            "60000-100000",
+        ),
+        (
+            "Expected CTC",
+            "India",
+            ("0-5 LPA", "5-10 LPA", "10-15 LPA", "15-20 LPA", "20+ LPA"),
+            "5-10 LPA",
+        ),
+    ],
+)
+def test_salary_bands_require_explicit_or_matching_scale(
+    details, kind, label, country, options, expected
+):
+    answers = forms.Answers(
+        {**details, "expected_ctc": 800000, "expected_usd": 85000}, {}
+    )
+    question = forms.Question("id", label, kind, True, options)
+    result = forms.answer(question, answers, {**JOB, "country": country})
+    if kind == "multiselect" and expected is not None:
+        expected = (expected,)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("country", ["India", "United States"])
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize("currency", ["INR", "rupees", "₹", "EUR", "€", "GBP", "£"])
+def test_salary_options_reject_conflicting_currency(details, country, kind, currency):
+    answers = forms.Answers({**details, "expected_usd": 120000}, {})
+    question = forms.Question(
+        "id",
+        "Expected annual salary in USD",
+        kind,
+        True,
+        tuple(
+            f"{currency} {band}"
+            for band in ("50000-100000", "100000-150000", "150000+")
+        ),
+    )
+    assert forms.answer(question, answers, {**JOB, "country": country}) is None
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize(
+    "days,options",
+    [
+        (70, ("Immediate", "2 weeks - 30 days", "30-60 days", "90+ days")),
+        (35, ("Immediate", "1 week - 30 days", "60 days", "90 days")),
+    ],
+)
+def test_notice_bands_reject_mixed_endpoint_units(details, kind, days, options):
+    question = forms.Question("id", "Notice period", kind, True, options)
+    answers = forms.Answers({**details, "notice_period_days": days}, {})
+    assert forms.answer(question, answers, JOB) is None
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+def test_notice_bands_require_a_unit(answers, kind):
+    question = forms.Question(
+        "id", "Notice period", kind, True, ("0-1", "1-2", "2-3", "3+")
+    )
+    assert forms.answer(question, answers, JOB) is None
+    question = forms.Question(
+        "id", "Notice period in days", kind, True, question.options
+    )
+    result = forms.answer(question, answers, JOB)
+    assert result.value == (("3+",) if kind == "multiselect" else "3+")
+
+
+@pytest.mark.parametrize(
+    "code,country", [("CA", "Canada"), ("IN", "India"), ("DE", "Germany")]
+)
+def test_work_country_codes_must_agree_with_job(details, code, country):
+    answers = forms.Answers({**details, "work_authorized_countries": (country,)}, {})
+    for label, expected in (
+        (f"Are you legally authorized to work in {code}?", "Yes"),
+        (f"Do you require sponsorship to work in {code}?", "No"),
+    ):
+        question = forms.Question("id", label, "select", True, ("Yes", "No"))
+        for job_country in ("United States", ""):
+            assert (
+                forms.answer(question, answers, {**JOB, "country": job_country}) is None
+            )
+        assert (
+            forms.answer(question, answers, {**JOB, "country": country}).value
+            == expected
+        )
+
+
+@pytest.mark.parametrize("city", ["Hyderabad", ""])
+def test_generic_relocation_requires_an_accepted_job_city(answers, city):
+    question = forms.Question(
+        "id", "Are you willing to relocate?", "select", True, ("Yes", "No")
+    )
+    assert forms.answer(question, answers, {**JOB, "city": city}) is None
+    assert forms.answer(question, answers, {**JOB, "city": "Bangalore"}).value == "Yes"
+    unwilling = forms.Answers({**answers.values, "relocate": False}, {})
+    assert forms.answer(question, unwilling, {**JOB, "city": city}).value == "No"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Are you legally authorized to work in the country where this job is located?",
+        "Work permission details",
+        "Right to work details",
+        "Visa details",
+        "Sponsorship details",
+        "Work permit details",
+        "Are you eligible to work?",
+        "Are you permitted to work?",
+        "Are you allowed to work?",
+        "Are you entitled to work?",
+        "Can you legally work?",
+        "Can you work legally?",
+        "Work eligibility details",
+    ],
+)
+def test_saved_work_permission_is_country_bound(paths, details, label):
+    details["work_authorized_countries"] = []
+    question = forms.Question("id", label, "select", True, ("Yes", "No"))
+    forms.remember(paths[1], question, "Yes", country="India")
+    ordinary = forms.Question("name", "Name pronunciation", "text", True)
+    forms.remember(paths[1], ordinary, "AH-sha", country="India")
+    answers = write_answers(paths, details)
+    assert forms.question_id(question, "India") == forms.question_id(question, "IN")
+    assert forms.question_id(ordinary, "India") == forms.question_id(ordinary, "Canada")
+    assert forms.answer(question, answers, JOB) == forms.Answer("Yes", "saved")
+    for country in ("Canada", "", "Atlantis"):
+        job = {**JOB, "country": country}
+        assert forms.answer(question, answers, job) is None
+        assert forms.answer(ordinary, answers, job) == forms.Answer("AH-sha", "saved")
+    forms.remember(paths[1], question, "No", country="Canada")
+    answers = write_answers(paths, details)
+    assert forms.answer(question, answers, {**JOB, "country": "Canada"}).value == "No"
+    assert forms.answer(question, answers, JOB).value == "Yes"
+    saved = json.loads(paths[1].read_text())
+    invalid = json.loads(paths[1].read_text())
+    invalid[forms.question_id(question, "India")]["country"] = "Canada"
+    paths[1].write_text(json.dumps(invalid))
+    with pytest.raises(forms.AnswersError):
+        write_answers(paths, details)
+    record = dict(saved.pop(forms.question_id(question, "India")))
+    record.pop("country")
+    saved[forms.question_id(question)] = record
+    paths[1].write_text(json.dumps(saved))
+    assert forms.answer(question, write_answers(paths, details), JOB) is None
+    with pytest.raises(forms.AnswersError, match="country"):
+        forms.remember(paths[1], question, "Yes")
+
+
+@pytest.mark.parametrize(
+    "label,expected",
+    [
+        *[
+            (f"Are you legally authorized to work in {location}?", "Yes")
+            for location in (
+                "the country in which the job you are applying for is located",
+                "the country in which this role is based",
+                "the country you are applying to",
+                "the country you are applying to work in",
+                "the country that this role is based",
+                "the country in which this position is based",
+            )
+        ],
+        ("Are you authorized to work in India for any employer?", "Yes"),
+        ("Are you authorised to work in India?", "Yes"),
+        ("Are you currently authorized to work in India?", "Yes"),
+        ("Are you currently legally authorized to work in India?", "Yes"),
+        (
+            "Will you now or in the future require visa sponsorship for employment "
+            "at Example Labs, Inc.?",
+            "No",
+        ),
+        (
+            "Will you now or in the future require sponsorship for employment "
+            "visa status to work legally for our company?",
+            "No",
+        ),
+        *[
+            (
+                f"Will you now or in the future require {qualifier}sponsorship to "
+                f"work in the country where this {role} is located?",
+                "No",
+            )
+            for qualifier in ("", "any ")
+            for role in ("job", "opportunity")
+        ],
+        (
+            "Will you now or in the future require company sponsorship for a visa "
+            "or work authorization to work in the country where this role is based?",
+            "No",
+        ),
+        (
+            "Will you now or in the future require visa sponsorship for employment "
+            "at Another Company?",
+            None,
+        ),
+        (
+            "Are you authorized to work in India and do you require sponsorship?",
+            None,
+        ),
+        (
+            "Are you authorized to work in India or will you now or in the future "
+            "require sponsorship?",
+            None,
+        ),
+        ("Preferred Last Name", "Example"),
+    ],
+)
+def test_more_work_permission_wordings(answers, label, expected):
+    question = forms.Question("id", label, "text", True)
+    result = forms.answer(question, answers, JOB)
+    assert (result.value if result else None) == expected
+    if expected in {"Yes", "No"}:
+        unauthorized = forms.Answers(
+            {**answers.values, "work_authorized_countries": ("United States",)}, {}
+        )
+        assert forms.answer(question, unauthorized, JOB).value == (
+            "No" if expected == "Yes" else "Yes"
+        )
+    if label == "Preferred Last Name":
+        for kind in ("select", "multiselect", "checkbox", "textarea"):
+            question = forms.Question("id", label, kind, True, ("Example",))
+            assert forms.answer(question, answers, JOB) is None

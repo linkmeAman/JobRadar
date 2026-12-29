@@ -15,6 +15,7 @@ import pytest
 
 import job_radar
 from job_radar import auto_apply, dedupe
+from job_radar import form_answers as real_answers
 from job_radar.form_answers import Answer, Question
 
 NOW = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
@@ -43,7 +44,7 @@ def lane(tmp_path, monkeypatch):
     answers.blocked = Mock(return_value=None)
     answers.answer = Mock(return_value=None)
     answers.cover_letter = Mock(return_value="Asha Example's cover letter")
-    answers.question_id = lambda question: question.label.casefold()
+    answers.question_id = lambda question, country="": question.label.casefold()
     answers.remember = Mock()
     form = ModuleType("job_radar.greenhouse_form")
     form.Skip = Skip
@@ -263,7 +264,10 @@ def test_question_overview_save_and_reconsider(lane):
     ]
     auto_apply.save_answer(lane.config, "notice period", "30 days")
     lane.answers.remember.assert_called_once_with(
-        Path(lane.config["auto_apply"]["saved_answers_path"]), question, "30 days"
+        Path(lane.config["auto_apply"]["saved_answers_path"]),
+        question,
+        "30 days",
+        country="India",
     )
     lane.answers.remember.side_effect = ValueError("Wrong value")
     with pytest.raises(ValueError, match="Wrong value"):
@@ -277,6 +281,50 @@ def test_question_overview_save_and_reconsider(lane):
     assert not auto_apply.due(lane.config)
     with pytest.raises(Skip, match="Assessment required"):
         auto_apply._resolve(question, lane.answers.load.return_value, {})
+
+
+def test_dashboard_work_permission_answers_are_country_bound(lane):
+    Path(lane.config["auto_apply"]["answers_path"]).write_text("{}")
+    lane.answers.load.side_effect = real_answers.load
+    lane.answers.answer = real_answers.answer
+    lane.answers.question_id = real_answers.question_id
+    lane.answers.remember = real_answers.remember
+    question = Question(
+        "authorization",
+        "Are you legally authorized to work in the country where this job is located?",
+        "select",
+        True,
+        ("Yes", "No"),
+    )
+    ordinary = Question("name", "Name pronunciation", "text", True)
+    for identity, country, city in (
+        ("india", "India", "Pune"),
+        ("inferred", None, "Hyderabad, India"),
+        ("canada", "Canada", "Toronto"),
+        ("unknown", None, "Remote - Global"),
+    ):
+        job(identity, country=country, city=city)
+        form_run(identity, "skipped", questions=(question, ordinary))
+    india_id = real_answers.question_id(question, "India")
+    canada_id = real_answers.question_id(question, "Canada")
+    ordinary_id = real_answers.question_id(ordinary)
+    questions = auto_apply.overview(lane.config)["questions"]
+    assert {item["question_id"]: item["jobs"] for item in questions} == {
+        india_id: 2,
+        canada_id: 1,
+        real_answers.question_id(question): 1,
+        ordinary_id: 4,
+    }
+    auto_apply.save_answer(lane.config, india_id, "Yes")
+    auto_apply.save_answer(lane.config, ordinary_id, "AH-sha")
+    assert {
+        item["question_id"] for item in auto_apply.overview(lane.config)["questions"]
+    } == {
+        canada_id,
+        real_answers.question_id(question),
+    }
+    with pytest.raises(ValueError, match="country"):
+        auto_apply.save_answer(lane.config, real_answers.question_id(question), "Yes")
 
 
 def test_board_lookup_uses_source_company_names(tmp_path, monkeypatch):

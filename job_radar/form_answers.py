@@ -18,6 +18,8 @@ from typing import Any
 
 import yaml
 
+from .dedupe import normalize_company
+
 
 @dataclass(frozen=True)
 class Question:
@@ -215,8 +217,18 @@ def problems(answers: Answers) -> list[str]:
     return issues
 
 
-def question_id(question: Question) -> str:
+_COUNTRY_BOUND = re.compile(
+    r"\b(?:authori[sz]\w*|sponsor\w*|visas?|right to work|"
+    r"work (?:permission|permits?|eligib\w*)|"
+    r"(?:permi\w*|eligib\w*|allowed|entitled) to work|"
+    r"legally (?:\w+ )*work|work legally)\b"
+)
+
+
+def question_id(question: Question, country: str = "") -> str:
     identity = [_normalise(question.label), question.kind, question.options]
+    if country and _COUNTRY_BOUND.search(identity[0]):
+        identity.append(_country(country) or _normalise(country))
     return hashlib.sha256(
         json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -268,8 +280,9 @@ def _read_saved(path: Path) -> dict[str, Any]:
     for identity, record in saved.items():
         if (
             not isinstance(record, dict)
-            or set(record) != {"label", "kind", "options", "value"}
+            or set(record) - {"country"} != {"label", "kind", "options", "value"}
             or not isinstance(record["options"], list)
+            or not isinstance(record.get("country", ""), str)
         ):
             raise AnswersError("Saved answer has an invalid question record.")
         question = Question(
@@ -277,7 +290,12 @@ def _read_saved(path: Path) -> dict[str, Any]:
         )
         if (
             not _valid_question(question)
-            or question_id(question) != identity
+            or question_id(question, record.get("country", "")) != identity
+            or "country" in record
+            and (
+                not _country(record["country"])
+                or not _COUNTRY_BOUND.search(_normalise(question.label))
+            )
             or not _valid_value(question, record["value"])
             or blocked(question)
         ):
@@ -348,7 +366,10 @@ def blocked(question: Question) -> str | None:
 
 
 def remember(
-    saved_path: Path, question: Question, value: str | list[str] | bool
+    saved_path: Path,
+    question: Question,
+    value: str | list[str] | bool,
+    country: str = "",
 ) -> None:
     if (
         not _valid_question(question)
@@ -356,13 +377,21 @@ def remember(
         or not _valid_value(question, value)
     ):
         raise AnswersError("Answer is not valid for this question.")
+    country_bound = _COUNTRY_BOUND.search(_normalise(question.label))
+    if country_bound and (not isinstance(country, str) or not _country(country)):
+        raise AnswersError(
+            "A known job country is required for work permission answers."
+        )
     saved = _read_saved(saved_path)
-    saved[question_id(question)] = {
+    record = {
         "label": question.label,
         "kind": question.kind,
         "options": list(question.options),
         "value": value,
     }
+    if country_bound:
+        record["country"] = _country(country)
+    saved[question_id(question, country)] = record
     staging = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -431,9 +460,20 @@ def _work_country(location: str | None, job: dict[str, Any]) -> str | None:
         "the country where the job is located",
         "the country where this role is based",
         "the country where this role is posted",
+        "the country in which the job you are applying for is located",
+        "the country in which this role is based",
+        "the country you are applying to",
+        "the country you are applying to work in",
+        "the country that this role is based",
+        "the country in which this position is based",
+        "the country where this opportunity is located",
     }:
         return _country(job.get("country", ""))
-    return _country(re.sub(r"^the ", "", location))
+    location = re.sub(r"^the ", "", location)
+    country = _country(location)
+    if location in {"ca", "in", "de"} and country != _country(job.get("country", "")):
+        return None
+    return country
 
 
 def _city(value: str) -> str:
@@ -575,7 +615,7 @@ def _salary(
     annual = bool(re.search(r"\b(annual|annually|year|yearly|annum)\b", label))
     if len(currencies) > 1 or not (currencies or india_ctc):
         return None
-    currency = currencies.pop() if currencies else "inr"
+    currency = next(iter(currencies)) if currencies else "inr"
     if not annual and not (india_ctc and currency == "inr"):
         return None
     if re.search(r"\b(lpa|lakhs?|lacs?)\b", label) and currency != "inr":
@@ -597,22 +637,34 @@ def _salary(
     if question.kind in {"select", "multiselect"}:
         matches = []
         for option in question.options:
+            norm = _normalise(option).replace("rupees", "inr")
+            norm = re.sub(r"\bdollars?\b", "usd", norm)
+            option_currencies = set(re.findall(r"\b(inr|usd|eur|gbp|cad|aud)\b", norm))
+            if option_currencies - {currency}:
+                return None
+            option_lpa = re.search(r"\b(lpa|lakhs?|lacs?)\b", norm)
+            label_lpa = re.search(r"\b(lpa|lakhs?|lacs?)\b", label)
+            if not option_currencies and not option_lpa and not label_lpa:
+                numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", option)]
+                # shortcut: reject bare sub-thousand bands, until descriptions are read.
+                if not currencies or not numbers or any(0 < n < 1000 for n in numbers):
+                    return None
             option_value = value
-            if re.search(r"\b(lpa|lakhs?|lacs?)\b", _normalise(option)):
+            if option_lpa:
                 if currency != "inr":
                     return None
-                if not re.search(r"\b(lpa|lakhs?|lacs?)\b", label):
+                if not label_lpa:
                     option_value /= 100000
-            numeric = (
-                re.sub(
-                    r"\b(?:inr|rupees|per|a|an|annual|annually|year|yearly|annum|"
-                    r"lpa|lakhs?|lacs?)\b",
-                    "",
-                    option.casefold(),
-                )
-                .replace("₹", "")
-                .strip()
-            )
+            elif option_currencies and label_lpa:
+                option_value = values[source]
+            numeric = re.sub(
+                (r"\b(?:inr|rupees)\b|" if currency == "inr" else "")
+                + (r"\b(?:usd|dollars?)\b|" if currency == "usd" else "")
+                + r"\b(?:per|a|an|annual|annually|year|yearly|annum|"
+                r"lpa|lakhs?|lacs?)\b",
+                "",
+                option.casefold().replace("₹", " inr ").replace("$", " usd "),
+            ).strip()
             if re.search(r"\b(years?|experience)\b", numeric):
                 return None
             if _range(numeric, option_value):
@@ -742,8 +794,13 @@ def _notice(question: Question, label: str, days: int) -> tuple[Any, str] | None
             if days == 0:
                 matches.append(option)
             continue
-        option_unit = re.search(r"(days?|weeks?|months?)\b", option, re.I)
-        value = amount(option_unit[1].casefold().rstrip("s") if option_unit else unit)
+        option_units = {
+            item.casefold().rstrip("s")
+            for item in re.findall(r"(?<![a-z])(days?|weeks?|months?)\b", option, re.I)
+        }
+        if len(option_units) > 1 or not (option_units or units):
+            return None
+        value = amount(next(iter(option_units), unit))
         numeric = re.sub(r"\s*(?:days?|weeks?|months?)\b", "", option, flags=re.I)
         numeric = numeric.replace("&", "and")
         if value is not None and _range(numeric, value):
@@ -800,6 +857,11 @@ def _heard_from(
 def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
     label = re.sub(r"https?://\S+", "", label)
     label = _normalise(label)
+    word = (
+        r"(?!(?:and|or|terms|arbitration|background|marketing|agreement|policy)\b)"
+        r"[a-z0-9]+"
+    )
+    name = rf"{word}(?: {word}){{0,5}}"
     if (
         re.fullmatch(
             r"(?:i (?:accept|agree to)|do you (?:accept|agree to|consent to)|"
@@ -812,7 +874,7 @@ def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
         )
         is None
         and re.fullmatch(
-            r"before submitting your application you must agree to .+? s "
+            rf"before submitting your application you must agree to {name} s "
             r"candidate privacy notice",
             label,
         )
@@ -820,14 +882,14 @@ def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
         and re.fullmatch(
             r"(?:by selecting i agree i understand that the information i have "
             r"provided as part of this job application will be processed in "
-            r"accordance with [a-z ]+ s applicant privacy statement|"
-            r"i confirm that i have read the [a-z ]+ privacy notice for the handling "
+            rf"accordance with {name} s applicant privacy statement|"
+            rf"i confirm that i have read the {name} privacy notice for the handling "
             r"of my personal data in the application process|"
             r"candidate notice please read and accept the global personal data "
             r"privacy notice for candidates|"
-            r"please confirm that you have read and agree to [a-z ]+ s recruitment "
+            rf"please confirm that you have read and agree to {name} s recruitment "
             r"privacy notice and privacy policy|"
-            r"review [a-z ]+ recruitment privacy policy|"
+            rf"review {name} recruitment privacy policy|"
             r"i read and understood the privacy policy)",
             label,
         )
@@ -861,8 +923,8 @@ def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
             "i confirm",
         } or re.fullmatch(
             r"i acknowledge that i have read and understood the terms of the "
-            r"[a-z ]+ applicant and candidate privacy policy|"
-            r"[a-z ]+ recruitment notice",
+            rf"{name} applicant and candidate privacy policy|"
+            rf"{name} recruitment notice",
             norm,
         ):
             matches.append(option)
@@ -892,6 +954,8 @@ def _rule(
     if label in _DIRECT:
         source = _DIRECT[label]
         return values.get(source), source
+    if label == "preferred last name" and question.kind == "text":
+        return values.get("legal_last_name"), "legal_last_name"
     if label in {"full name", "legal name", "full legal name"}:
         if values.get("legal_first_name") and values.get("legal_last_name"):
             return (
@@ -974,7 +1038,8 @@ def _rule(
         if relocate is not None:
             willing = "willing" if relocate else "not willing"
             return (
-                f"Currently based in {city}; {willing} to relocate to {target.title()}.",
+                f"Currently based in {city}; {willing} to relocate "
+                f"to {target.title()}.",
                 "city+relocate",
             )
         return None
@@ -1044,6 +1109,9 @@ def _rule(
     label = label.replace(
         "employment authorizing status or visa", "employment visa status"
     )
+    label = label.replace(
+        "company sponsorship for a visa or work authorization", "company sponsorship"
+    )
     if re.search(unsafe, label):
         time_phrases = (
             "now or in the future",
@@ -1060,18 +1128,29 @@ def _rule(
         if re.search(unsafe, label):
             return None
     label = _normalise(label)
+    employer_sponsorship = re.fullmatch(
+        r"((?:do you|will you|would you) (?:require|need) (?:visa )?sponsorship) "
+        r"for employment at (.+)",
+        label,
+    )
+    if employer_sponsorship:
+        company = normalize_company(job.get("company", ""))
+        if not company or normalize_company(employer_sponsorship[2]) != company:
+            return None
+        label = employer_sponsorship[1]
     permission = re.fullmatch(
         r"(?:(?:are you|will you be) (?:currently )?(?:legally )?"
         r"(?:authori[sz]ed|eligible|permitted) to work|"
         r"do you have (?:the )?(?:legal )?right to work)"
-        r"(?: (?:in|within) (.+))?",
+        r"(?: (?:in|within) (.+?))?(?: for any employer)?",
         label,
     )
     sponsorship = re.fullmatch(
         r"(?:do you|will you|would you) (?:require|need) "
-        r"(?:(?:visa|employer|employment|company|immigration) )?sponsorship"
+        r"(?:any )?(?:(?:visa|employer|employment|company|immigration) )?sponsorship"
         r"(?: for (?:(?:an )?employment visa status(?: e g h 1b visa status)?|"
         r"employment|a work visa|continued work authorization))?"
+        r"(?: to work legally for our company)?"
         r"(?: (?:in|to work in|to continue working in|where) (.+))?",
         label,
     )
@@ -1157,6 +1236,12 @@ def _rule(
         "would you relocate",
         "are you open to relocation",
     }:
+        if values.get("relocate") is True and (
+            not job.get("city")
+            or _city(job["city"])
+            not in {_city(city) for city in values.get("accepted_cities") or ()}
+        ):
+            return None
         return values.get("relocate"), "relocate"
     if label in {"preferred cities", "cities you are willing to work in"}:
         return values.get("accepted_cities"), "accepted_cities"
@@ -1212,14 +1297,14 @@ def _rule(
     )
     employer = prior or relatives
     if employer is not None and not source:
-        if employer[1] != _normalise(job.get("company", "")):
+        if normalize_company(employer[1]) != normalize_company(job.get("company", "")):
             return None
         source = "past_employers" if prior else "relatives_at"
     if source:
-        company = _normalise(job.get("company", ""))
+        company = normalize_company(job.get("company", ""))
         if not company or source not in values or values[source] is None:
             return None
-        return company in {_normalise(item) for item in values[source]}, source
+        return company in {normalize_company(item) for item in values[source]}, source
     if label in {
         "gender",
         "gender identity",
@@ -1258,7 +1343,12 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
         and answers.values.get("share_current_ctc") is not True
     ):
         return None
-    saved = answers.saved.get(question_id(question))
+    country = _country(job.get("country", ""))
+    saved = (
+        answers.saved.get(question_id(question, country or ""))
+        if country or not _COUNTRY_BOUND.search(label)
+        else None
+    )
     if saved:
         value = saved["value"]
         return Answer(

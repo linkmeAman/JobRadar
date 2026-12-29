@@ -215,7 +215,7 @@ def overview(config) -> dict:
                 continue
             if answers is not None and form_answers.answer(question, answers, job):
                 continue
-            identity = form_answers.question_id(question)
+            identity = form_answers.question_id(question, job["country"])
             if identity in counted:
                 continue
             counted.add(identity)
@@ -242,16 +242,21 @@ def save_answer(config, question_id: str, value) -> None:
     from . import form_answers
 
     with closing(_connect()) as connection:
+        connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            "SELECT questions FROM form_runs WHERE status='skipped'"
+            "SELECT f.questions,m.company,m.title,m.country,m.city,m.site "
+            "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
+            "WHERE f.status='skipped'"
         ).fetchall()
-    for (raw,) in rows:
-        for question in _questions(raw):
-            if form_answers.question_id(question) == question_id:
+    for row in rows:
+        job = _answer_job(row)
+        for question in _questions(row["questions"]):
+            if form_answers.question_id(question, job["country"]) == question_id:
                 form_answers.remember(
                     _path(config, "saved_answers_path", "resumes/saved-answers.json"),
                     question,
                     value,
+                    country=job["country"],
                 )
                 return
     raise ValueError("unknown question id")
