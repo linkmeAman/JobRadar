@@ -1486,3 +1486,98 @@ def test_mail_codes_need_the_mailbox_used_in_applications(lane, monkeypatch):
     monkeypatch.setenv("JOB_RADAR_SMTP_USER", "other@example.com")
     problem = auto_apply._mail_codes_work(lane.config)
     assert "not the email address" in problem and "@" not in problem
+
+
+def test_flow_says_where_each_job_stopped_and_agrees_with_due(lane):
+    lane.answers.load.return_value = Answers({"never_apply": ("Old Employer",)}, {})
+    job("ready1")
+    job("other1", matched=0, exclusion_reason="seniority title: senior")
+    job("other2", matched=0)
+    job("otherc", matched=0, exclusion_reason="requires 8 years")
+    job("other3", country_eligible=0)
+    job("other4", description_complete=0)
+    job("other5", action_priority=49)
+    job("other6", site="linkedin", company="Six Labs")
+    job("other7", company="Old Employer")
+    job("other8", company="Eight Labs")
+    query(
+        "INSERT INTO applications(job_id,status,applied_at,last_contact) "
+        "VALUES('other8','submitted',?,?)", (NOW.isoformat(),) * 2,
+    )
+    question = Question("q", "Why us?", "text", True)
+    job("other9", company="Nine Labs")
+    form_run("other9", "skipped", questions=(question,))
+    job("othera", company="Ten Labs")
+    form_run("othera", "unsure")
+    job("otherb", company="Eleven Labs")
+    form_run("otherb", "confirmed")
+    job("toolate", first_seen_at=(NOW - timedelta(days=4)).isoformat())
+
+    assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["ready1"]
+    flow = auto_apply.flow(lane.config)
+    assert [(step["key"], step["count"]) for step in flow["steps"]] == [
+        ("found", 13), ("fit", 9), ("good", 7), ("form", 6), ("new", 4),
+        ("answered", 2), ("sent", 1),
+    ]
+    stopped = {
+        item["job_id"]: (step["key"], group["reason"], item["detail"])
+        for step in flow["steps"]
+        for group in step["stopped"]
+        for item in group["jobs"]
+    }
+    assert stopped == {
+        "other1": ("fit", "Seniority title", "senior"),
+        "other2": ("fit", "Match score is too low", ""),
+        "otherc": ("fit", "Asks for too many years", "requires 8 years"),
+        "other3": ("fit", "Country not allowed", ""),
+        "other4": ("good", "The full posting text is missing", ""),
+        "other5": ("good", "Priority is below 50", "49"),
+        "other6": ("form", "On LinkedIn", ""),
+        "other7": ("new", "On your never-apply list", ""),
+        "other8": ("new", "You already applied or plan to", ""),
+        "ready1": ("answered", "Ready, but the switch is off", ""),
+        "other9": ("answered", "Skipped", ""),
+        "othera": ("sent", "Not sure it was sent", ""),
+    }
+
+
+def test_flow_names_the_daily_limit_and_a_broken_answers_file(lane):
+    lane.config["auto_apply"]["max_per_day"] = 0
+    job()
+
+    def reason():
+        step = auto_apply.flow(lane.config)["steps"][5]
+        return step["key"], step["stopped"][0]["reason"]
+
+    assert reason() == ("answered", "Waiting: the daily limit is reached")
+    lane.answers.problems.return_value = ["Email is required"]
+    assert reason() == ("answered", "Your answers file has a problem")
+
+
+def test_every_asked_question_can_be_corrected_after_the_run(lane):
+    job()
+    auto_apply.turn(lane.config, True)
+    known = Question("a", "First name", "text", True)
+    empty = Question("b", "Website", "text", False)
+    needed = Question("c", "Why us?", "text", True)
+    lane.answers.answer.side_effect = lambda question, *_: (
+        Answer("Asha", "legal_first_name") if question == known else None
+    )
+
+    def apply(*_args, resolve, **_kwargs):
+        for question in (known, empty, needed):
+            resolve(question)
+        return result("skipped", unanswered=(needed,))
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    overview = auto_apply.overview(lane.config)
+    assert [item["label"] for item in overview["questions"]] == ["Why us?"]
+    assert [(item["label"], item["value"]) for item in overview["answers"]] == [
+        ("First name", "Asha"), ("Website", None),
+    ]
+    auto_apply.save_answer(lane.config, "website", "https://example.com")
+    assert lane.answers.remember.call_args.args[1:] == (empty, "https://example.com")
+    stored = auto_apply._asked_path(lane.config, "aaaaaa")
+    assert "Asha" not in stored.read_text()
+    assert stored.stat().st_mode & 0o777 == 0o600

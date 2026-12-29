@@ -3,6 +3,12 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-29 — The whole application flow on one page
+
+- **Applied for you** shows how many recent jobs reach each step, why the others
+  stopped, and every form question with the answer the tool uses. Documented
+  `flow` and `answers` in the [contract](auto-apply.md) and the [API](web-api.md).
+
 ## 2026-12-29 — Greenhouse applies from saved answers
 
 - Replaced the owner-always-submits policy with optional unattended Greenhouse

@@ -111,6 +111,7 @@ class WebStateTests(unittest.TestCase):
         core = Mock()
         overview = {"on": False, "problems": [], "runs": [], "questions": []}
         core.overview.return_value = overview
+        core.flow.return_value = {"days": 3, "steps": []}
         config = {"auto_apply": {"minimum_priority": 50}}
         with (
             patch.object(job_radar, "auto_apply", core, create=True),
@@ -119,7 +120,9 @@ class WebStateTests(unittest.TestCase):
             response = offline_get("/api/auto-apply")
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
-            self.assertEqual(json.load(response), overview)
+            self.assertEqual(
+                json.load(response), overview | {"flow": {"days": 3, "steps": []}}
+            )
             core.overview.assert_called_once_with(config)
             for on in (True, False):
                 response = offline_request(

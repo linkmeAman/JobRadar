@@ -174,6 +174,16 @@
     .auto-apply fieldset { min-width:0; margin:0; }
     .auto-apply input:not([type=checkbox]), .auto-apply textarea, .auto-apply select { display:block; width:100%; margin:8px 0; }
     .auto-apply .checks p { white-space:pre-wrap; }
+    .flow { list-style:none; margin:0 0 28px; padding:0; }
+    .flow > li { position:relative; padding:0 0 18px 28px; }
+    .flow > li::before { content:""; position:absolute; top:7px; left:3px; width:11px; height:11px; border:2px solid var(--accent); border-radius:50%; background:#fff; }
+    .flow > li.none::before { border-color:var(--edge); }
+    .flow > li:not(:last-child)::after { content:""; position:absolute; top:22px; bottom:-5px; left:8px; width:1px; background:var(--edge); }
+    .flow .step b { display:inline-block; min-width:3ch; font-size:18px; font-variant-numeric:tabular-nums; }
+    .flow summary { min-height:28px; cursor:pointer; color:var(--muted); }
+    .flow h3 { margin:14px 0 4px; font-size:14px; }
+    .flow ul { margin:0; padding-left:18px; }
+    .flow li li { margin:4px 0; }
     .tabs .n { margin-left:4px; font-variant-numeric:tabular-nums; }
     .dot { display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:#d9730d; }
     .flush { padding:0; }
@@ -1220,7 +1230,7 @@
       return field.type === 'checkbox' ? field.checked : field.multiple ? [...field.selectedOptions].map(option => option.value) : field.value;
     }
     function autoQuestionHtml(question) {
-      const id = `auto-answer-${esc(encodeURIComponent(question.question_id))}`, value = autoDrafts.get(question.question_id), options = question.options || [];
+      const id = `auto-answer-${esc(encodeURIComponent(question.question_id))}`, value = autoDrafts.has(question.question_id) ? autoDrafts.get(question.question_id) : question.value, options = question.options || [];
       const common = `id="${id}" name="answer" aria-describedby="${id}-jobs"`;
       let input;
       if (question.kind === 'checkbox') input = `<input ${common} type="checkbox" ${value === true ? 'checked' : ''}>`;
@@ -1229,13 +1239,23 @@
       else if (question.kind === 'text') input = `<input ${common} type="text" value="${esc(value || '')}" required>`;
       else return `<p>${esc(question.label)}: this question cannot be saved here.</p>`;
       const count = Array.isArray(question.jobs) ? question.jobs.length : Number(question.jobs) || 0;
-      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}><label for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${count} ${count === 1 ? 'job needs' : 'jobs need'} this answer.</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
+      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}><label for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${'jobs' in question ? `${count} ${count === 1 ? 'job needs' : 'jobs need'} this answer.` : 'Used on every form that asks this same question.'}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
+    }
+    function flowHtml(flow) {
+      if (!flow?.steps?.length) return '';
+      const job = item => `<li>${hasUrl(item) ? `<a href="${esc(item.job_url)}" target="_blank" rel="noopener">${esc(item.title || 'Untitled role')}</a>` : esc(item.title || 'Untitled role')} <span class="muted">· ${esc([item.company || 'Unknown company', item.detail].filter(Boolean).join(' · '))}</span></li>`;
+      const group = item => `<h3>${esc(item.count)} · ${esc(item.reason)}</h3><ul>${item.jobs.map(job).join('')}</ul>${item.count > item.jobs.length ? `<p class="muted">Showing the best ${item.jobs.length} of ${esc(item.count)}.</p>` : ''}`;
+      return `<h2>The whole flow</h2><p class="muted">Jobs from the last ${esc(flow.days)} days. Open a step to see which jobs stopped there and why.</p><ol class="flow">${flow.steps.map(step => { const stopped = step.stopped.reduce((sum, item) => sum + item.count, 0); return `<li class="${step.count ? '' : 'none'}"><div class="step"><b>${esc(step.count)}</b> ${esc(step.name)}</div>${stopped ? `<details id="flow-${esc(step.key)}"><summary>${stopped} stopped before this</summary><p class="muted">${esc(step.help)}</p>${step.stopped.map(group).join('')}</details>` : ''}</li>`; }).join('')}</ol>`;
+    }
+    function autoAnswersHtml(answers) {
+      const shown = value => value == null || value === '' ? 'Left empty' : value === true ? 'Ticked' : value === false ? 'Not ticked' : Array.isArray(value) ? value.join(', ') : value;
+      return `<h2>Answers the tool uses</h2>${answers.length ? `<p class="muted">Every question the forms have asked so far. Open one to correct it or fill it in.</p><ul class="rows">${answers.map(item => `<li><details id="auto-used-${esc(encodeURIComponent(item.question_id))}"><summary><strong>${esc(item.label)}</strong><br><span class="${item.value == null ? 'chip gap' : 'muted'}">${esc(shown(item.value))}</span></summary>${autoQuestionHtml(item)}</details></li>`).join('')}</ul>` : '<p class="muted">Questions appear here after the first form is opened.</p>'}`;
     }
     function autoApplyHtml() {
-      const { on, problems = [], questions = [], runs = [] } = state.autoApply || {};
+      const { on, problems = [], questions = [], runs = [], answers = [], flow } = state.autoApply || {};
       const status = problems.length ? `${on ? 'On, but cannot apply' : 'Cannot switch on'}: ${problems.join(' ')}` : on ? 'On. Suitable Greenhouse jobs are applied to automatically.' : 'Off. Switch on to apply to suitable Greenhouse jobs.';
       const words = { confirmed:'Sent', skipped:'Skipped', unsure:'Not sure' };
-      return `<div class="auto-apply"><div class="toolbar"><button role="switch" aria-checked="${Boolean(on)}" aria-describedby="autoApplyState" aria-label="Apply automatically" data-action="auto-toggle" ${autoSaving.has('toggle') || !on && problems.length ? 'disabled' : ''}>${on ? 'On' : 'Off'}</button></div><p id="autoApplyState">${esc(status)}</p><h2>Questions to answer</h2>${questions.length ? questions.map(autoQuestionHtml).join('') : '<p class="muted">No questions to answer.</p>'}<h2>Results</h2>${runs.length ? `<ul class="rows">${runs.map(run => `<li><strong>${esc(run.title || 'Untitled role')}</strong> <span class="muted">· ${esc(run.company || 'Unknown company')}</span><p><span class="chip ${run.status === 'confirmed' ? 'good' : run.status === 'unsure' ? 'warn' : ''}">${words[run.status] || 'Working'}</span> ${esc(run.reason)} <time datetime="${esc(run.updated_at)}">${esc(dateText(run.updated_at))}</time></p>${run.sent?.length ? `<details class="checks" id="auto-sent-${esc(encodeURIComponent(run.job_id))}"><summary>Sent answers</summary>${run.sent.map(item => `<p><strong>${esc(item.label)}</strong><br>${esc(item.value)}</p>`).join('')}</details>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No applications tried yet.</p>'}</div>`;
+      return `<div class="auto-apply"><div class="toolbar"><button role="switch" aria-checked="${Boolean(on)}" aria-describedby="autoApplyState" aria-label="Apply automatically" data-action="auto-toggle" ${autoSaving.has('toggle') || !on && problems.length ? 'disabled' : ''}>${on ? 'On' : 'Off'}</button></div><p id="autoApplyState">${esc(status)}</p>${flowHtml(flow)}<h2>Questions to answer</h2>${questions.length ? questions.map(autoQuestionHtml).join('') : '<p class="muted">No questions to answer.</p>'}${autoAnswersHtml(answers)}<h2>Results</h2>${runs.length ? `<ul class="rows">${runs.map(run => `<li><strong>${esc(run.title || 'Untitled role')}</strong> <span class="muted">· ${esc(run.company || 'Unknown company')}</span><p><span class="chip ${run.status === 'confirmed' ? 'good' : run.status === 'unsure' ? 'warn' : ''}">${words[run.status] || 'Working'}</span> ${esc(run.reason)} <time datetime="${esc(run.updated_at)}">${esc(dateText(run.updated_at))}</time></p>${run.sent?.length ? `<details class="checks" id="auto-sent-${esc(encodeURIComponent(run.job_id))}"><summary>Sent answers</summary>${run.sent.map(item => `<p><strong>${esc(item.label)}</strong><br>${esc(item.value)}</p>`).join('')}</details>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No applications tried yet.</p>'}</div>`;
     }
     async function saveAutoApply(path, body, key) {
       if (autoSaving.has(key)) return;

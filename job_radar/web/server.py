@@ -954,7 +954,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return
                 from .. import auto_apply
 
-                self._json(auto_apply.overview(main.load_config()))
+                config = main.load_config()
+                self._json(
+                    auto_apply.overview(config) | {"flow": auto_apply.flow(config)}
+                )
             elif parsed.path == "/api/unfinished":
                 if not self._guard():
                     return

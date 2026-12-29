@@ -176,17 +176,12 @@ def _evidence_path(config, job_id: str) -> Path:
     return root / hashlib.sha256(job_id.encode()).hexdigest() / "sent.json"
 
 
-def _write_evidence(config, job_id: str, sent) -> None:
-    path = _evidence_path(config, job_id)
+def _write_private(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".answers-")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(
-                [{"label": label, "value": value} for label, value in sent],
-                handle,
-                ensure_ascii=False,
-            )
+            json.dump(data, handle, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -195,12 +190,31 @@ def _write_evidence(config, job_id: str, sent) -> None:
             os.unlink(temporary)
 
 
+def _write_evidence(config, job_id: str, sent) -> None:
+    _write_private(
+        _evidence_path(config, job_id),
+        [{"label": label, "value": value} for label, value in sent],
+    )
+
+
+def _asked_path(config, job_id: str) -> Path:
+    return _evidence_path(config, job_id).with_name("questions.json")
+
+
+def _asked(config, job_id: str):
+    """Every question the job's form asked, also the answered and optional ones."""
+    try:
+        return _questions(_asked_path(config, job_id).read_text())
+    except OSError, ValueError, TypeError:
+        return ()
+
+
 def overview(config) -> dict:
     from . import form_answers
 
     problems = _problems(config)
     answers = None if problems else _answers(config)
-    runs, questions = [], {}
+    runs, questions, register = [], {}, {}
     current = _now()
     cutoff = current - timedelta(
         days=config.get("auto_apply", {}).get("max_age_days", 3)
@@ -236,6 +250,18 @@ def overview(config) -> dict:
             }
             | {"sent": sent}
         )
+        for question in _asked(config, row["job_id"]) if answers else ():
+            identity = form_answers.question_id(question, job["country"])
+            if identity in register or form_answers.blocked(question):
+                continue
+            found = form_answers.answer(question, answers, job)
+            register[identity] = {
+                "question_id": identity,
+                "label": question.label,
+                "kind": question.kind,
+                "options": list(question.options),
+                "value": found.value if found else None,
+            }
         if row["status"] != "skipped" or row["sent_at"] or not row["in_age"]:
             continue
         counted = set()
@@ -264,6 +290,129 @@ def overview(config) -> dict:
         "problems": problems,
         "runs": runs,
         "questions": list(questions.values()),
+        "answers": [
+            item for identity, item in register.items() if identity not in questions
+        ],
+    }
+
+
+# The steps a job passes on its way to an application, in order.
+_STEPS = (
+    ("found", "New jobs found", ""),
+    ("fit", "Fit your profile", "Title, seniority, skills and country are compared with your CV and settings."),
+    ("good", "Good enough to apply", "Needs the full posting text and the lowest priority in your settings."),
+    ("form", "On a form the tool can fill", "The tool fills Greenhouse forms only. Open these and apply yourself."),
+    ("new", "Not handled before", "The same job is never applied to twice."),
+    ("answered", "Every question answered", "Answer the open questions below and the job is tried again."),
+    ("sent", "Sent", "Check your mail before you apply again."),
+)
+_FIT, _GOOD, _FORM, _NEW, _ANSWERED, _SENT = range(1, 7)
+_SITES = {"linkedin": "On LinkedIn", "manual": "Added by you"}
+
+
+def flow(config) -> dict:
+    """Where each recent job stopped on its way to an application, and why."""
+    current = _now()
+    settings = config.get("auto_apply", {})
+    days = settings.get("max_age_days", 3)
+    minimum = settings.get("minimum_priority", 50)
+    rows = _read_runs(
+        """SELECT m.job_id,m.title,m.company,m.job_url,m.site,m.matched,
+                  m.country_eligible,m.exclusion_reason,m.action_priority,
+                  m.description_complete=1 AND trim(m.description)!='' AS complete,
+                  f.status,f.reason,
+                  CASE
+                    WHEN EXISTS(SELECT 1 FROM applications a WHERE a.job_id=m.job_id)
+                      THEN 'You already applied or plan to'
+                    WHEN EXISTS(SELECT 1 FROM application_packets p
+                                WHERE p.job_id=m.job_id)
+                      THEN 'You are preparing it yourself'
+                    WHEN EXISTS(SELECT 1 FROM job_triage t WHERE t.job_id=m.job_id)
+                      THEN 'You already decided on it'
+                    WHEN EXISTS(SELECT 1 FROM job_feedback b WHERE b.job_id=m.job_id
+                                AND b.label IN ('irrelevant','applied'))
+                      THEN 'You marked it as applied or not relevant'
+                    WHEN EXISTS(SELECT 1 FROM seen_jobs s WHERE s.job_id=m.job_id
+                                AND s.is_active=0)
+                      THEN 'The posting is closed'
+                  END AS handled
+           FROM market_jobs m LEFT JOIN form_runs f USING(job_id)
+           WHERE MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),
+                     julianday(m.first_seen_at)) BETWEEN julianday(?) AND julianday(?)
+           ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id""",
+        ((current - timedelta(days=days)).isoformat(), current.isoformat()),
+    )
+    dropped: dict[str, tuple[int, str]] = {}
+    problems = _problems(config)
+    ready = (
+        {job["job_id"] for job in _due(config, dropped=dropped)}
+        if rows and not problems
+        else set()
+    )
+    waiting = "Next in line" if _on() else "Ready, but the switch is off"
+
+    def stop(row) -> tuple[int, str, str]:
+        if row["job_id"] in ready:
+            return _ANSWERED, waiting, ""
+        if row["job_id"] in dropped:
+            return *dropped[row["job_id"]], ""
+        if row["status"] == "confirmed":
+            return len(_STEPS), "", ""
+        if row["status"] == "unsure":
+            return _SENT, "Not sure it was sent", row["reason"]
+        if row["status"] == "skipped":
+            return _ANSWERED, row["reason"] or "Skipped", ""
+        if row["status"] in {"filling", "sending"}:
+            return _ANSWERED, "Being filled in now", ""
+        if not row["matched"]:
+            reason = row["exclusion_reason"] or ""
+            if re.fullmatch(r"requires \d+ years", reason):
+                return _FIT, "Asks for too many years", reason
+            reason, _, detail = reason.partition(": ")
+            return _FIT, reason or "Match score is too low", detail
+        if not row["country_eligible"]:
+            return _FIT, "Country not allowed", ""
+        if not row["complete"]:
+            return _GOOD, "The full posting text is missing", ""
+        if (row["action_priority"] or 0) < minimum:
+            return _GOOD, f"Priority is below {minimum}", str(row["action_priority"] or 0)
+        if row["site"] != "ats:greenhouse":
+            name = (row["site"] or "unknown site").removeprefix("ats:")
+            return _FORM, _SITES.get(name, f"On {name.capitalize()}"), ""
+        if row["handled"]:
+            return _NEW, row["handled"], ""
+        if problems:
+            return _ANSWERED, "Your answers file has a problem", ""
+        return _ANSWERED, "Waiting: the daily limit is reached", ""
+
+    reached = [0] * len(_STEPS)
+    groups: list[dict[str, dict]] = [{} for _ in _STEPS]
+    for row in rows:
+        step, reason, detail = stop(row)
+        for passed in range(step):
+            reached[passed] += 1
+        if step == len(_STEPS):
+            continue
+        reason = reason[0].upper() + reason[1:]
+        group = groups[step].setdefault(reason, {"reason": reason, "count": 0, "jobs": []})
+        group["count"] += 1
+        if len(group["jobs"]) < 10:
+            group["jobs"].append(
+                {key: row[key] for key in ("job_id", "title", "company", "job_url")}
+                | {"detail": detail}
+            )
+    return {
+        "days": days,
+        "steps": [
+            {
+                "key": key,
+                "name": name,
+                "help": text,
+                "count": count,
+                "stopped": sorted(stopped.values(), key=lambda item: -item["count"]),
+            }
+            for (key, name, text), count, stopped in zip(_STEPS, reached, groups)
+        ],
     }
 
 
@@ -271,13 +420,14 @@ def save_answer(config, question_id: str, value) -> None:
     from . import form_answers
 
     rows = _read_runs(
-        "SELECT f.questions,m.company,m.title,m.country,m.city,m.site "
-        "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
-        "WHERE f.status='skipped'"
+        "SELECT f.job_id,f.status,f.questions,m.company,m.title,m.country,m.city,"
+        "m.site FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
+        "ORDER BY f.updated_at DESC,f.job_id"
     )
     for row in rows:
         job = _answer_job(row)
-        for question in _questions(row["questions"]):
+        missing = _questions(row["questions"]) if row["status"] == "skipped" else ()
+        for question in (*missing, *_asked(config, row["job_id"])):
             if form_answers.question_id(question, job["country"]) == question_id:
                 form_answers.remember(
                     _path(config, "saved_answers_path", "resumes/saved-answers.json"),
@@ -309,7 +459,10 @@ def _opening(company, title):
     return market._opening(company, application_packets.clean_title(title, company))
 
 
-def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
+def _due(
+    config, now=None, *, filling_job=None, visited=(), dropped=None
+) -> list[dict]:
+    """Jobs to apply to now; `dropped` collects the step and reason of the others."""
     from . import form_answers, greenhouse_form
 
     current = now or _now()
@@ -416,16 +569,24 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
     }
     boards = _boards()
     result = []
+    dropped = {} if dropped is None else dropped
+    repeated = _NEW, "The same job was handled in the last 30 days"
     for row in rows:
         job = _answer_job(row)
         if job["job_id"] in visited:
             continue
         opening = _opening(job["company"], job["title"])
-        if not opening or opening[0] in never:
+        if not opening:
+            dropped[job["job_id"]] = _NEW, "Company or title is missing"
+            continue
+        if opening[0] in never:
+            dropped[job["job_id"]] = _NEW, "On your never-apply list"
             continue
         if allowed and opening[0] not in allowed:
+            dropped[job["job_id"]] = _NEW, "Not on your list of allowed companies"
             continue
         if openings.get(opening, set()) - {job["job_id"]}:
+            dropped[job["job_id"]] = repeated
             continue
         status = job.pop("form_status")
         if status == "skipped":
@@ -447,8 +608,10 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
         board = next(iter(slugs)) if len(slugs) == 1 else None
         url = greenhouse_form.form_url(job["job_url"] or "", board)
         if not url:
+            dropped[job["job_id"]] = _FORM, "The form's address is not recognised"
             continue
         if postings.get(greenhouse_form._job_id(url), set()) - {job["job_id"]}:
+            dropped[job["job_id"]] = repeated
             continue
         job["form_url"] = url
         result.append(job)
@@ -673,6 +836,11 @@ def _run(config) -> int:
                 (job_id, job["form_url"], timestamp, timestamp),
             )
         sent_at = None
+        asked = []
+
+        def resolve(question):
+            asked.append(asdict(question))
+            return _resolve(question, answers, job)
 
         def before_submit():
             nonlocal sent_at
@@ -714,7 +882,7 @@ def _run(config) -> int:
                 job["form_url"],
                 title=job["title"],
                 company=job["company"],
-                resolve=lambda question: _resolve(question, answers, job),
+                resolve=resolve,
                 resume=resume,
                 cover_letter=form_answers.cover_letter(answers, job),
                 before_submit=before_submit,
@@ -757,9 +925,12 @@ def _run(config) -> int:
         status, reason = _retry_write(
             lambda: _save_result(job_id, status, reason, unanswered)
         )
-        if sent:
+        if sent or asked:
             try:
-                _write_evidence(config, job_id, sent)
+                if asked:
+                    _write_private(_asked_path(config, job_id), asked)
+                if sent:
+                    _write_evidence(config, job_id, sent)
             except OSError as exc:
                 logging.error("auto_apply_evidence=failed error=%s", type(exc).__name__)
         if status == "confirmed":

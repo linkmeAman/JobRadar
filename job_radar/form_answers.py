@@ -1004,6 +1004,7 @@ def _rule(
 ) -> tuple[Any, str] | None:
     raw_label = re.sub(r"^\s*\d+\.\s*", "", question.label)
     label = _normalise(raw_label)
+    label = re.sub(r" (?:please )?select (?:one|all that apply)$", "", label)
     label = re.sub(
         r"^(?:please (?:provide|enter|share|indicate|fill out)(?: your)?|"
         r"what is your|what are your|your) ",
@@ -1380,7 +1381,8 @@ def _rule(
     else:
         source = ""
     prior = re.fullmatch(
-        r"have you (?:ever |previously )?(?:worked (?:at|for)|been employed by) (.+)",
+        r"have you (?:ever |previously )?(?:worked (?:at|for)|been employed by) "
+        r"(.+?)(?: before)?",
         label,
     )
     relatives = re.fullmatch(
