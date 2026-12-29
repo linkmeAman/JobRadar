@@ -220,8 +220,9 @@ It also checks for automatic applications every 30 seconds.
 For a concise restart and status checklist, see the [macOS service quick
 reference](macos-services.md).
 
-This Mac installation uses three per-user LaunchAgents. Versioned definitions
-live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
+macOS uses three per-user LaunchAgents. Versioned templates live under
+`deploy/macos/`; the installer fills their project and home placeholders and
+writes the definitions to `~/Library/LaunchAgents/`:
 
 | Label | Definition | Behavior |
 |---|---|---|
@@ -230,18 +231,22 @@ live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 | `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` Telegram command, job import, run watchdog, and enabled automatic-application worker. |
 
 The agents call repository wrapper scripts and write stdout/stderr under
-`data/`. Validate and install updated definitions with:
+`data/`. After creating `.venv` and `.env`, install or update all three with:
 
 ```bash
-for plist in deploy/macos/*.plist; do plutil -lint "$plist"; done
-cp deploy/macos/*.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.job-radar.application-worker.plist
+cd /path/to/JobRadar
+deploy/macos/install.sh
 ```
+
+The installer escapes machine paths, validates the rendered plists, writes each
+file atomically, and reloads all three services. To preview files without
+changing services, use `deploy/macos/install.sh --print /path/to/preview`.
+Never install the placeholder templates directly.
 
 When an update raises `SCHEMA_VERSION`, stop all three agents before changing the
 files (`launchctl bootout`), so no old process writes to the upgraded database.
 
-After updating code, force both agents to load it and trigger an immediate
+After updating code, force all three agents to load it and trigger an immediate
 scrape:
 
 ```bash

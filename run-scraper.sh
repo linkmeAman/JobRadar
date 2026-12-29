@@ -1,9 +1,6 @@
 #!/bin/bash
 # Wrapper to run Job Radar scraper with the project's virtual environment.
 
-cd /Users/tr/Documents/radar
-export HOME="/Users/tr"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")" || exit
 
-source /Users/tr/Documents/radar/.venv/bin/activate
-
-exec python -m job_radar.main
+exec .venv/bin/python -m job_radar.main

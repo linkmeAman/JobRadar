@@ -10,7 +10,7 @@ proved it. Update this file when you prove or disprove something.
 ## Five-minute start
 
 ```bash
-cd /Users/tr/Documents/radar
+cd /path/to/JobRadar
 .venv/bin/ruff check job_radar tests
 .venv/bin/python -m pytest -q                      # offline, safe to run
 .venv/bin/python -m job_radar.emailer              # sends one real test email
@@ -152,8 +152,8 @@ Measured whole runs: 71 s, 15 s CPU with every source due; 8 s, 0.9 s CPU,
 - JobSpy adds the running total to its LinkedIn offset, so one call for 30 results
   skips 20-29. `scraper._linkedin_slices` asks for 20 at a time.
 - Mock with `autospec=True`. A plain mock hid a call with missing arguments.
-- `.env` holds two `JOB_RADAR_RESUME_PATHS` lines. Renaming the PDF means
-  changing both.
+- Keep one `JOB_RADAR_RESUME_PATHS` entry in `.env`; update it when renaming
+  your resume PDF.
 - launchd does nothing while the Mac sleeps. Jobs posted meanwhile are found
   after waking because the search window grows, but later.
 - The email copy is not retried. Telegram is the delivery record.

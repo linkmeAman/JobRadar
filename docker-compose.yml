@@ -5,7 +5,7 @@ services:
     env_file:
       - .env
     environment:
-      JOB_RADAR_RESUME_PATHS: ${JOB_RADAR_RESUME_PATHS:-/app/resumes/Aman_Singh.pdf,/app/resumes/Aman_Singh_CV.pdf}
+      JOB_RADAR_RESUME_PATHS: ${JOB_RADAR_RESUME_PATHS:-/app/resumes/resume.pdf}
       JOB_RADAR_DOCUMENTS_PATH: ${JOB_RADAR_DOCUMENTS_PATH:-/app/data/documents}
       JOB_RADAR_IMPORTS_PATH: ${JOB_RADAR_IMPORTS_PATH:-/app/data/job-imports}
       JOB_RADAR_INTERVAL_SECONDS: ${JOB_RADAR_INTERVAL_SECONDS:-1800}
@@ -46,7 +46,7 @@ services:
     env_file:
       - .env
     environment:
-      JOB_RADAR_RESUME_PATHS: ${JOB_RADAR_RESUME_PATHS:-/app/resumes/Aman_Singh.pdf,/app/resumes/Aman_Singh_CV.pdf}
+      JOB_RADAR_RESUME_PATHS: ${JOB_RADAR_RESUME_PATHS:-/app/resumes/resume.pdf}
       JOB_RADAR_APPLICATION_POLL_SECONDS: ${JOB_RADAR_APPLICATION_POLL_SECONDS:-30}
     volumes:
       - ./data:/app/data
