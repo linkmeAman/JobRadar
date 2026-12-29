@@ -7,9 +7,24 @@ import sqlite3
 from pathlib import Path
 
 # Raise this with every schema or index change: current databases skip migrate().
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 _TABLES = {
+    "form_runs": """
+        CREATE TABLE IF NOT EXISTS form_runs (
+            job_id TEXT PRIMARY KEY,
+            system TEXT NOT NULL,
+            form_url TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN
+                ('filling','sending','confirmed','skipped','unsure','retry')),
+            reason TEXT NOT NULL DEFAULT '',
+            questions TEXT NOT NULL DEFAULT '[]',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            sent_at TEXT
+        )
+    """,
     "automations": """
         CREATE TABLE IF NOT EXISTS automations (
             automation_id TEXT PRIMARY KEY,

@@ -18,6 +18,37 @@ class StorageTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
+    def test_version_16_gains_form_runs_without_changing_jobs(self) -> None:
+        connection = storage.connect(self.database)
+        connection.execute("DROP TABLE form_runs")
+        connection.execute("DELETE FROM schema_version WHERE version=17")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_version VALUES(16,'legacy')"
+        )
+        connection.execute("INSERT INTO seen_jobs(job_id,title) VALUES('j1','API')")
+        connection.commit()
+        connection.close()
+
+        connection = storage.connect(self.database)
+        try:
+            self.assertEqual(connection.execute(
+                "SELECT job_id,title FROM seen_jobs"
+            ).fetchall(), [("j1", "API")])
+            self.assertEqual(connection.execute(
+                "SELECT MAX(version) FROM schema_version"
+            ).fetchone()[0], 17)
+            self.assertEqual({row[1] for row in connection.execute(
+                "PRAGMA table_info(form_runs)"
+            )}, {"job_id", "system", "form_url", "status", "reason", "questions",
+                "attempts", "created_at", "updated_at", "sent_at"})
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO form_runs(job_id,system,form_url,status,created_at,"
+                    "updated_at) VALUES('j1','greenhouse','url','unknown','now','now')"
+                )
+        finally:
+            connection.close()
+
     def test_migration_creates_versioned_schema_and_safe_pragmas(self) -> None:
         connection = storage.connect(self.database)
         try:
@@ -101,7 +132,7 @@ class StorageTests(unittest.TestCase):
             ).fetchall(), history_schema)
             self.assertEqual(connection.execute(
                 "SELECT MAX(version) FROM schema_version"
-            ).fetchone()[0], 16)
+            ).fetchone()[0], storage.SCHEMA_VERSION)
             storage.migrate(connection)
             self.assertEqual(connection.execute(
                 "SELECT * FROM application_queue"

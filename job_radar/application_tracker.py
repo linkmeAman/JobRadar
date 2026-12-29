@@ -431,6 +431,7 @@ def _command_reply(text: str) -> str | None:
                 "🤖 Job Radar commands\n"
                 "/today — show today's top jobs you have not decided on\n"
                 "/saved — show saved jobs\n"
+                "/autoapply [on|off] — automatic Greenhouse applications\n"
                 "/applied <id> — record an application\n"
                 "/contacted <id> — reset follow-up clock\n"
                 "/status <id> <status> — update hiring stage\n\n"
@@ -438,6 +439,22 @@ def _command_reply(text: str) -> str | None:
                 "Buttons on each job card prepare applications, save or skip "
                 "jobs, and record networking or applications."
             )
+        if command == "/autoapply":
+            from . import auto_apply
+            from .main import load_config
+
+            if len(parts) > 2 or (len(parts) == 2 and parts[1] not in {"on", "off"}):
+                return "Usage: /autoapply [on|off]"
+            config = load_config()
+            if len(parts) == 2:
+                auto_apply.turn(config, parts[1] == "on")
+            state = auto_apply.overview(config)
+            return "\n".join([
+                f"Auto apply: {'on' if state['on'] else 'off'}",
+                f"{len(state['runs'])} runs; {len(state['questions'])} questions",
+                "Needs attention: " + " ".join("; ".join(state["problems"]).split())
+                if state["problems"] else "Greenhouse only",
+            ])
         if command == "/today":
             from . import market
 

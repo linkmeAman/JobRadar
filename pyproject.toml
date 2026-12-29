@@ -9,6 +9,7 @@ description = "Resume-aligned job discovery, ranking, notification, and applicat
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+  "playwright>=1.52,<2",
   "numpy>=2.3",
   "pandas>=3.0",
   "PyYAML==6.0.3",
@@ -29,7 +30,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "playwright>=1.52,<2",
   "mypy>=1.17,<2",
   "pytest>=9,<10",
   "ruff>=0.12,<1",

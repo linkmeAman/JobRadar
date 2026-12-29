@@ -185,6 +185,16 @@ applications:
   reminder_interval_hours: 24
   max_reminders_per_message: 10
 
+auto_apply:
+  minimum_priority: 50
+  max_per_day: 10
+  max_age_days: 3
+  answers_path: "resumes/answers.yaml"
+  saved_answers_path: "resumes/saved-answers.json"
+  profile_path: "~/Library/Application Support/JobRadar/chrome"
+  evidence_path: "data/application-evidence"
+  headless: false
+
 semantic:
   # Optional second-stage scoring for borderline jobs. When enabled, only a
   # compact roles/skills profile and limited job text are sent to OpenAI.
