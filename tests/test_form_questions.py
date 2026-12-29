@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from http import HTTPStatus
 from unittest.mock import Mock
 
 import pytest
@@ -87,6 +88,15 @@ def test_rule_coverage_needs_a_known_job_country():
     ("Experience with Python", "experience with a skill", "general experience"),
     ("Total professional experience", "general experience", "experience with a skill"),
     ("Privacy policy: https://privacy.example.com", "consent", "links"),
+    ("Email Address", "name and contact", "location and relocation"),
+    ("Privacy notice", "consent", "notice period"),
+    ("Why do you want to join", "free text", "notice period"),
+    ("Notice period", "notice period", "free text"),
+    ("Are you serving notice?", "notice period", "free text"),
+    ("Notice buyout option available", "notice period", "free text"),
+    ("When can you join?", "notice period", "free text"),
+    ("Joining date", "notice period", "free text"),
+    ("Postal Address", "location and relocation", "free text"),
 ])
 def test_grouping_does_not_confuse_age_company_names_or_policy_urls(
     label, expected, excluded,
@@ -174,8 +184,15 @@ def test_existing_output_is_preserved_before_network(tmp_path):
     assert output.read_text() == "keep this"
 
 
+def test_missing_output_folder_is_rejected_before_collection(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "collect", lambda *args: pytest.fail("collection started"))
+    with pytest.raises(SystemExit) as exc:
+        tool.main(["--output", str(tmp_path / "missing" / "out.json")])
+    assert exc.value.code == 2
+
+
 def response(data, status=200):
-    result = Mock(status_code=status, headers={})
+    result = Mock(status_code=status, headers={}, reason=HTTPStatus(status).phrase)
     result.content = json.dumps(data).encode()
     result.json.return_value = data
     if status >= 400:
@@ -221,31 +238,105 @@ def test_collection_reuses_ats_filters_limits_and_paces(tmp_path, monkeypatch):
     assert all(call[1]["timeout"] == 10 for call in calls)
     assert all(call[1]["allow_redirects"] is False for call in calls)
     assert all("FormQuestions" in call[2] for call in calls)
-    assert sleeps == [0.2]
+    assert sleeps == [1]
     assert "collected_on" in rows[0]
 
 
+@pytest.mark.parametrize("status", [401, 403, 429])
+@pytest.mark.parametrize("retry_after", [None, "120"])
 @pytest.mark.parametrize("at_detail", [False, True])
-def test_429_stops_even_when_ats_helper_wraps_error(
-    tmp_path, monkeypatch, at_detail,
+def test_refusals_stop_print_reason_and_save_previous_forms(
+    tmp_path, monkeypatch, capsys, at_detail, status, retry_after,
 ):
     install_boards(tmp_path, monkeypatch, [
+        ["greenhouse", "first", "First"],
         ["greenhouse", "example", None],
         ["greenhouse", "later", "Later"],
     ])
-    replies = [response({}, 429)]
+    board = {"jobs": [{
+        "id": 1, "title": "Engineer", "location": {"name": "Canada"},
+    }]}
+    form = {"questions": [question("Email")]}
+    refusal = response({}, status)
+    if retry_after is not None:
+        refusal.headers["Retry-After"] = retry_after
+    replies = [response(board), response(form)]
     if at_detail:
-        replies.insert(0, response({"jobs": [{
-            "id": 1, "title": "Engineer", "location": {"name": "Canada"},
-        }]}))
+        replies.append(response(board))
+    replies.append(refusal)
     get = Mock(side_effect=replies)
     monkeypatch.setattr(requests.Session, "get", get)
     monkeypatch.setattr(tool.time, "sleep", lambda _: None)
-    rows, counts = tool.collect(re.compile("."), re.compile("."), 2)
-    assert rows == []
-    assert counts["boards tried"] == 1
-    assert counts["stopped on 429"] == 1
+    output = tmp_path / "forms.json"
+    assert tool.main(["--output", str(output)]) == 1
+    rows = json.loads(output.read_text())
+    assert len(rows) == 1
+    assert rows[0]["questions"] == form["questions"]
+    printed = capsys.readouterr().out
+    assert f"HTTP {status}" in printed
+    assert HTTPStatus(status).phrase in printed
+    assert "boards tried: 2" in printed
+    assert f"stopped on {status}: 1" in printed
+    if retry_after is None:
+        assert "Retry-After" not in printed
+    else:
+        assert f"Retry-After: {retry_after}" in printed
     assert get.call_count == len(replies)
+
+
+@pytest.mark.parametrize("at_detail", [False, True])
+def test_missing_boards_are_not_failures_but_missing_forms_are(
+    tmp_path, monkeypatch, capsys, at_detail,
+):
+    install_boards(tmp_path, monkeypatch, [
+        ["greenhouse", "gone", "Gone"], ["greenhouse", "example", "Example"],
+    ])
+    board = {"jobs": [{
+        "id": 1, "title": "Engineer", "location": {"name": "Canada"},
+    }]}
+    replies = [response({}, 404), response(board), response({"questions": []})]
+    if at_detail:
+        replies.insert(0, response(board))
+    get = Mock(side_effect=replies)
+    monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.setattr(tool.time, "sleep", lambda _: None)
+    output = tmp_path / "forms.json"
+    assert tool.main(["--output", str(output)]) == int(at_detail)
+    assert len(json.loads(output.read_text())) == 1
+    printed = capsys.readouterr().out
+    if at_detail:
+        assert "failed boards or forms: 1" in printed
+        assert "boards not found" not in printed
+    else:
+        assert "boards not found: 1" in printed
+        assert "failed boards or forms" not in printed
+    assert get.call_count == len(replies)
+
+
+@pytest.mark.parametrize("shape", ["null values", "null options", "missing options"])
+def test_null_options_keep_the_form_and_summarise(tmp_path, monkeypatch, shape):
+    item = question("First Name", True)
+    if shape == "null values":
+        item["fields"][0]["values"] = None
+    else:
+        del item["fields"]
+        item.update(id=1, type="input_text")
+        if shape == "null options":
+            item["answer_options"] = None
+    install_boards(tmp_path, monkeypatch, [["greenhouse", "example", "Example"]])
+    get = Mock(side_effect=[
+        response({"jobs": [{
+            "id": 1, "title": "Engineer", "location": {"name": "Canada"},
+        }]}),
+        response({"questions": [item]}),
+    ])
+    monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.setattr(tool.time, "sleep", lambda _: None)
+    rows, counts = tool.collect(re.compile("."), re.compile("."), 1)
+    assert len(rows) == 1
+    assert counts == {"boards tried": 1}
+    assert tool.summarise(rows, Answers({}, {}))["name and contact"]["questions"] == 1
+    assert list(tool.questions(rows[0]))[0][1][0].options == ()
 
 
 def test_collector_keeps_successes_after_bad_boards_and_deduplicates_employers(
@@ -269,8 +360,9 @@ def test_collector_keeps_successes_after_bad_boards_and_deduplicates_employers(
     assert counts["failed boards or forms"] == 2
 
 
-def test_session_refuses_redirects_and_further_requests_after_429(monkeypatch):
-    get = Mock(side_effect=[response({}, 302), response({}, 429)])
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_session_refuses_redirects_and_further_requests_after_stop(monkeypatch, status):
+    get = Mock(side_effect=[response({}, 302), response({}, status)])
     monkeypatch.setattr(requests.Session, "get", get)
     monkeypatch.setattr(tool.time, "sleep", lambda _: None)
     with tool.PoliteSession() as session:
@@ -278,6 +370,6 @@ def test_session_refuses_redirects_and_further_requests_after_429(monkeypatch):
             session.get("https://example.com")
         with pytest.raises(requests.HTTPError):
             session.get("https://example.com")
-        with pytest.raises(RuntimeError, match="429"):
+        with pytest.raises(RuntimeError, match=str(status)):
             session.get("https://example.com")
     assert get.call_count == 2

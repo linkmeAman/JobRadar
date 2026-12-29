@@ -34,7 +34,9 @@ GROUPS = {
         r"right to work|work (?:permit|permission|eligib)\w*)\b"
     ),
     "notice period": (
-        r"\b(notice|join|joining|start date|availability|available to start)\b"
+        r"\b(notice period|notice buyout|serving notice|joining date|date of joining|"
+        r"start date|availability|available to start|"
+        r"(?:when|how soon)\b[^?]*\b(?:join|start))\b"
     ),
     "salary": r"\b(salary|salaries|ctc|lpa|compensation|remuneration|pay|wages?)\b",
     "location and relocation": (
@@ -72,21 +74,26 @@ class PoliteSession(requests.Session):
         super().__init__()
         self.headers["User-Agent"] = "JobRadar-FormQuestions/1.0 (public form research)"
         self.last_finished = None
-        self.rate_limited = False
+        self.last_status = None
 
     def get(self, url, **kwargs):
-        if self.rate_limited:
-            raise RuntimeError("Stopped after HTTP 429.")
+        if self.last_status in (401, 403, 429):
+            raise RuntimeError(f"Stopped after HTTP {self.last_status}.")
         if self.last_finished is not None:
-            time.sleep(max(0, 0.2 - (time.monotonic() - self.last_finished)))
+            time.sleep(max(0, 1 - (time.monotonic() - self.last_finished)))
         try:
             response = super().get(
                 url, **{**kwargs, "timeout": 10, "allow_redirects": False}
             )
-            self.rate_limited = response.status_code == 429
+            self.last_status = response.status_code
+            if self.last_status in (401, 403, 429):
+                print(f"Stopped on HTTP {self.last_status}: {response.reason}")
+                if "Retry-After" in response.headers:
+                    print(f"Retry-After: {response.headers['Retry-After']}")
             if 300 <= response.status_code < 400:
                 raise ValueError("Redirect refused.")
-            response.raise_for_status()
+            if self.last_status != 404:
+                response.raise_for_status()
             return response
         finally:
             self.last_finished = time.monotonic()
@@ -104,6 +111,9 @@ def collect(place: re.Pattern, title: re.Pattern, limit: int) -> tuple[list, Cou
             counts["boards tried"] += 1
             try:
                 jobs = fetch_greenhouse(slug, session, timeout=10, max_age_days=365000)
+                if session.last_status == 404:
+                    counts["boards not found"] += 1
+                    continue
                 job = next(
                     (job for job in jobs if title.search(job["title"])
                      and place.search(job.get("location") or "")),
@@ -128,8 +138,8 @@ def collect(place: re.Pattern, title: re.Pattern, limit: int) -> tuple[list, Cou
             except (requests.RequestException, RuntimeError, ValueError, KeyError,
                     TypeError, AttributeError):
                 counts["failed boards or forms"] += 1
-            if session.rate_limited:
-                counts["stopped on 429"] = 1
+            if session.last_status in (401, 403, 429):
+                counts[f"stopped on {session.last_status}"] = 1
                 break
             if len(rows) >= limit:
                 break
@@ -160,14 +170,14 @@ def questions(row: dict):
             fields = item.get("fields")
             if fields is None:
                 fields = [{"name": str(item["id"]), "type": item["type"],
-                           "values": item["answer_options"]}]
+                           "values": item.get("answer_options")}]
             if not isinstance(fields, list) or not fields:
                 raise ValueError("Each question needs fields.")
             visible = []
             for field in fields:
                 if field["type"] == "input_hidden":
                     continue
-                options = tuple(option["label"] for option in field.get("values", []))
+                options = tuple(option["label"] for option in field.get("values") or [])
                 if not all(isinstance(option, str) for option in options):
                     raise ValueError("Option labels must be text.")
                 visible.append(Question(
@@ -180,6 +190,7 @@ def questions(row: dict):
 
 def groups(voluntary: bool, fields: list[Question]) -> set[str]:
     label = re.sub(r"https?://\S+", "", fields[0].label)
+    label = re.sub(r"\b(e-?mail)\s+address\b", r"\1", label, flags=re.I)
     result = {
         group for group, pattern in GROUPS.items()
         if pattern and re.search(pattern, label, re.I)
@@ -268,6 +279,8 @@ def main(argv=None) -> int:
         parser.error("Invalid --place or --title regular expression.")
     if args.output and args.output.exists():
         parser.error("Output already exists; choose a new file.")
+    if args.output and not args.output.parent.is_dir():
+        parser.error("Output folder does not exist; choose an existing folder.")
     try:
         # An empty saved-answer path keeps this check limited to the given YAML.
         with tempfile.TemporaryDirectory() as folder:

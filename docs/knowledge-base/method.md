@@ -6,12 +6,12 @@ allowances. Read [sources](../sources.md), [automatic applications](../auto-appl
 [market research](../market-research.md), and [developer notes](../developer-notes.md)
 before changing collection or submission.
 
-For every online step, use one request at a time and wait at least two seconds
+For every online step, use one request at a time and wait at least 1 second
 between requests to the same host. Use a slower published limit when needed.
-Cache pages. Stop that host on HTTP 429, record `Retry-After`, and wait for at
-least that long. If it is absent, stop for the session. Stop on a challenge or
-access refusal. Do not submit applications during research. Local steps need
-no network traffic.
+Cache pages. Stop collection for the session on HTTP 401, 403 or 429 and record
+the reason and any `Retry-After` header. Wait at least that long before any
+later session. Stop on a challenge or access refusal. Do not submit applications
+during research. Local steps need no network traffic.
 
 ## 1. List employers from your matched jobs
 
@@ -162,8 +162,9 @@ and docs/developer-notes.md first. Own only [named files or read-only scope].
 Open official sources before citing. Date each claim [check date].
 Separate public reads, candidate accounts, bot checks, automation terms,
 and current code support. Write "not found" for unconfirmed claims.
-One request at a time; wait at least two seconds per host or longer if
-required. Stop on 429, refusal, or a challenge. Record Retry-After.
+One request at a time; wait at least 1 second per host or longer if
+required. Stop on 401, 403, 429, refusal, or a challenge. Record the reason
+and any Retry-After.
 Do not log in, submit, send messages, or change running services.
 Do not use personal data or propose challenge bypasses or job-site bots.
 Return claims, direct URLs, measurements with sample sizes, and unknowns.

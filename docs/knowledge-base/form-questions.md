@@ -25,7 +25,7 @@ Source: [group rules](../../tools/form_questions.py), 30 December 2026.
 | Name and contact | 99 | 100.0% | 99 | `legal_first_name`, `legal_last_name`, `preferred_name`, `email`, `phone` |
 | Links: profiles and websites | 82 | 82.8% | 34 | `linkedin`, `github`, `portfolio` |
 | Work permission and sponsorship | 41 | 41.4% | 40 | `work_authorized_countries`, `citizenship` |
-| Notice period and start date | 45 | 45.5% | 42 | `notice_period_days`, `shorten_notice`, `serving_notice_period`, `last_working_day` |
+| Notice period and start date | 40 | 40.4% | 36 | `notice_period_days`, `shorten_notice`, `serving_notice_period`, `last_working_day` |
 | Salary: current or expected | 46 | 46.5% | 42 | `current_ctc`, `share_current_ctc`, `expected_ctc`, `expected_usd` |
 | Location, relocation and office work | 87 | 87.9% | 86 | `city`, `state`, `country`, `address_line`, `postal_code`, `accepted_cities`, `relocate`, `office_days` |
 | Experience with a skill | 27 | 27.3% | 26 | `skill_years` |
@@ -35,7 +35,7 @@ Source: [group rules](../../tools/form_questions.py), 30 December 2026.
 | Voluntary and demographic questions | 26 | 26.3% | 5 | `demographic` for a supported decline option only |
 | Free text: longer answers or unclassified text | 46 | 46.5% | 40 | No general key; write an explicit answer |
 | Attachments: resume or letter fields | 99 | 100.0% | 83 | `resume_path`, `cover_letter`, `cover_letters`; uploads are not checked here |
-| Other: remaining questions | 49 | 49.5% | 48 | Depends on wording; examples include `current_company`, `degree`, `college`, `over_18` |
+| Other: remaining questions | 50 | 50.5% | 49 | Depends on wording; examples include `current_company`, `degree`, `college`, `over_18` |
 
 All table counts use the saved file and [script](../../tools/form_questions.py),
 30 December 2026. Key mappings describe possible rules, not coverage of every
@@ -71,9 +71,12 @@ uses the shipped Greenhouse boards in list order and takes the first matching
 job per employer. Place and title patterns ignore case; `--limit` counts saved
 forms. Change the country and role patterns below. `--input` reads all saved
 forms offline; place, title and limit apply only to live collection. Outputs
-must be new files. Live requests run one at a time, with a 10 second timeout
-and at least 0.2 seconds after each response. HTTP 429 stops collection; partial
-results are saved, and failures give a nonzero exit status. Source:
+must be new files in existing folders, checked before collection. Live requests
+run one at a time, with a 10 second timeout and at least 1 second after each
+response. HTTP 401, 403 and 429 stop collection and print the reason and any
+`Retry-After` header; partial results are saved. Missing boards (HTTP 404) count
+as "boards not found" and do not cause a nonzero exit status. Other failures do.
+Source:
 [command](../../tools/form_questions.py), 30 December 2026.
 
 ```bash
