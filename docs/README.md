@@ -6,6 +6,8 @@ overview; these documents explain the contracts behind it.
 
 ## Documentation map
 
+- [Knowledge base](knowledge-base/README.md): application systems, form
+  questions, and a method for researching your own country and role.
 - [Dashboard photos](screens.md): the main pages, phone views, and demo setup.
 - [Developer notes](developer-notes.md): start here before changing code:
   decisions with evidence, known blocked sources, traps, and the backlog.
