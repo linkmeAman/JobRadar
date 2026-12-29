@@ -141,6 +141,8 @@ def _resolve(question, answers, job):
 
 
 def _answer_job(row) -> dict:
+    from . import form_answers
+
     job = dict(row)
     for key in ("company", "title", "country", "city", "site"):
         job[key] = str(job.get(key) or "")
@@ -153,13 +155,7 @@ def _answer_job(row) -> dict:
         places = (
             *matcher._COUNTRY_ALIASES["india"],
             *(
-                "andhra pradesh|arunachal pradesh|assam|bihar|chhattisgarh|goa|"
-                "gujarat|haryana|himachal pradesh|jharkhand|karnataka|kerala|"
-                "madhya pradesh|maharashtra|manipur|meghalaya|mizoram|nagaland|"
-                "odisha|punjab|rajasthan|sikkim|tamil nadu|telangana|tripura|"
-                "uttar pradesh|uttarakhand|west bengal|andaman and nicobar islands|"
-                "chandigarh|dadra and nagar haveli and daman and diu|delhi|"
-                "jammu and kashmir|ladakh|lakshadweep|puducherry|new delhi|"
+                form_answers.INDIAN_STATES + "|new delhi|"
                 "remote|hybrid|on-site|onsite|on site|and|or"
             ).split("|"),
         )
@@ -247,7 +243,7 @@ def overview(config) -> dict:
                 continue
             if answers is not None and form_answers.answer(question, answers, job):
                 continue
-            identity = form_answers.question_id(question)
+            identity = form_answers.question_id(question, job["country"])
             if identity in counted:
                 continue
             counted.add(identity)
@@ -273,14 +269,20 @@ def overview(config) -> dict:
 def save_answer(config, question_id: str, value) -> None:
     from . import form_answers
 
-    rows = _read_runs("SELECT questions FROM form_runs WHERE status='skipped'")
-    for (raw,) in rows:
-        for question in _questions(raw):
-            if form_answers.question_id(question) == question_id:
+    rows = _read_runs(
+        "SELECT f.questions,m.company,m.title,m.country,m.city,m.site "
+        "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
+        "WHERE f.status='skipped'"
+    )
+    for row in rows:
+        job = _answer_job(row)
+        for question in _questions(row["questions"]):
+            if form_answers.question_id(question, job["country"]) == question_id:
                 form_answers.remember(
                     _path(config, "saved_answers_path", "resumes/saved-answers.json"),
                     question,
                     value,
+                    country=job["country"],
                 )
                 return
     raise ValueError("unknown question id")
@@ -764,7 +766,10 @@ def _run(config) -> int:
                 _retry_write(lambda: _mark_applied(job_id))
             except Exception as exc:
                 logging.error("auto_apply_tracking=failed error=%s", type(exc).__name__)
-        new = {form_answers.question_id(question) for question in unanswered} - known
+        new = {
+            form_answers.question_id(question, job["country"])
+            for question in unanswered
+        } - known
         stopped = _retry_write(lambda: _stop_if_unsure(config))
         _notify(job, status, reason, len(new), stopped=stopped)
         completed += 1

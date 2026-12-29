@@ -1,4 +1,6 @@
 # Copy to resumes/answers.yaml; blanks remain unknown and block unattended use.
+# Dashboard work-permission answers apply only to the asking job's known country.
+# Older work-permission answers without a country must be saved again.
 legal_first_name:
 legal_last_name:
 preferred_name:
@@ -14,18 +16,18 @@ current_company:
 current_title:
 current_start: # YYYY-MM-DD
 total_years:
-notice_period_days: # Weeks must convert exactly; calendar months need a saved answer.
+notice_period_days: # Bands need units; exact weeks only; months need a saved answer.
 shorten_notice: # yes or no
 serving_notice_period: # Optional yes or no; never inferred from notice length.
 last_working_day: # Optional YYYY-MM-DD; start date is the following day.
 current_ctc: # INR per year, a number (not lakhs); unqualified salary is unknown.
 share_current_ctc: # yes or no; no prevents sharing even saved salary answers.
-expected_ctc: # INR per year, a number (not lakhs).
-expected_usd: # USD per year, a number.
+expected_ctc: # INR per year, a number (not lakhs); unlabelled small bands are unknown.
+expected_usd: # USD per year, a number; conflicting option currencies are unknown.
 citizenship:
 work_authorized_countries: [] # Countries needing no sponsorship, now or later.
 accepted_cities: [] # City aliases match; Delhi/NCR is not the same as Delhi.
-relocate: # yes or no
+relocate: # yes or no; yes also requires the job city to be in accepted_cities.
 over_18: # Required yes or no; age eligibility is never inferred.
 office_days: # Maximum days per week, 0 to 7.
 degree:
