@@ -34,6 +34,7 @@ from . import (
 
 _SWITCH = "auto_apply_on"
 _RETRIES_EXHAUSTED = "could not be completed twice"
+_DATABASE_BUSY = 75
 _child: subprocess.Popen | None = None
 _paused_until: datetime | None = None
 _starting = threading.Lock()
@@ -207,7 +208,8 @@ def overview(config) -> dict:
     )
     rows = _read_runs(
         "SELECT f.*,m.title,m.company,m.country,m.city,m.site,"
-        "COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)) "
+        "MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),"
+        "julianday(m.first_seen_at)) "
         "BETWEEN julianday(?) "
         "AND julianday(?) AS in_age "
         "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
@@ -335,7 +337,8 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
                WHERE m.matched=1 AND m.country_eligible=1
                  AND m.site='ats:greenhouse' AND m.action_priority>=?
                  AND m.description_complete=1 AND trim(m.description)!=''
-                 AND COALESCE(julianday(m.date_posted),julianday(m.first_seen_at))
+                 AND MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),
+                         julianday(m.first_seen_at))
                      BETWEEN julianday(?) AND julianday(?)
                  AND f.sent_at IS NULL
                  AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.job_id=m.job_id)
@@ -369,6 +372,29 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
                WHERE julianday(d.at)>=julianday(?)""",
             (recent,),
         ).fetchall()
+        sent_urls = connection.execute(
+            """SELECT job_id,form_url FROM form_runs
+               WHERE sent_at IS NOT NULL OR status='unsure'
+               UNION ALL
+               SELECT a.job_id,m.job_url FROM applications a
+               JOIN market_jobs m USING(job_id) WHERE a.status!='planned'
+               UNION ALL
+               SELECT a.job_id,json_extract(
+                 CASE WHEN json_valid(s.notification_payload)
+                   THEN s.notification_payload ELSE '{}' END,'$.job_url')
+               FROM applications a JOIN seen_jobs s USING(job_id)
+               WHERE a.status!='planned'"""
+        ).fetchall()
+    postings: dict[str, set[str]] = {}
+    for identity, url in sent_urls:
+        if not isinstance(url, str):
+            continue
+        try:
+            number = greenhouse_form._job_id(url)
+        except ValueError:
+            continue
+        if number:
+            postings.setdefault(number, set()).add(identity)
     openings: dict[tuple, set[str]] = {}
     for item in duplicates:
         if opening := _opening(item["company"], item["title"]):
@@ -416,6 +442,8 @@ def _due(config, now=None, *, filling_job=None, visited=()) -> list[dict]:
         board = next(iter(slugs)) if len(slugs) == 1 else None
         url = greenhouse_form.form_url(job["job_url"] or "", board)
         if not url:
+            continue
+        if postings.get(greenhouse_form._job_id(url), set()) - {job["job_id"]}:
             continue
         job["form_url"] = url
         result.append(job)
@@ -638,12 +666,12 @@ def _run(config) -> int:
 
         def before_submit():
             nonlocal sent_at
-            if not any(
-                item["job_id"] == job_id for item in _due(config, filling_job=job_id)
-            ):
-                raise greenhouse_form.Skip("Job is no longer eligible")
             with closing(_connect()) as connection, connection:
                 connection.execute("BEGIN IMMEDIATE")
+                if not any(
+                    item["job_id"] == job_id for item in _due(config, filling_job=job_id)
+                ):
+                    raise greenhouse_form.Skip("Job is no longer eligible")
                 switch = connection.execute(
                     "SELECT value FROM runtime_state WHERE key=?", (_SWITCH,)
                 ).fetchone()
@@ -660,7 +688,7 @@ def _run(config) -> int:
             sent_at = gate_time
 
         try:
-            explicit = getattr(answers, "resume_path", None)
+            explicit = answers.resume_path
             resume = (
                 Path(explicit).expanduser()
                 if explicit
@@ -751,7 +779,7 @@ def maybe_start(config) -> None:
                 if code is None:
                     return
                 _child = None
-                if code != 0:
+                if code not in {0, _DATABASE_BUSY}:
                     _paused_until = _now() + timedelta(minutes=30)
             if _paused_until is not None and _now() < _paused_until:
                 return
@@ -782,6 +810,8 @@ def maybe_start(config) -> None:
             _alert_answers()
         except ImportError:
             _cannot_start_chrome()
+        except sqlite3.OperationalError as exc:
+            logging.error("auto_apply_start=failed error=%s", type(exc).__name__)
         except Exception as exc:
             _paused_until = _now() + timedelta(minutes=30)
             logging.error("auto_apply_start=failed error=%s", type(exc).__name__)
@@ -805,7 +835,9 @@ def main() -> None:
         run(load_config())
     except Exception as exc:
         logging.error("auto_apply=failed error=%s", type(exc).__name__)
-        raise SystemExit(1) from None
+        raise SystemExit(
+            _DATABASE_BUSY if isinstance(exc, sqlite3.OperationalError) else 1
+        ) from None
 
 
 if __name__ == "__main__":

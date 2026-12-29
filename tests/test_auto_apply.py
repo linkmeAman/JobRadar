@@ -15,7 +15,8 @@ import pytest
 
 import job_radar
 from job_radar import auto_apply, dedupe
-from job_radar.form_answers import Answer, Question
+from job_radar.form_answers import Answer, Answers, Question
+from job_radar.greenhouse_form import _job_id, form_url
 
 NOW = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
 
@@ -34,10 +35,7 @@ def lane(tmp_path, monkeypatch):
     answers.Question = Question
     answers.AnswersError = type("AnswersError", (ValueError,), {})
     answers.load = Mock(
-        return_value=SimpleNamespace(
-            never_apply=(),
-            resume_path=resume,
-        )
+        return_value=Answers({"resume_path": str(resume)}, {})
     )
     answers.problems = Mock(return_value=[])
     answers.blocked = Mock(return_value=None)
@@ -48,6 +46,7 @@ def lane(tmp_path, monkeypatch):
     form = ModuleType("job_radar.greenhouse_form")
     form.Skip = Skip
     form.BrowserUnavailable = type("BrowserUnavailable", (RuntimeError,), {})
+    form._job_id = _job_id
     form.form_url = Mock(
         side_effect=lambda url, board: (
             url
@@ -211,7 +210,9 @@ def test_due_respects_other_owner_exclusions(lane, hide):
     elif hide == "application":
         auto_apply.application_tracker.mark_applied("aaaaaa")
     else:
-        lane.answers.load.return_value.never_apply = ("Example Labs",)
+        lane.answers.load.return_value = Answers(
+            {"never_apply": ["Example Labs"]}, {}
+        )
     assert auto_apply.due(lane.config) == []
 
 
@@ -444,7 +445,7 @@ def test_unconfirmed_result_without_gate_cannot_record_application(lane):
 def test_resume_fallback_and_single_instance(lane, monkeypatch):
     job()
     auto_apply.turn(lane.config, True)
-    lane.answers.load.return_value.resume_path = None
+    lane.answers.load.return_value = Answers({}, {})
     paths = Mock(return_value=[str(lane.resume)])
     monkeypatch.setattr(auto_apply.document_library, "resume_paths", paths)
     lane.form.apply.return_value = result("skipped")
@@ -660,6 +661,84 @@ def test_recent_application_matches_normalized_opening(lane, days, expected):
     query("UPDATE job_feedback SET updated_at=?",
           ((NOW - timedelta(days=days)).isoformat(),))
     assert bool(auto_apply.due(lane.config)) is expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://boards.greenhouse.io/ex/jobs/123",
+        "https://job-boards.greenhouse.io/ex/jobs/123",
+        "https://boards.greenhouse.io/embed/job_app?for=ex&token=123",
+        "https://careers.example.com/jobs?gh_jid=123",
+    ],
+)
+@pytest.mark.parametrize(
+    "history,blocked",
+    [("sent", True), ("unsure", True), ("application", True),
+     ("snapshot", True), ("planned", False), ("unsent", False)],
+)
+def test_posting_number_prevents_resend_forever(
+    lane, monkeypatch, url, history, blocked
+):
+    monkeypatch.setattr(auto_apply, "_boards", lambda: {"example labs": {"ex"}})
+    lane.form.form_url.side_effect = form_url
+    job(job_url=url)
+    at = NOW - timedelta(days=60)
+    job("bbbbbb", title="Different title", first_seen_at=at.isoformat(),
+        job_url="https://job-boards.greenhouse.io/ex/jobs/123")
+    if history in {"sent", "unsure", "unsent"}:
+        form_run("bbbbbb", "unsure" if history == "unsure" else "skipped", at=at)
+        query("UPDATE form_runs SET form_url=?,sent_at=? WHERE job_id='bbbbbb'",
+              ("https://boards.greenhouse.io/embed/job_app?token=123",
+               at.isoformat() if history == "sent" else None))
+        query("DELETE FROM market_jobs WHERE job_id='bbbbbb'")
+    else:
+        auto_apply.application_tracker.mark_applied("bbbbbb", now=at)
+        query("UPDATE job_feedback SET updated_at=?", (at.isoformat(),))
+        if history == "planned":
+            query("UPDATE applications SET status='planned'")
+        elif history == "snapshot":
+            query("UPDATE seen_jobs SET notification_payload=? WHERE job_id='bbbbbb'",
+                  (json.dumps({"job_url": "https://example.com/?gh_jid=123"}),))
+            query("DELETE FROM market_jobs WHERE job_id='bbbbbb'")
+    assert bool(auto_apply.due(lane.config)) is not blocked
+
+
+@pytest.mark.parametrize("already_applied", [False, True])
+def test_submit_eligibility_check_holds_write_lock(lane, monkeypatch, already_applied):
+    job()
+    auto_apply.turn(lane.config, True)
+    due = auto_apply._due
+    competing_writes = []
+    clicked = []
+
+    def check(*args, **kwargs):
+        rows = due(*args, **kwargs)
+        if kwargs.get("filling_job"):
+            with sqlite3.connect(dedupe.DATABASE_PATH, timeout=0) as writer:
+                try:
+                    writer.execute("UPDATE runtime_state SET value=value")
+                except sqlite3.OperationalError:
+                    competing_writes.append("locked")
+                else:
+                    competing_writes.append("wrote")
+        return rows
+
+    def apply(url, **kwargs):
+        if already_applied:
+            auto_apply.application_tracker.mark_applied("aaaaaa", now=NOW)
+        kwargs["before_submit"]()
+        clicked.append(True)
+        return result()
+
+    monkeypatch.setattr(auto_apply, "_due", check)
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    assert competing_writes == ["locked"]
+    assert bool(clicked) is not already_applied
+    assert query("SELECT status,sent_at FROM form_runs") == [
+        ("skipped", None) if already_applied else ("confirmed", NOW.isoformat())
+    ]
 
 
 def test_reenable_ignores_old_unsure_results(lane, monkeypatch):
@@ -883,19 +962,24 @@ def test_bad_answers_alert_once_a_day_without_poll_log(
     popen.assert_not_called()
 
 
-def test_child_entrypoint_logs_error_type_without_answers(lane, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "failure,code", [(RuntimeError, 1), (sqlite3.OperationalError, 75)]
+)
+def test_child_entrypoint_logs_error_type_without_answers(
+    lane, monkeypatch, caplog, failure, code
+):
     from job_radar import environment
     from job_radar import main as entrypoint
 
     monkeypatch.setattr(environment, "load_env_file", Mock())
     monkeypatch.setattr(entrypoint, "load_config", lambda: lane.config)
     monkeypatch.setattr(
-        auto_apply, "run", Mock(side_effect=RuntimeError("asha@example.com"))
+        auto_apply, "run", Mock(side_effect=failure("asha@example.com"))
     )
     with pytest.raises(SystemExit) as error:
         auto_apply.main()
-    assert error.value.code != 0
-    assert "RuntimeError" in caplog.text
+    assert error.value.code == code
+    assert failure.__name__ in caplog.text
     assert "asha@example.com" not in caplog.text
 
 
@@ -970,12 +1054,17 @@ def test_due_rechecks_current_company_rules(lane, matching, expected):
 @pytest.mark.parametrize(
     "posted,seen_days,expected",
     [(4, 0, False), (3, 0, True), (None, 4, False), (None, 0, True),
-     (0, 4, True)],
+     (0, 4, False), (0, 3, True), ("invalid", 4, False),
+     ("invalid", 0, True)],
 )
-def test_due_uses_posted_age_before_discovery_age(lane, posted, seen_days, expected):
+def test_age_uses_earlier_posted_or_discovery_date(lane, posted, seen_days, expected):
     job(date_posted=(NOW - timedelta(days=posted)).isoformat()
-        if posted is not None else None,
+        if isinstance(posted, int) else posted,
         first_seen_at=(NOW - timedelta(days=seen_days)).isoformat())
+    question = Question("notice", "Notice period", "text", True)
+    form_run("aaaaaa", "skipped", questions=(question,))
+    assert bool(auto_apply.overview(lane.config)["questions"]) is expected
+    lane.answers.answer.return_value = Answer("30 days", "saved")
     assert bool(auto_apply.due(lane.config)) is expected
 
 
@@ -1131,6 +1220,9 @@ def test_worker_starts_recovery_for_untracked_or_exhausted_result(
     auto_apply.maybe_start(lane.config)
     thread.call_args.kwargs["target"]()
     popen.assert_called_once()
+    assert auto_apply.run(lane.config) == 0
+    assert bool(query("SELECT 1 FROM applications")) is (status == "confirmed")
+    lane.form.apply.assert_not_called()
 
 
 def test_chrome_start_failure_keeps_attempt_and_stops_run(lane, monkeypatch):
@@ -1202,6 +1294,33 @@ def test_child_error_pauses_start_for_thirty_minutes(lane, monkeypatch):
         auto_apply.maybe_start(lane.config)
         thread.call_args.kwargs["target"]()
         assert popen.call_count == int(minutes == 30)
+
+
+@pytest.mark.parametrize("where", ["poll", "child"])
+def test_database_lock_retries_at_next_worker_check(lane, monkeypatch, where, caplog):
+    job()
+    auto_apply.turn(lane.config, True)
+    if where == "child":
+        monkeypatch.setattr(auto_apply, "_child", Mock(poll=Mock(return_value=75)))
+    else:
+        on = auto_apply._on
+        monkeypatch.setattr(auto_apply, "_on", Mock(side_effect=[
+            sqlite3.OperationalError("asha@example.com"), on(),
+        ]))
+    thread = Mock()
+    monkeypatch.setattr(auto_apply.threading, "Thread", thread)
+    popen = Mock()
+    popen.return_value.poll.return_value = None
+    monkeypatch.setattr(auto_apply.subprocess, "Popen", popen)
+    for seconds in [0, 30]:
+        monkeypatch.setattr(auto_apply, "_now", lambda: NOW + timedelta(seconds=seconds))
+        auto_apply.maybe_start(lane.config)
+        thread.call_args.kwargs["target"]()
+        assert auto_apply._paused_until is None
+    popen.assert_called_once()
+    assert "asha@example.com" not in caplog.text
+    if where == "poll":
+        assert "OperationalError" in caplog.text
 
 
 @pytest.mark.parametrize("missing", [False, True])
