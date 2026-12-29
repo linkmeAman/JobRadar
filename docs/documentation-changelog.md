@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Dashboard photos
+
+- Added a short README gallery and [all dashboard photos](screens.md), grouped
+  by task, with phone views and commands to make the demo again.
+- Marked the flow image as a Google Stitch design and the dashboard photos as
+  invented demo data.
+
 ## 2026-12-30 — Find employers' own boards
 
 - Documented [employer board discovery](sources.md#employer-boards): ordered
