@@ -143,8 +143,8 @@ def _answer_job(row) -> dict:
 
 
 def _evidence_path(config, job_id: str) -> Path:
-    name = hashlib.sha256(job_id.encode()).hexdigest() + ".json"
-    return _path(config, "evidence_path", "data/application-evidence") / name
+    root = _path(config, "evidence_path", "data/application-evidence")
+    return root / hashlib.sha256(job_id.encode()).hexdigest() / "sent.json"
 
 
 def _write_evidence(config, job_id: str, sent) -> None:
@@ -559,9 +559,7 @@ def _run(config) -> int:
                     "profile_path",
                     "~/Library/Application Support/JobRadar/chrome",
                 ),
-                evidence_dir=_path(
-                    config, "evidence_path", "data/application-evidence"
-                ),
+                evidence_dir=_evidence_path(config, job_id).parent,
                 headless=config.get("auto_apply", {}).get("headless", False),
             )
             status, reason = result.status, result.reason
