@@ -1,5 +1,6 @@
 # ── Secrets & local config ────────────────────────────────────────────────────
 .env
+config.local.yaml
 
 # ── Runtime data (SQLite, logs, lock, backups, caches) ────────────────────────
 data/jobs.db

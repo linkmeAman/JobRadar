@@ -1095,14 +1095,106 @@ def test_ctc_needs_india_or_explicit_units(answers):
     assert forms.answer(q, answers, {**JOB, "country": "Canada"}).value == "2400000"
 
 
-def test_start_date_requires_explicit_last_working_day(paths, details):
+@pytest.mark.parametrize(
+    "label",
+    [
+        "When can you start?",
+        "Preferred start date",
+        "What is your desired start date?",
+    ],
+)
+def test_start_date_uses_last_working_day(paths, details, label):
     last = date.today() + timedelta(days=30)
     details["last_working_day"] = last.isoformat()
+    details["serving_notice_period"] = False
     answers = write_answers(paths, details)
-    q = forms.Question("id", "When can you start?", "text", True)
+    q = forms.Question("id", label, "text", True)
     assert forms.answer(q, answers, JOB).value == (last + timedelta(days=1)).isoformat()
     details["last_working_day"] = "2000-01-01"
     assert forms.answer(q, write_answers(paths, details), JOB) is None
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Earliest start date",
+        "Preferred start date",
+        "What is your desired start date?",
+        "Preferred start date and salary",
+    ],
+)
+@pytest.mark.parametrize(
+    "serving,days,expected_days",
+    [
+        (False, 30, 30),
+        (False, 0, 0),
+        (False, None, None),
+        (False, 10**10, None),
+        (None, 30, None),
+        (True, 30, None),
+    ],
+)
+def test_start_date_without_resignation(details, label, serving, days, expected_days):
+    answers = forms.Answers(
+        {
+            **details,
+            "serving_notice_period": serving,
+            "last_working_day": "",
+            "notice_period_days": days,
+        },
+        {},
+    )
+    result = forms.answer(forms.Question("id", label, "text", True), answers, JOB)
+    expected = (
+        (date.today() + timedelta(days=expected_days)).isoformat()
+        if expected_days is not None and label != "Preferred start date and salary"
+        else None
+    )
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "How soon would you be available to start?",
+        "How soon would you be available to join?",
+        "How soon can you start with us?",
+        "How soon you can start with us?",
+        "How soon can you join?",
+        "How soon can you join and relocate?",
+    ],
+)
+@pytest.mark.parametrize("kind", ["text", "textarea", "select", "multiselect"])
+@pytest.mark.parametrize(
+    "serving,last,days,expected",
+    [
+        (None, "", 30, "30 days"),
+        (False, "", 0, "0 days"),
+        (True, "", 30, None),
+        (True, "2099-05-01", 30, None),
+        (False, "", None, None),
+    ],
+)
+def test_how_soon_uses_notice_words(
+    details, label, kind, serving, last, days, expected
+):
+    answers = forms.Answers(
+        {
+            **details,
+            "serving_notice_period": serving,
+            "last_working_day": last,
+            "notice_period_days": days,
+        },
+        {},
+    )
+    question = forms.Question("id", label, kind, True, ("0 days", "30 days"))
+    result = forms.answer(question, answers, JOB)
+    if (
+        kind not in {"text", "textarea"}
+        or label == "How soon can you join and relocate?"
+    ):
+        expected = None
+    assert (result.value if result else None) == expected
 
 
 @pytest.mark.parametrize(
@@ -1682,3 +1774,14 @@ def test_skill_years_accept_other_spellings(paths, details):
     q = forms.Question("id", "How many years of Postgres experience do you have?",
                        "text", True)
     assert forms.answer(q, answers, JOB).value == "1.5"
+
+
+def test_bare_start_date_is_not_answered_from_the_notice_period(paths, details):
+    details.update(serving_notice_period=False, notice_period_days=30)
+    details.pop("last_working_day", None)
+    answers = write_answers(paths, details)
+    bare = forms.Question("id", "Start date", "text", True)
+    assert forms.answer(bare, answers, JOB) is None
+    clear = forms.Question("id", "Earliest start date", "text", True)
+    expected = (date.today() + timedelta(days=30)).isoformat()
+    assert forms.answer(clear, answers, JOB).value == expected

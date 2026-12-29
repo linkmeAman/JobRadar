@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import pandas as pd
-import yaml
 
 from . import (
     application_tracker,
@@ -54,8 +53,7 @@ _alerted: dict[str, str] = {}
 
 def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
     """Load and validate the Job Radar configuration shape."""
-    with path.open(encoding="utf-8") as config_file:
-        config = yaml.safe_load(config_file) or {}
+    config = backup.read_config(path)
 
     if not isinstance(config.get("searches"), list):
         raise ValueError("config.yaml must define searches as a list")
