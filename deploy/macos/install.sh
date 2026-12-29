@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+project=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 install=0
 if [[ $# -eq 2 && $1 == --print && -n $2 ]]; then
     destination=$2
@@ -27,7 +27,7 @@ if [[ ! -f "$project/.env" ]]; then
 fi
 
 mkdir -p -- "$destination"
-staging=$(mktemp -d "$destination/.job-radar.XXXXXX")
+staging=$(mktemp -d -- "$destination/.job-radar.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 "$project/.venv/bin/python" - "$project" "$HOME" "$staging" <<'PY'
 from pathlib import Path
@@ -53,13 +53,18 @@ if [[ $install -eq 1 ]]; then
         plutil -lint "$plist"
     done
     mkdir -p -- "$project/data"
+    domain="gui/$(id -u)"
+    if ! launchctl print "$domain" >/dev/null 2>&1; then
+        echo "Log in to the Mac's desktop first; nothing was changed." >&2
+        exit 1
+    fi
 fi
 for plist in "$staging"/*.plist; do
     mv -f -- "$plist" "$destination/$(basename "$plist")"
 done
 
 if [[ $install -eq 1 ]]; then
-    domain="gui/$(id -u)"
+    failed=0
     for template in "$project"/deploy/macos/*.plist; do
         label=$(basename "$template" .plist)
         plist="$destination/$label.plist"
@@ -69,7 +74,8 @@ if [[ $install -eq 1 ]]; then
             "$staging/bootout-error"; then
             echo "Could not unload $label:" >&2
             cat "$staging/bootout-error" >&2
-            exit 1
+            failed=1
+            continue
         fi
         # bootout returns before the old service is gone; bootstrap fails until then.
         for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -77,9 +83,10 @@ if [[ $install -eq 1 ]]; then
             if [[ $attempt -eq 10 ]]; then
                 echo "Could not start $label:" >&2
                 cat "$staging/bootstrap-error" >&2
-                exit 1
+                failed=1
             fi
             sleep 1
         done
     done
+    exit "$failed"
 fi

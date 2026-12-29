@@ -27,6 +27,22 @@ def _tracked_files(root: Path) -> list[str]:
     return result.stdout.decode().split("\0")[:-1]
 
 
+def _secrets(root: Path) -> dict[str, str]:
+    path = root / ".env"
+    if not path.is_file():
+        return {}
+    pairs = re.findall(
+        r"^(\w*(?:TOKEN|PASSWORD|KEY|CHAT_ID|SMTP_USER|EMAIL_TO|CSE_ID))=(.*)$",
+        path.read_text(encoding="utf-8"), re.M,
+    )
+    values = {key: value.strip().strip("\"'") for key, value in pairs}
+    # The copied example still holds its placeholders.
+    return {
+        key: value for key, value in values.items()
+        if len(value) >= 6 and not value.startswith("replace_with")
+    }
+
+
 def _personal_values(root: Path) -> dict[str, str]:
     path = root / "resumes" / "answers.yaml"
     if not path.is_file():
@@ -47,6 +63,8 @@ def _personal_values(root: Path) -> dict[str, str]:
         for key in ("legal_first_name", "legal_last_name")
     ).strip()
     values["resume_path"] = Path(str(answers.get("resume_path") or "")).name
+    if values["resume_path"].casefold() in {"resume.pdf", "cv.pdf"}:
+        del values["resume_path"]
     return {key: value for key, value in values.items() if value}
 
 
@@ -73,7 +91,7 @@ def _violations(
             continue
         if any(
             user.lower() not in NEUTRAL_USERS
-            for user in re.findall(r"/(?:Users|home)/([^/\s\"'<>]+)/", text)
+            for user in re.findall(r"/(?:Users|home)/([\w.-]+)", text)
         ):
             violations.append(f"personal home: {name}")
         if any(
@@ -83,14 +101,17 @@ def _violations(
             violations.append(f"personal email: {name}")
         for key, value in personal.items():
             haystack = re.sub(r"\D", "", text) if key == "phone" else text.casefold()
-            if value.casefold() in haystack:
+            pattern = re.escape(value.casefold())
+            if key == "legal_full_name":
+                pattern = pattern.replace(r"\ ", r"[\W_]+")
+            if re.search(pattern, haystack):
                 violations.append(f"{key}: {name}")
     return violations
 
 
 def test_public_repository() -> None:
     files = _tracked_files(ROOT)
-    violations = _violations(ROOT, files, _personal_values(ROOT))
+    violations = _violations(ROOT, files, _personal_values(ROOT) | _secrets(ROOT))
     assert not violations, "\n".join(violations)
 
 
@@ -244,3 +265,25 @@ def test_macos_installer_rejects_invalid_print_arguments(tmp_path, arguments):
     )
     assert result.returncode != 0
     assert "Usage:" in result.stderr
+
+
+def test_scanner_finds_secrets_names_and_short_home_paths(tmp_path):
+    (tmp_path / ".env").write_text(
+        "TELEGRAM_BOT_TOKEN=replace_with_botfather_token\n"
+        "JOB_RADAR_SMTP_USER=asha@example.com\nJOB_RADAR_UI_TOKEN='made-up-token'\n"
+    )
+    secrets = _secrets(tmp_path)
+    assert set(secrets) == {"JOB_RADAR_SMTP_USER", "JOB_RADAR_UI_TOKEN"}
+    (tmp_path / "a.txt").write_text(
+        "made-up-token Asha_Example.pdf HOME=/Users/" + "asha\n"
+    )
+    personal = secrets | {"legal_full_name": "Asha Example"}
+    assert _violations(tmp_path, ["a.txt"], personal) == [
+        "personal home: a.txt", "JOB_RADAR_UI_TOKEN: a.txt", "legal_full_name: a.txt"
+    ]
+
+
+def test_scanner_accepts_the_example_resume_name(tmp_path):
+    (tmp_path / "resumes").mkdir()
+    (tmp_path / "resumes" / "answers.yaml").write_text("resume_path: resumes/resume.pdf")
+    assert _personal_values(tmp_path) == {}

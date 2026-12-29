@@ -221,3 +221,20 @@ def test_resume_environment_override_wins_over_local_config(config_path, monkeyp
     )
     monkeypatch.setenv("JOB_RADAR_RESUME_PATHS", "one.pdf, two.pdf")
     assert main.load_config(config_path)["resume"]["paths"] == ["one.pdf", "two.pdf"]
+
+
+def test_local_config_does_not_change_yaml_aliases(config_path):
+    text = config_path.read_text(encoding="utf-8")
+    config_path.write_text(
+        text + "\nfirst: &same {enabled: true}\nsecond: *same\n", encoding="utf-8"
+    )
+    local = config_path.with_name("settings.local.yaml")
+    local.write_text("first: {enabled: false}", encoding="utf-8")
+    config = main.load_config(config_path)
+    assert (config["first"], config["second"]) == (
+        {"enabled": False}, {"enabled": True}
+    )
+    local.unlink()
+    local.symlink_to(config_path.with_name("missing.yaml"))
+    with pytest.raises(FileNotFoundError):
+        main.load_config(config_path)

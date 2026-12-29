@@ -24,7 +24,8 @@ application only after confirmation. Enable or disable it under
    `resumes/resume.pdf` (create `resumes/` first). For local runs, set
    `JOB_RADAR_RESUME_PATHS=resumes/resume.pdf` in `.env`; the example uses Docker's
    `/app/resumes/resume.pdf` path.
-4. Optionally create `config.local.yaml`; its YAML values override `config.yaml`.
+4. Optionally create `config.local.yaml`; its YAML values override `config.yaml`
+   (Docker needs [one extra mount](docs/configuration.md#precedence) for it).
    For automatic applications, optionally copy
    [`docs/answers.example.yaml`](docs/answers.example.yaml) to
    `resumes/answers.yaml` and complete it; see [automatic applications](docs/auto-apply.md).

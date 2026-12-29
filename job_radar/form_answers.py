@@ -1276,7 +1276,6 @@ def _rule(
         "available start date",
         "preferred start date",
         "desired start date",
-        "start date",
         "when can you start",
         "when are you available to start",
     }:
@@ -1291,9 +1290,7 @@ def _rule(
         days = values.get("notice_period_days")
         today = date.today()
         if (
-            # A bare "Start date" may ask about a past job.
-            label != "start date"
-            and values.get("serving_notice_period") is False
+            values.get("serving_notice_period") is False
             and days is not None
             and days <= (date.max - today).days
         ):
