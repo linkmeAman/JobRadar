@@ -191,8 +191,16 @@ Indeed requires `country_indeed`. It must not combine `hours_old` with both
 | `sources.<name>.interval_hours` | number | `6` | Minimum interval between persisted attempts. |
 
 Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `employer_boards`, `ats_apis`,
-`himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `mail_alerts`, and
+`himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `workable`, `mail_alerts`, and
 `discovery`. Source-specific keys are documented in [Sources](sources.md).
+
+`workable` is enabled in the shipped configuration with `interval_hours: 1`,
+`country: india`, and `pages`: `backend-engineer`, `backend-developer`,
+`software-engineer`, `software-developer`, `python`, `golang`, `devops-engineer`,
+`full-stack-developer`, and `ai-engineer`. Country defaults to `india`; both
+country and page names must be safe path parts. Requests use search paths without
+query strings, wait two seconds between pages, and never follow pagination
+tokens. See [Workable](sources.md#workable) for coverage limits.
 
 `mail_alerts` is enabled in the shipped configuration with a 0.4-hour interval and reuses `JOB_RADAR_SMTP_USER` and `JOB_RADAR_SMTP_PASSWORD` for IMAP login. `JOB_RADAR_IMAP_HOST` defaults to `imap.gmail.com`; the connection always uses TLS port 993.
 

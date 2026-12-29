@@ -311,6 +311,7 @@ _FIT, _GOOD, _FORM, _NEW, _ANSWERED, _SENT = range(1, 7)
 _SITES = {
     "linkedin": "On LinkedIn",
     "manual": "Added by you",
+    "workable": "On Workable: apply yourself",
     "ashby": "On Ashby: it checks for bots, so apply yourself",
     "lever": "On Lever: it checks for bots, so apply yourself",
 }

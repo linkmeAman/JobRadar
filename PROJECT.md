@@ -105,6 +105,7 @@ External adapters feed the same DataFrame and matching pipeline using the Scrapl
 - Hirist: public category page and JSON feed over plain HTTP (at most hourly).
 - ATS APIs: 418 shipped company boards plus configured ones, with conditional requests (about every 30 minutes).
 - Himalayas, RemoteOK, Jobicy, We Work Remotely: public remote-job feeds (every 1-2 hours).
+- Workable: query-free role search pages, two seconds apart (hourly); manual applications.
 - ATS discovery: DuckDuckGo site searches for company slugs (disabled; answered with a bot check).
 
 Source attempt times, results, errors, adaptive re-locate events (`scraper_health`), and HTTP 429 cooldowns are persisted.

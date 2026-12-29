@@ -1679,6 +1679,14 @@ def test_flow_names_the_employer_form_or_manual_provider(lane, site, reason):
     assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["direct"]
 
 
+def test_workable_is_manual_and_never_due_for_auto_apply(lane):
+    job(site="workable", job_url="https://jobs.workable.com/view/a/backend-engineer")
+    step = auto_apply.flow(lane.config)["steps"][3]
+    assert step["stopped"][0]["reason"] == "On Workable: apply yourself"
+    assert auto_apply.due(lane.config) == []
+    lane.form.apply.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "changes",
     [

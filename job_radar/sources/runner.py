@@ -31,6 +31,7 @@ ADAPTERS: dict[str, Adapter] = {
     "ats_apis": ats_apis.scrape,
     "discovery": discovery.scrape,
     "himalayas": feeds.himalayas,
+    "workable": feeds.workable,
     "remoteok": feeds.remoteok,
     "jobicy": feeds.jobicy,
     "weworkremotely": feeds.weworkremotely,
@@ -123,7 +124,12 @@ def run_all(
                 results.append(jobs)
             cooldown_end = None
             if persist_state:
-                if source_errors:
+                # One limited provider must not pause every other company board.
+                if name != "ats_apis" and any("429" in e for e in source_errors):
+                    cooldown_end = scrape_state.record_blocked(
+                        name, base_cooldown, max_cooldown
+                    )
+                elif source_errors:
                     scrape_state.record_failure(name, "; ".join(source_errors)[:500])
                 else:
                     cooldown_end = scrape_state.record_success(

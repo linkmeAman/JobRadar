@@ -41,12 +41,14 @@ parsed.
 | ATS APIs | Greenhouse, Lever, Ashby, SmartRecruiters public APIs | 0.4 hours | None |
 | Himalayas | Public search API, `country=IN` | 2 hours | None |
 | RemoteOK, Jobicy, We Work Remotely | Public JSON/RSS feeds | 1 hour | None |
+| Workable | Jobs embedded in public search-page HTML | 1 hour | None |
 | Mail alerts | Readonly IMAP for eight job boards, plus five hiring systems for application mail | Disabled; 0.4 hours when enabled | Mail account |
 | ATS discovery | Google CSE when configured, otherwise DuckDuckGo HTML/Lite, then ATS API fetch | Disabled | Optional Google CSE |
 
 The interval is measured from the last attempt that returned jobs or part of them;
 a failed source is retried on the next run. When one page of a source fails, the
-others are kept. HTTP 429 pauses a source for at least its `Retry-After`. `--dry-run` forces
+others are kept. HTTP 429 pauses a source for at least its `Retry-After`,
+or for `cooldown_minutes` when some of its pages were read first. `--dry-run` forces
 external adapters regardless of interval and does not update their state.
 
 ## JobSpy
@@ -148,6 +150,36 @@ four hours, so a shorter interval gains nothing. `remoteok`, `jobicy`, and
 `weworkremotely` take only `interval_hours`. Region limits are kept in
 `remote_restriction`, so a "remote" job limited to another country is rejected.
 These feeds ask that listings link back to them; the original URL is kept.
+
+## Workable
+
+`workable` is enabled in the shipped configuration and runs hourly. It accepts
+`country` (default `india`) and `pages[]`, a list of role names. The configured
+roles are `backend-engineer`, `backend-developer`, `software-engineer`,
+`software-developer`, `python`, `golang`, `devops-engineer`,
+`full-stack-developer`, and `ai-engineer`.
+
+Country and role names must pass the existing safe-slug validation before the
+adapter builds `https://jobs.workable.com/search/<country>/<role>-jobs`.
+The measured robots rules allow `/search/*` and disallow `/search*?*`, so requests
+never add query strings or follow `nextPageToken`. The adapter waits two seconds
+between pages, with no wait before the first.
+
+Each page holds at most 20 jobs, ordered by relevance rather than date. The
+adapter reads the embedded `"jobs":` JSON array without treating the surrounding
+`window.jobBoard` JavaScript as JSON. It strips HTML from the description and
+requirements, keeps the listing date and location, and applies
+`max_posting_age_days` locally. Only `workplace: remote` sets the remote flag;
+the country name is then the remote restriction. These jobs require **apply
+yourself**; Job Radar does not submit Workable applications.
+
+An empty jobs array is valid. Missing jobs data or a redirect is a layout-change
+error, and an odd job entry does not discard the others. A job without a country
+gets the country of the page it was listed on. Page errors are retained alongside
+successful results; the first HTTP 429 stops later pages. This reads only the
+first relevance page for each role, so it does not cover every recent job.
+The [application-systems notes](knowledge-base/application-systems.md#workable-reading-routes)
+record the measurements and why the widget API and XML feed are not used.
 
 ## Employer boards
 

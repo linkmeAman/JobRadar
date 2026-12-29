@@ -7,9 +7,10 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pandas as pd
+import requests
 
 from job_radar import scrape_state
 from job_radar.sources import (
@@ -20,7 +21,7 @@ from job_radar.sources import (
     is_within_window,
     runner,
 )
-from job_radar.sources.common import collect
+from job_radar.sources.common import collect, frame
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _TEST_NOW = datetime(2026, 8, 1, tzinfo=timezone.utc)
@@ -273,8 +274,221 @@ class SourceAdapterTests(unittest.TestCase):
         self.assertEqual(found["weworkremotely"]["company"], "Delta")
         self.assertEqual(found["weworkremotely"]["title"], "Python Developer")
 
+    def test_workable_reads_first_pages_and_maps_jobs(self) -> None:
+        remote = {
+            "id": "remote",
+            "title": "Backend Engineer",
+            "company": {"title": "Example Labs", "website": None},
+            "url": "https://jobs.workable.com/view/remote/backend-engineer",
+            "location": {"city": "", "subregion": None, "countryName": "India"},
+            "locations": None,
+            "workplace": "remote",
+            "created": "2026-07-31T10:00:00Z",
+            "description": "<p>Build Python &amp; Go APIs.</p>",
+            "requirementsSection": "<ul><li>SQL required.</li></ul>",
+            "benefitsSection": "<p>Not part of the description.</p>",
+        }
+        onsite = {
+            **remote,
+            "id": "onsite",
+            "title": "Software Engineer",
+            "url": "https://jobs.workable.com/view/onsite/software-engineer",
+            "location": {
+                "city": "Pune",
+                "subregion": "Maharashtra",
+                "countryName": "India",
+            },
+            "workplace": "on_site",
+            "company": None,
+            "requirementsSection": None,
+        }
+        old = {
+            **remote,
+            "url": "https://jobs.workable.com/view/old/backend-engineer",
+            "created": "2026-07-01T10:00:00Z",
+        }
+        # The JavaScript wrapper is deliberately not JSON.
+        html = (
+            '<script>window.jobBoard = {supportedLanguages: ["en"], '
+            'initialState: {"api/v2/user":{},"api/v1/jobs":{"status":200,'
+            '"data":{"totalSize":150,"nextPageToken":"never-follow", "jobs": '
+            + json.dumps([remote, None, "odd job", onsite, old])
+            + "}}}};</script>"
+        )
+        session = RoutingSession({"jobs.workable.com": FakeResponse(text=html)})
+        with (
+            patch.object(session, "get", wraps=session.get) as get,
+            patch.object(feeds, "sleep") as wait,
+        ):
+            events = Mock()
+            events.attach_mock(get, "get")
+            events.attach_mock(wait, "sleep")
+            jobs = feeds.workable(
+                {
+                    "pages": ["backend-engineer", "software-engineer"],
+                    "max_posting_age_days": 14,
+                },
+                session,
+                20,
+            )
+
+        self.assertEqual(
+            events.mock_calls,
+            [
+                call.get(
+                    "https://jobs.workable.com/search/india/backend-engineer-jobs",
+                    timeout=20,
+                    allow_redirects=False,
+                ),
+                call.sleep(2),
+                call.get(
+                    "https://jobs.workable.com/search/india/software-engineer-jobs",
+                    timeout=20,
+                    allow_redirects=False,
+                ),
+            ],
+        )
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs.attrs["source_errors"], [])
+        row = jobs.iloc[0]
+        self.assertEqual(row["site"], "workable")
+        self.assertEqual(row["company"], "Example Labs")
+        self.assertEqual(row["location"], "India")
+        self.assertEqual(row["country"], "India")
+        self.assertTrue(pd.isna(row["city"]))
+        self.assertTrue(pd.isna(row["state"]))
+        self.assertTrue(row["is_remote"])
+        self.assertEqual(row["remote_restriction"], "India")
+        self.assertEqual(row["date_posted"], remote["created"])
+        self.assertIn("Build Python & Go APIs.", row["description"])
+        self.assertIn("SQL required.", row["description"])
+        self.assertNotIn("<", row["description"])
+        self.assertNotIn("Not part", row["description"])
+        row = jobs.iloc[1]
+        self.assertEqual(row["company"], "Unknown company")
+        self.assertEqual(row["city"], "Pune")
+        self.assertEqual(row["state"], "Maharashtra")
+        self.assertEqual(row["country"], "India")
+        self.assertEqual(row["location"], "Pune, Maharashtra, India")
+        self.assertFalse(row["is_remote"])
+        self.assertTrue(pd.isna(row["remote_restriction"]))
+
+    def test_workable_empty_page_and_layout_errors(self) -> None:
+        for html in (
+            '<script>"api/v1/jobs": {"jobs": []}</script>',
+            "<html>New layout</html>",
+            '"api/v1/jobs": {"jobs": null',
+            '"api/v1/jobs": {"jobs": invalid',
+            '"jobs": [], "other": 1',
+        ):
+            with self.subTest(html=html):
+                session = RoutingSession({"workable.com": FakeResponse(text=html)})
+                if '{"jobs": []' in html:
+                    jobs = feeds.workable({"pages": ["python"]}, session, 20)
+                    self.assertTrue(jobs.empty)
+                    self.assertEqual(jobs.attrs["source_errors"], [])
+                else:
+                    with self.assertRaisesRegex(ValueError, "page layout changed"):
+                        feeds.workable({"pages": ["python"]}, session, 20)
+
+    def test_workable_null_fields_and_non_remote_workplaces(self) -> None:
+        for workplace in (None, "hybrid", "on_site"):
+            with self.subTest(workplace=workplace):
+                html = '"api/v1/jobs": {"jobs": ' + json.dumps(
+                    [
+                        {
+                            "title": "Engineer",
+                            "url": "https://jobs.workable.com/view/a",
+                            "company": None,
+                            "location": None,
+                            "created": None,
+                            "description": None,
+                            "requirementsSection": None,
+                            "workplace": workplace,
+                        }
+                    ]
+                )
+                session = RoutingSession({"workable.com": FakeResponse(text=html)})
+                row = feeds.workable({"pages": ["python"]}, session, 20).iloc[0]
+                self.assertFalse(row["is_remote"])
+                self.assertIsNone(row["remote_restriction"])
+                self.assertEqual(row["description"], "")
+                self.assertEqual(row["location"], "India")
+                self.assertEqual(row["country"], "India")
+
+    def test_workable_rejects_unsafe_path_parts_before_requests(self) -> None:
+        for bad in ("../india", "python?query=a", "python/jobs", "python#fragment"):
+            for key in ("country", "pages"):
+                with self.subTest(bad=bad, key=key):
+                    settings = {
+                        "pages": ["python"],
+                        key: [bad] if key == "pages" else bad,
+                    }
+                    session = Mock()
+                    with self.assertRaises(ValueError):
+                        feeds.workable(settings, session, 20)
+                    session.get.assert_not_called()
+
+    def test_workable_retains_page_errors_and_stops_at_429(self) -> None:
+        response = requests.Response()
+        response.status_code = 429
+        for first in (FakeResponse(text='"api/v1/jobs": {"jobs": []'), FakeResponse(text="changed")):
+            with self.subTest(first=first.text):
+                session = Mock()
+                session.get.side_effect = [
+                    first,
+                    response,
+                    AssertionError("third page"),
+                ]
+                with patch.object(feeds, "sleep") as wait:
+                    if first.text == "changed":
+                        with self.assertRaises(requests.HTTPError):
+                            feeds.workable(
+                                {"pages": ["python", "golang", "ai-engineer"]},
+                                session,
+                                20,
+                            )
+                    else:
+                        jobs = feeds.workable(
+                            {"pages": ["python", "golang", "ai-engineer"]}, session, 20
+                        )
+                        self.assertTrue(jobs.empty)
+                        self.assertIn("429", jobs.attrs["source_errors"][0])
+                self.assertEqual(session.get.call_count, 2)
+                wait.assert_called_once_with(2)
+
+    def test_workable_keeps_other_pages_when_one_layout_changes(self) -> None:
+        session = Mock()
+        session.get.side_effect = [
+            FakeResponse(text="changed"),
+            FakeResponse(text='"api/v1/jobs": {"jobs": []'),
+        ]
+        with patch.object(feeds, "sleep"):
+            jobs = feeds.workable({"pages": ["python", "golang"]}, session, 20)
+        self.assertTrue(jobs.empty)
+        self.assertIn("page layout changed", jobs.attrs["source_errors"][0])
+
 
 class SourceRunnerTests(unittest.TestCase):
+    def test_workable_odd_values_keep_the_other_jobs(self) -> None:
+        good = {"title": "Engineer", "url": "https://jobs.workable.com/view/good"}
+        odd = [
+            {"company": "Acme"},
+            {"location": "Pune"},
+            {"location": {"city": 5, "subregion": ["x"], "countryName": {}}},
+            {"created": ["2026-07-30", "2026-07-31"]},
+        ]
+        jobs = [
+            {**good, "url": f"https://jobs.workable.com/view/{number}", **values}
+            for number, values in enumerate(odd)
+        ]
+        html = '{"jobs": [], "api/v1/jobs": {"jobs": ' + json.dumps([*jobs, good])
+        session = RoutingSession({"workable.com": FakeResponse(text=html)})
+        found = feeds.workable({"country": None, "pages": ["python"]}, session, 20)
+        self.assertEqual(len(found), 5)
+        self.assertEqual(found.attrs["source_errors"], [])
+        self.assertEqual(set(found["country"]), {"India"})
+
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.original_database_path = scrape_state.DATABASE_PATH
@@ -354,6 +568,22 @@ class SourceRunnerTests(unittest.TestCase):
             runner.run_all(self.config, persist_state=True)
             runner.run_all(self.config, persist_state=True)
         self.assertEqual(len(calls), 2)
+
+    def test_a_refusal_after_the_first_page_pauses_only_that_source(self) -> None:
+        for name, paused in (("workable", True), ("ats_apis", False)):
+            with self.subTest(name=name):
+                jobs = frame([{"title": "Engineer", "job_url": "https://example.com/1"}])
+                jobs.attrs["source_errors"] = ["HTTPError: 429 Client Error"]
+                config = {"enabled": True, "sources": {name: {"enabled": True}}}
+                with patch.dict(runner.ADAPTERS, {name: lambda *_args: jobs}):
+                    result = runner.run_all(config, persist_state=True)
+                self.assertEqual(len(result.jobs), 1)
+                self.assertEqual(
+                    result.provider_status[name]["status"], "partial_success"
+                )
+                self.assertEqual(
+                    scrape_state.blocked_until(name) is not None, paused
+                )
 
     def test_partial_source_failure_is_reported_without_discarding_jobs(self) -> None:
         jobs = pd.DataFrame(
