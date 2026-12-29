@@ -270,6 +270,22 @@ external_sources:
       country: IN
       queries: [backend, python, golang, platform engineer]
 
+    # robots.txt allows /search/* but disallows /search*?*: no query or page tokens.
+    workable:
+      enabled: true
+      interval_hours: 1
+      country: india
+      pages:
+        - backend-engineer
+        - backend-developer
+        - software-engineer
+        - software-developer
+        - python
+        - golang
+        - devops-engineer
+        - full-stack-developer
+        - ai-engineer
+
     remoteok:
       enabled: true
       interval_hours: 1

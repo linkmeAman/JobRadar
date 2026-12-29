@@ -63,8 +63,9 @@ These are code findings, not promises made by the providers.
 | Greenhouse | Reads public jobs through [ats_apis.py](../../job_radar/sources/ats_apis.py). [auto_apply.py](../../job_radar/auto_apply.py) selects eligible jobs; [greenhouse_form.py](../../job_radar/greenhouse_form.py) fills supported forms and checks confirmation. See [setup and stops](../auto-apply.md). |
 | Lever, Ashby | Reads public jobs through the same [ATS adapter](../../job_radar/sources/ats_apis.py). [The application selector](../../job_radar/auto_apply.py) directs the applicant to apply manually. No submission adapter. |
 | SmartRecruiters | Reads public jobs through the [ATS adapter](../../job_radar/sources/ats_apis.py). No form submission support in [auto_apply.py](../../job_radar/auto_apply.py). |
+| Workable | Reads public search-page jobs through [feeds.py](../../job_radar/sources/feeds.py). The [application selector](../../job_radar/auto_apply.py) shows **apply yourself**; no submission adapter. See the [reading routes](#workable-reading-routes). |
 | Workday | No board or form adapter in the [source registry](../../job_radar/sources/runner.py) or [application module](../../job_radar/auto_apply.py). [Mail alerts](../../job_radar/sources/mail_alerts.py) recognise its application senders; this is mail tracking, not job collection. |
-| Workable, Recruitee, Zoho Recruit, Keka, Darwinbox, Freshteam, Oracle Recruiting, Teamtailor | No dedicated board or form adapters in the [source registry](../../job_radar/sources/runner.py), [ATS fetchers](../../job_radar/sources/ats_apis.py), or [application module](../../job_radar/auto_apply.py). |
+| Recruitee, Zoho Recruit, Keka, Darwinbox, Freshteam, Oracle Recruiting, Teamtailor | No dedicated board or form adapters in the [source registry](../../job_radar/sources/runner.py), [ATS fetchers](../../job_radar/sources/ats_apis.py), or [application module](../../job_radar/auto_apply.py). |
 
 ## Measured sample
 
@@ -84,14 +85,30 @@ provider samples differ; do not combine them or infer national market share.
 These are recorded setting names, not proof that any form can be automated.
 The sample does not measure successful applications.
 
-## What to support next
+## Workable reading routes
 
-**Recommendation: evaluate Workable next for job reading only.** It has a
-[documented public jobs endpoint](https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues)
-and [account-free search](https://jobs.workable.com/terms). Local evidence for
-its additional India matches is **not found**. First use the [method](method.md)
-to measure unique suitable jobs before adding an adapter. This is a small
-technical candidate, not a proven highest-yield source.
+**Measured on 30 December 2026** from one connection. The three routes were:
+
+| Route | What was measured | Current use |
+|---|---|---|
+| `https://jobs.workable.com/search/india/backend-engineer-jobs` and other role paths | HTTP 200, about 150 KB of HTML per page. Eighteen pages, three seconds apart, had no refusals. | Used for job reading, with two seconds between configured pages. |
+| `https://apply.workable.com/api/v1/widget/accounts/<slug>` | HTTP 429 after about 9 to 28 requests. | Not used because the measured request limit was too low for board collection. |
+| `https://www.workable.com/boards/workable.xml` | Over 730 MB, mostly oldest jobs first. At one request an hour, the server cut off the response after about 61 seconds, seen twice; the newest two weeks never arrived. | Not used because the feed did not deliver recent jobs. |
+
+The search HTML contains `window.jobBoard`, with a JSON jobs array inside an
+outer JavaScript object that is not JSON. Each page has at most 20 jobs, sorted
+by relevance, not date. The adapter reads only that array and filters job ages
+locally. The measured robots rules were `Allow: /search/*` and
+`Disallow: /search*?*`: the adapter never adds a query string and never follows
+`nextPageToken`.
+
+The sample found 181 India jobs. Of these, 44 matched the configured rules and
+40 of those matches were absent from the database; 16 of the 40 had been posted
+in the last 30 days. These counts describe this sample, not national coverage,
+future yield, or successful applications. Workable jobs remain **apply
+yourself**.
+
+## What to support next
 
 For existing systems, verify more Ashby boards before writing another form
 filler: the measured sample has 220 India technical jobs on 45 boards, and

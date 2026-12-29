@@ -322,7 +322,7 @@ empty to permit every company.
 
 ## Additional high-signal sources
 
-Job Radar also ingests five adapter groups that are not supported by JobSpy:
+Job Radar also reads these sources, which JobSpy does not support:
 
 - **HN Who's Hiring:** locates the newest monthly thread through the public
   HN Algolia search and reads top-level company posts through the
@@ -337,6 +337,8 @@ Job Radar also ingests five adapter groups that are not supported by JobSpy:
   for relevant roles in India or worldwide) plus `ats_companies` in the config.
   Unchanged boards answer `304` with no body.
 - **Remote feeds:** Himalayas, RemoteOK, Jobicy, and We Work Remotely.
+- **Workable:** reads the first search page for each configured role hourly,
+  without query strings or pagination. Open a job to apply yourself.
 - **ATS discovery:** disabled; DuckDuckGo answers automated queries with a bot
   check.
 

@@ -1,10 +1,12 @@
-"""Public remote-job feeds: Himalayas, RemoteOK, Jobicy, and We Work Remotely."""
+"""Public job feeds and Workable search pages."""
 
 from __future__ import annotations
 
+import json
 import re
 from email.utils import parsedate_to_datetime
 from html import unescape
+from time import sleep
 from typing import Any
 from xml.etree import ElementTree
 
@@ -18,6 +20,7 @@ from .common import (
     frame,
     remote_restriction,
     utc_from_milliseconds,
+    validate_slug,
 )
 
 _TAGS = re.compile(r"<[^>]+>")
@@ -86,6 +89,79 @@ def himalayas(settings: dict[str, Any], session: requests.Session, timeout: int)
         ]
 
     rows, errors = collect(settings.get("queries") or ["backend"], search)
+    result = _recent(rows, settings)
+    result.attrs["source_errors"] = errors
+    return result
+
+
+def workable(settings: dict[str, Any], session: requests.Session, timeout: int) -> Any:
+    country = validate_slug(settings.get("country") or "india")
+    pages = [validate_slug(page) for page in settings.get("pages") or []]
+    first = True
+
+    def search(page: str) -> list[dict[str, Any]]:
+        nonlocal first
+        if not first:
+            sleep(2)
+        first = False
+        # A redirect could lead to a query-string search, which robots.txt disallows.
+        response = session.get(
+            f"https://jobs.workable.com/search/{country}/{page}-jobs",
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        html = bounded_text(response)
+        match = re.search(r'"api/v1/jobs"\s*:.*?"jobs"\s*:\s*', html, re.S)
+        if not match:
+            raise ValueError("Workable jobs data is missing; page layout changed")
+        try:
+            jobs, _ = json.JSONDecoder().raw_decode(html[match.end() :])
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "Workable jobs data is invalid; page layout changed"
+            ) from exc
+        if not isinstance(jobs, list):
+            raise ValueError("Workable jobs data is not a list; page layout changed")
+
+        rows = []
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            company = job.get("company")
+            location = job.get("location")
+            location = location if isinstance(location, dict) else {}
+            city, state, country_name = (
+                str(location.get(key) or "").strip() or None
+                for key in ("city", "subregion", "countryName")
+            )
+            country_name = country_name or country.replace("-", " ").title()
+            created = job.get("created")
+            remote = job.get("workplace") == "remote"
+            rows.append(
+                _row(
+                    "workable",
+                    job.get("title"),
+                    company.get("title") if isinstance(company, dict) else None,
+                    job.get("url"),
+                    ", ".join(part for part in (city, state, country_name) if part),
+                    city=city,
+                    state=state,
+                    country=country_name,
+                    is_remote=remote,
+                    remote_restriction=country_name if remote else None,
+                    description=_plain(
+                        " ".join(
+                            str(job.get(field) or "")
+                            for field in ("description", "requirementsSection")
+                        )
+                    ),
+                    date_posted=created if isinstance(created, str) else None,
+                )
+            )
+        return rows
+
+    rows, errors = collect(pages, search)
     result = _recent(rows, settings)
     result.attrs["source_errors"] = errors
     return result

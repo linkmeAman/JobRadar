@@ -102,6 +102,24 @@ class ConfigTests(unittest.TestCase):
             external["sources"]["mail_alerts"],
             {"enabled": True, "interval_hours": 0.4},
         )
+        workable = external["sources"]["workable"]
+        self.assertTrue(workable["enabled"])
+        self.assertEqual(workable["interval_hours"], 1)
+        self.assertEqual(workable["country"], "india")
+        self.assertEqual(
+            workable["pages"],
+            [
+                "backend-engineer",
+                "backend-developer",
+                "software-engineer",
+                "software-developer",
+                "python",
+                "golang",
+                "devops-engineer",
+                "full-stack-developer",
+                "ai-engineer",
+            ],
+        )
 
     def test_application_followup_defaults_are_daily(self) -> None:
         applications = self.config["applications"]

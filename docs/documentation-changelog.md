@@ -3,6 +3,14 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Workable job reading
+
+- Documented the hourly [Workable source](sources.md#workable), its country and
+  role settings, query-free search paths, two-second spacing, first-page limit,
+  local age filtering, and manual applications.
+- Recorded the [reading-route measurements](knowledge-base/application-systems.md#workable-reading-routes),
+  including widget refusals and the incomplete XML feed.
+
 ## 2026-12-30 - Knowledge base
 
 - Added a [knowledge base](knowledge-base/README.md): application systems, what
