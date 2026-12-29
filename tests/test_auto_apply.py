@@ -1581,3 +1581,52 @@ def test_every_asked_question_can_be_corrected_after_the_run(lane):
     stored = auto_apply._asked_path(lane.config, "aaaaaa")
     assert "Asha" not in stored.read_text()
     assert stored.stat().st_mode & 0o777 == 0o600
+
+
+def test_flow_explains_jobs_behind_the_limit_and_later_decisions(lane):
+    lane.config["auto_apply"]["max_per_day"] = 1
+    lane.answers.load.return_value = Answers({"never_apply": ("Never Labs",)}, {})
+    job("first1", action_priority=90)
+    job("never1", company="Never Labs", action_priority=80)
+    job("later1", company="Later Labs", action_priority=70)
+    job("reject", company="Reject Labs")
+    form_run("reject", "skipped", questions=(Question("q", "Why?", "text", True),))
+    query(
+        "INSERT INTO job_triage(job_id,decision,decided_at,updated_at) "
+        "VALUES('reject','reject',?,?)",
+        (NOW.isoformat(),) * 2,
+    )
+
+    def reasons():
+        return {
+            item["job_id"]: group["reason"]
+            for step in auto_apply.flow(lane.config)["steps"]
+            for group in step["stopped"]
+            for item in group["jobs"]
+        }
+
+    expected = {
+        "first1": "Ready, but the switch is off",
+        "never1": "On your never-apply list",
+        "later1": "Waiting: the daily limit is reached",
+        "reject": "You already decided on it",
+    }
+    assert reasons() == expected
+    assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["first1"]
+    lane.config["auto_apply"]["max_per_day"] = 0
+    assert reasons() == expected | {"first1": "Waiting: the daily limit is reached"}
+    assert auto_apply.due(lane.config) == []
+
+
+def test_shown_answers_see_the_job_text_like_the_worker(lane):
+    job(description="Django and PostgreSQL")
+    form_run("aaaaaa", "confirmed")
+    auto_apply._write_private(
+        auto_apply._asked_path(lane.config, "aaaaaa"),
+        [asdict(Question("q", "Cover letter", "textarea", True))],
+    )
+    lane.answers.answer.side_effect = lambda _q, _a, item: Answer(
+        item["description"], "cover_letter"
+    )
+    shown = auto_apply.overview(lane.config)["answers"]
+    assert [item["value"] for item in shown] == ["Django and PostgreSQL"]

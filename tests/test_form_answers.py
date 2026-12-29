@@ -214,6 +214,7 @@ CASES = [
     ("Have you worked here before?", "select", ("Yes", "No"), "No"),
     ("Have you previously been employed by us?", "checkbox", (), False),
     ("Have you previously worked at Example Labs?", "checkbox", (), False),
+    ("What's your notice period?", "text", (), "30 days"),
     ("Have you ever worked at Example Labs before?", "select", ("Yes", "No"), "No"),
     ("Have you ever worked at Other Company before?", "select", ("Yes", "No"), None),
     ("Have you interviewed here before?", "text", (), None),
@@ -1425,11 +1426,13 @@ def test_settings_the_runner_reads(paths, details):
         ("past_employers", "Acme Corp", "Have you previously worked here?"),
         ("relatives_at", "Acme, Inc.", "Do you have relatives working here?"),
         ("past_employers", "Acme Corp", "Have you worked at Acme, Inc.?"),
+        ("current_company", "Acme Corp", "Have you ever worked at Acme before?"),
         ("relatives_at", "Acme, Inc.", "Do you have relatives working at Acme Corp?"),
     ],
 )
 def test_employer_attestations_ignore_legal_suffixes(details, source, company, label):
-    answers = forms.Answers({**details, source: (company,)}, {})
+    value = company if source == "current_company" else (company,)
+    answers = forms.Answers({**details, source: value}, {})
     question = forms.Question("id", label, "select", True, ("Yes", "No"))
     assert forms.answer(question, answers, {**JOB, "company": "Acme"}).value == "Yes"
 

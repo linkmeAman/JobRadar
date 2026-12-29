@@ -220,7 +220,7 @@ def overview(config) -> dict:
         days=config.get("auto_apply", {}).get("max_age_days", 3)
     )
     rows = _read_runs(
-        "SELECT f.*,m.title,m.company,m.country,m.city,m.site,"
+        "SELECT f.*,m.title,m.company,m.country,m.city,m.site,m.description,"
         "MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),"
         "julianday(m.first_seen_at)) "
         "BETWEEN julianday(?) "
@@ -360,8 +360,6 @@ def flow(config) -> dict:
             return len(_STEPS), "", ""
         if row["status"] == "unsure":
             return _SENT, "Not sure it was sent", row["reason"]
-        if row["status"] == "skipped":
-            return _ANSWERED, row["reason"] or "Skipped", ""
         if row["status"] in {"filling", "sending"}:
             return _ANSWERED, "Being filled in now", ""
         if not row["matched"]:
@@ -381,6 +379,8 @@ def flow(config) -> dict:
             return _FORM, _SITES.get(name, f"On {name.capitalize()}"), ""
         if row["handled"]:
             return _NEW, row["handled"], ""
+        if row["status"] == "skipped":
+            return _ANSWERED, row["reason"] or "Skipped", ""
         if problems:
             return _ANSWERED, "Your answers file has a problem", ""
         return _ANSWERED, "Waiting: the daily limit is reached", ""
@@ -487,7 +487,7 @@ def _due(
             (start.isoformat(), end.isoformat()),
         ).fetchone()[0]
         remaining = max(0, int(settings.get("max_per_day", 10)) - count)
-        if not remaining:
+        if not remaining and dropped is None:
             return []
         rows = connection.execute(
             """SELECT m.*,f.status AS form_status,f.questions,f.attempts
@@ -569,7 +569,8 @@ def _due(
     }
     boards = _boards()
     result = []
-    dropped = {} if dropped is None else dropped
+    explain = dropped is not None
+    dropped = dropped if explain else {}
     repeated = _NEW, "The same job was handled in the last 30 days"
     for row in rows:
         job = _answer_job(row)
@@ -614,8 +615,9 @@ def _due(
             dropped[job["job_id"]] = repeated
             continue
         job["form_url"] = url
-        result.append(job)
-        if len(result) >= remaining:
+        if len(result) < remaining:
+            result.append(job)
+        if len(result) >= remaining and not explain:
             break
     return result
 

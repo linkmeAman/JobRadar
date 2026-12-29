@@ -1007,7 +1007,7 @@ def _rule(
     label = re.sub(r" (?:please )?select (?:one|all that apply)$", "", label)
     label = re.sub(
         r"^(?:please (?:provide|enter|share|indicate|fill out)(?: your)?|"
-        r"what is your|what are your|your) ",
+        r"what is your|what s your|what are your|your) ",
         "",
         label,
     )
@@ -1399,7 +1399,10 @@ def _rule(
         company = normalize_company(job.get("company", ""))
         if not company or source not in values or values[source] is None:
             return None
-        return company in {normalize_company(item) for item in values[source]}, source
+        names = [*values[source]]
+        if source == "past_employers" and values.get("current_company"):
+            names.append(values["current_company"])
+        return company in {normalize_company(item) for item in names}, source
     if label in {
         "gender",
         "gender identity",
