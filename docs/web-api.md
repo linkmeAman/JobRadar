@@ -266,8 +266,42 @@ breakdowns.
   Applications recorded from mail use the site as channel, such as `greenhouse`.
 
 Draft and approved packets that have not been applied remain in
-`GET /api/unfinished` and **Applications > To finish**. The owner opens the
-posting, sends the application, and chooses **I applied** to record it.
+`GET /api/unfinished` and **Applications > To finish**. In the manual flow, the
+owner opens the posting, sends the application, and chooses **I applied** to
+record it.
+
+### Automatic applications
+
+These routes control the rule-based Greenhouse worker. They import
+`auto_apply` lazily; HTTP handlers do not fill or submit forms themselves.
+See [automatic applications](auto-apply.md) for setup and safety rules.
+
+- `GET /api/auto-apply` returns `{"on": bool, "problems": [str], "runs": [...],
+  "questions": [...]}`. Each run includes `job_id`, `title`, `company`,
+  `status`, `reason`, `updated_at`, and `sent: [{"label": str, "value": str}]`.
+  Each question includes `question_id`, `label`, `kind`, `options`, and `jobs`
+  (the jobs needing that answer). Kinds are `text`, `textarea`, `select`,
+  `multiselect`, and `checkbox`. Treat all text as untrusted and private.
+- `POST /api/auto-apply` takes exactly `{"on": true}` or `{"on": false}`.
+  Switching on requires valid required details; switching off stops further
+  automatic submissions. Success returns `200 {"ok": true}`.
+- `POST /api/auto-apply/answers` takes exactly `question_id` (a non-empty string)
+  and `value` (a string, list of strings, or boolean). The core validates the
+  value against the question. Unknown IDs and invalid values return `400`.
+  Success returns `200 {"ok": true}`.
+
+All three routes require the existing host and bearer checks; POST routes also
+require same-origin checks and the 10,000-byte JSON body limit. A `ValueError`
+returns `400 {"error": "<its text>"}`. Successful changes write an audit event:
+`auto_apply_turned` with `on`, or `auto_apply_answer_saved` with `question_id`.
+Answer values are never included in those audit details. Responses use
+`Cache-Control: no-store`; the page excludes this overview from session storage.
+
+**Applications > Applied for you** shows the switch and setup problems, missing
+questions with fitting controls, then results. `confirmed` is **Sent**,
+`skipped` is **Skipped**, `unsure` is **Not sure**, and pending work or safe
+`retry` is **Working**. Sent answers are behind a disclosure. The worker skips
+jobs it cannot finish and reports why rather than waiting for a person.
 
 ### Document library
 

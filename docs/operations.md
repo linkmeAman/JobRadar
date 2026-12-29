@@ -181,6 +181,12 @@ deployment interface.
 
 ### Prepare and record an application
 
+For unattended Greenhouse applications, configure the private answer files
+and switch on **Applications > Applied for you**. The worker skips and reports
+jobs it cannot finish. See [automatic applications](auto-apply.md) for setup,
+limits, privacy, and the switch to turn it off. The steps below are the manual
+flow for applications you send yourself.
+
 Create and review a packet in the UI. Confirm or downgrade every matched
 requirement, review the message and resume, then choose **Approve**. Open the
 posting, send the application yourself, then choose **I applied**. Draft and
@@ -207,6 +213,7 @@ answer says why.
 The independent worker polls Telegram commands, imports jobs in a background
 thread, checks for stalled runs, and records a heartbeat. It sleeps for
 `JOB_RADAR_APPLICATION_POLL_SECONDS` between polls (30 seconds by default).
+It also checks for automatic applications every 30 seconds.
 
 ## macOS LaunchAgents
 
@@ -220,7 +227,7 @@ live under `deploy/macos/` and are copied into `~/Library/LaunchAgents/`:
 |---|---|---|
 | `com.job-radar.ui` | `~/Library/LaunchAgents/com.job-radar.ui.plist` | `KeepAlive` UI process on `127.0.0.1:8765`. |
 | `com.job-radar.scraper` | `~/Library/LaunchAgents/com.job-radar.scraper.plist` | Run-at-load scraper with a 900-second interval. |
-| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` Telegram command, job import, and run watchdog worker. |
+| `com.job-radar.application-worker` | `~/Library/LaunchAgents/com.job-radar.application-worker.plist` | `KeepAlive` Telegram command, job import, run watchdog, and enabled automatic-application worker. |
 
 The agents call repository wrapper scripts and write stdout/stderr under
 `data/`. Validate and install updated definitions with:

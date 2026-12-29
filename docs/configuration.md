@@ -225,10 +225,36 @@ its own candidates, then for stored ones (see [Sources](sources.md)).
 | `reminder_interval_hours` | `24` | Minimum interval between reminder checks. |
 | `max_reminders_per_message` | `10` | Maximum application rows in one reminder. |
 
-Application settings control tracking and reminders. Packet approval records
-owner review; open the posting to send the application yourself, then choose
+Application settings control tracking and reminders. In the manual flow,
+packet approval records owner review; open the posting to send the application yourself, then choose
 **I applied**. Old submission settings are accepted when loading an older
 configuration and have no effect.
+
+### `auto_apply`
+
+Automatic applications have a separate on/off state controlled under
+**Applications > Applied for you** or by `POST /api/auto-apply`. The YAML
+section supplies limits and private paths; adding it alone does not switch on
+submission. Missing or invalid required details prevent switching on. See
+[automatic applications](auto-apply.md) for the full contract.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `minimum_priority` | `50` | Minimum action priority for a suitable job. |
+| `max_per_day` | `10` | Daily automatic-application cap. |
+| `max_age_days` | `3` | Maximum age of eligible jobs in days. |
+| `answers_path` | `resumes/answers.yaml` | Private verified profile and answer details. Start from `docs/answers.example.yaml`. |
+| `saved_answers_path` | `resumes/saved-answers.json` | Validated answers saved from the UI, atomically written with mode `0600`. |
+| `profile_path` | `~/Library/Application Support/JobRadar/chrome` | Persistent private Chrome profile used by the Greenhouse browser. |
+| `evidence_path` | `data/application-evidence` | Private application evidence. |
+| `headless` | `false` | Whether the application browser runs without a visible window. |
+
+The worker checks every 30 seconds. It sends saved details and exact form
+answers, the resume, and a cover letter to Greenhouse; it does not use an AI
+model. Unknown or blocked answers, unsupported forms, missing attachments, or
+verification that cannot finish stop that job. Confirmation is required to
+record an application. An uncertain submission is not sent again; temporary
+failures may retry only if Submit was certainly not pressed.
 
 ### `monitoring`
 

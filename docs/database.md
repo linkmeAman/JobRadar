@@ -36,6 +36,7 @@ SQLite's backup API and produces a consistent database image.
 | `job_triage` | Current structured apply/network/save/reject/ineligible decision. |
 | `application_packets` | Approval-gated evidence packet and lifecycle state. |
 | `application_packet_items` | Requirement-to-resume evidence classification and confirmation. |
+| `form_runs` | Automatic application state per job, reasons, update times, unanswered questions, and sent answers. Private applicant data; see [automatic applications](auto-apply.md). |
 | `dedupe_events` | Duplicate detections and identity type used by metrics. |
 | `provider_state` | Cooldowns, failure/empty streaks, alert state, latest status, and result count. |
 | `runtime_state` | Key/value cursors for search rotation, source attempts, Telegram updates, and reminders; handled application mails (`mail_event:`) and Prepare taps (`prepare_tap:`). |
@@ -181,6 +182,17 @@ Schema version 16 changes every `application_packets.status = 'queued'` to
 but current code never writes it. Existing application queue and attempt tables,
 rows, and indexes are left untouched as history; new databases omit them. No
 application history is dropped.
+
+Schema version 17 adds `form_runs` for the Greenhouse automatic-application
+worker. It keeps progress and outcomes separate from `applications`: only a
+confirmed employer submission creates an application. Skipped jobs retain
+their reason and unknown questions for the UI. Uncertain submissions retain
+their state to prevent sending twice; temporary failures may retry only when
+Submit was certainly not pressed. Sent answers are private data, exposed only
+through the protected overview and hidden behind a disclosure in the UI.
+The migration preserves existing application and packet history. Older code
+does not process this table; switching off in the current UI stops further
+automatic submissions. See [the worker contract](auto-apply.md).
 
 ## Backup
 
