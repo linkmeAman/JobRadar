@@ -268,6 +268,8 @@
     dialog[open] { display:flex; flex-direction:column; animation:arrive .16s ease-out; }
     dialog.wide { width:min(900px,100vw); }
     dialog::backdrop { background:#0003; }
+    #codeDialog { inset:0; width:min(420px,calc(100vw - 32px)); height:max-content; margin:auto; padding:24px; border-radius:10px; }
+    #codeDialog h2, #codeDialog p { margin:0 0 12px; } #codeDialog input { width:100%; margin:6px 0 12px; }
     @keyframes arrive { from { transform:translateX(32px); opacity:.4; } }
     .dialog-head { display:flex; gap:8px; align-items:flex-start; padding:18px 24px 14px; border-bottom:1px solid var(--line); }
     .dialog-head > div:first-child { flex:1; min-width:0; overflow-wrap:anywhere; }
@@ -598,6 +600,16 @@
 
   <div id="message" popover="manual"><div><span id="messageText" aria-hidden="true"></span><button class="icon-button" id="closeMessage" aria-label="Dismiss message">×</button></div></div>
 
+  <dialog id="codeDialog" aria-labelledby="codeTitle">
+    <form id="codeForm">
+      <h2 id="codeTitle">Enter your access code</h2>
+      <p>It is the text after <code>JOB_RADAR_UI_TOKEN=</code> in the <code>.env</code> file of your Job Radar folder. This browser remembers it.</p>
+      <label for="codeInput">Access code</label>
+      <input id="codeInput" type="password" autocomplete="current-password" required autofocus>
+      <p id="codeError" role="alert"></p>
+      <div class="buttons"><button class="primary">Open Job Radar</button><button type="button" id="codeCancel">Not now</button></div>
+    </form>
+  </dialog>
   <dialog id="detailsDialog" aria-labelledby="detailsTitle">
     <div class="dialog-head">
       <div><h2 id="detailsTitle" tabindex="-1" autofocus></h2><p id="detailsSub"></p></div>
@@ -645,7 +657,28 @@
     const dayText = value => relative.format(Math.trunc((new Date(value) - Date.now()) / day), 'day');
     let messageTimer, tokenDeclinedAt = 0;
     function message(text, error=false) { const box = $('message'), top = $('detailsDialog').open ? $('detailsDialog') : document.body; $('messageText').textContent = text || ''; box.className = error ? 'error' : ''; clearTimeout(messageTimer); if (box.matches(':popover-open')) box.hidePopover(); /* Outside an open panel nothing can be clicked or read aloud. */ if (box.parentNode !== top) top.append($('announce'), box); $('announce').textContent = text || ''; if (!text) return; box.showPopover(); if (!error) messageTimer = setTimeout(() => message(''), 8000); }
-    async function api(path, options={}, retry=true) { if (options.method) delete askedAt['/api/inbox-count']; const headers = { ...(options.body instanceof FormData ? {} : {'Content-Type':'application/json'}), ...(options.headers || {}) }; const token = localStorage.getItem('jobRadarToken'); if (token) headers.Authorization = `Bearer ${token}`; const response = await fetch(path, { ...options, headers }); const body = await response.json(); if (response.status === 401 && retry) { if (localStorage.getItem('jobRadarToken') !== token) return api(path, options, false); const entered = Date.now() - tokenDeclinedAt < 3000 ? null : window.prompt('Job Radar UI token'); if (entered) { localStorage.setItem('jobRadarToken', entered); return api(path, options, false); } tokenDeclinedAt = Date.now(); } if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`); return body; }
+    // Not window.prompt: browsers built into other apps do not have it. Requests refused together share one question.
+    let codeAsked;
+    function askCode() {
+      return codeAsked ??= new Promise(done => {
+        const box = $('codeDialog');
+        $('codeForm').onsubmit = async event => {
+          event.preventDefault();
+          const code = $('codeInput').value.trim();
+          try {
+            const { status } = await fetch('/api/inbox-count', { headers:{ Authorization:`Bearer ${code}` } });
+            if (status === 401) { $('codeError').textContent = 'That code is not right. Copy the whole code and try again.'; $('codeInput').select(); return; }
+          } catch { $('codeError').textContent = 'Job Radar did not answer. Try again.'; return; }
+          localStorage.setItem('jobRadarToken', code);
+          box.close('saved');
+        };
+        $('codeCancel').onclick = () => box.close('');
+        box.onclose = () => { codeAsked = null; $('codeInput').value = $('codeError').textContent = ''; done(box.returnValue === 'saved'); };
+        box.returnValue = '';
+        box.showModal();
+      });
+    }
+    async function api(path, options={}, retry=true) { if (options.method) delete askedAt['/api/inbox-count']; const headers = { ...(options.body instanceof FormData ? {} : {'Content-Type':'application/json'}), ...(options.headers || {}) }; const token = localStorage.getItem('jobRadarToken'); if (token) headers.Authorization = `Bearer ${token}`; const response = await fetch(path, { ...options, headers }); const body = await response.json(); if (response.status === 401 && retry) { if (localStorage.getItem('jobRadarToken') !== token) return api(path, options, false); if (Date.now() - tokenDeclinedAt > 3000) { if (await askCode()) return api(path, options, false); tokenDeclinedAt = Date.now(); } } if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`); return body; }
     // ---- Views, filters and the address bar ----
     const views = { inbox:'Inbox', jobs:'All jobs', applications:'Applications', automations:'Automations', add:'Add a job', market:'Skills in demand', documents:'My CV', history:'Sources' };
     const phone = matchMedia('(max-width:900px)');
@@ -1873,6 +1906,7 @@
     document.addEventListener('input', event => { const input=event.target.closest('#documentsView input'); if(input&&input.id)state.documentDrafts[input.id]=input.value; });
     document.addEventListener('change', event => { const keywordField=event.target.closest('[data-keyword-field]'); if(keywordField){saveKeyword(keywordField.dataset.doc,keywordField.dataset.keyword);return;} const toggle=event.target.closest('input[data-action="document-use"]'); if(toggle){updateDocument(toggle.dataset.doc,{use_for_scraping:toggle.checked});return;} });
     document.addEventListener('keydown', event => {
+      if ($('codeDialog').open) return;
       const tabs = event.target.getAttribute?.('role') === 'tab' && [...event.target.parentNode.children], to = tabs ? { ArrowRight:tabs.indexOf(event.target) + 1, ArrowLeft:tabs.indexOf(event.target) - 1, Home:0, End:-1 }[event.key] : null;
       if (to != null) { event.preventDefault(); const { id } = tabs.at(to % tabs.length); $(id).click(); $(id).focus(); return; }
       if (event.key === 'Escape' && $('detailsDialog').open) { event.preventDefault(); if (!$('detailsAsk').hidden) stay(); else if (!closeBox($('detailsDialog'))) leave(closePanel); return; }
