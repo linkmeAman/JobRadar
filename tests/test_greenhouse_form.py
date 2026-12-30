@@ -181,7 +181,7 @@ class SubmitTests(unittest.TestCase):
                 with (
                     mock.patch.object(greenhouse_form, "_menu", return_value=options),
                     mock.patch.object(
-                        greenhouse_form.time, "monotonic", side_effect=[0, 0, 16]
+                        greenhouse_form.time, "monotonic", side_effect=[0, 0, 31]
                     ),
                 ):
                     result = greenhouse_form._look_up(
