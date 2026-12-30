@@ -3,6 +3,15 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Missing answers and the same form later
+
+- Documented the [answer-needed alert](auto-apply.md#what-is-sent-and-kept),
+  where to save answers, the same form being filled in later, and the daily
+  reminder while automatic applications are on.
+- Added `auto_apply.answer_wait_days` (14 days from the first attempt) to the
+  [configuration reference](configuration.md#auto_apply), keeping the
+  three-day posting limit for jobs that have never been tried.
+
 ## 2026-12-30 - Workable job reading
 
 - Documented the hourly [Workable source](sources.md#workable), its country and

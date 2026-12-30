@@ -719,9 +719,254 @@ def test_new_unknown_questions_are_reported_and_stored(lane):
     question = Question("field1", "Notice period", "text", True)
     lane.form.apply.return_value = result("skipped", unanswered=(question,))
     assert auto_apply.run(lane.config) == 1
-    assert "1 new question on the dashboard." in lane.notify.call_args.args[0]
+    lane.notify.assert_called_once()
+    text = lane.notify.call_args.args[0]
+    assert text.startswith("Answer needed: Example Labs - Backend Engineer\n")
+    assert "1. Notice period\n" in text
+    assert "http://127.0.0.1:8765" in text
+    assert "Last day to answer: 12 January." in text
     assert auto_apply.overview(lane.config)["questions"][0]["label"] == "Notice period"
     assert auto_apply.run(lane.config) == 0
+
+
+def test_answer_alert_lists_all_current_questions_without_owner_values(
+    lane, monkeypatch
+):
+    # This UTC time is already the next day in the owner's timezone.
+    first_try = NOW.replace(hour=23)
+    monkeypatch.setattr(auto_apply, "_now", lambda: first_try)
+    lane.config["notifications"].update(
+        timezone="Asia/Kolkata", ui_url="http://localhost:9876"
+    )
+    lane.config["auto_apply"]["answer_wait_days"] = 9
+    known = Question("known", "Work schedule", "select", True,
+                     ("Day", "Night", "Flexible", "Weekdays", "Weekends", "Any"))
+    long = Question("long", "More detail " * 20, "textarea", True)
+    many = Question("many", "Preferred team", "select", True,
+                    tuple(f"Team {n}" for n in range(7)))
+    answered = Question("answered", "Start date", "text", True)
+    job("other", company="Other Example")
+    form_run("other", "skipped", questions=(known,))
+    job()
+    auto_apply.turn(lane.config, True)
+    owner_value = "synthetic-private-answer"
+    # Saved during the browser attempt: only a fresh lookup can see it.
+    def apply(*args, **kwargs):
+        lane.answers.answer.side_effect = lambda q, *_: (
+            Answer(owner_value, "saved") if q == answered else None
+        )
+        return result("skipped", unanswered=(known, long, many, answered, known))
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    lane.notify.assert_called_once()
+    text = lane.notify.call_args.args[0]
+    assert text.splitlines()[:4] == [
+        "Answer needed: Example Labs - Backend Engineer",
+        "1. Work schedule [Day, Night, Flexible, Weekdays, Weekends, Any]",
+        "2. " + " ".join(long.label.split())[:149] + "…",
+        "3. Preferred team",
+    ]
+    assert "Team 0" not in text and "Start date" not in text
+    assert owner_value not in text and "cover letter" not in text
+    assert "Applications > Applied for you > Questions to answer" in text
+    assert "http://localhost:9876" in text
+    assert "fill in this same form by itself" in text
+    assert "Last day to answer: 08 January." in text
+    assert "Apply by hand: https://boards.greenhouse.io/ex/jobs/aaaaaa" in text
+    assert scrape_state.get_runtime_value(
+        auto_apply._ANSWER_REMINDER_DATE
+    ) == "2026-12-30"
+
+
+def test_blocked_question_keeps_skipped_alert(lane):
+    job()
+    auto_apply.turn(lane.config, True)
+    blocked = Question("blocked", "Forbidden question", "text", True)
+    open_question = Question("notice", "Notice period", "text", True)
+    lane.answers.blocked.side_effect = lambda q: "Blocked" if q == blocked else None
+    lane.form.apply.return_value = result(
+        "skipped", unanswered=(open_question, blocked)
+    )
+    assert auto_apply.run(lane.config) == 1
+    lane.notify.assert_called_once_with(
+        "Skipped: Example Labs - Backend Engineer (Synthetic reason). "
+        "2 new questions on the dashboard."
+    )
+    assert scrape_state.get_runtime_value(auto_apply._ANSWER_REMINDER_DATE) is None
+
+
+@pytest.mark.parametrize(
+    "days,wait_days,closed,expected",
+    [(10, None, False, True), (14, None, False, True),
+     (15, None, False, False), (10, 7, False, False),
+     (10, 21, False, True), (10, None, True, False)],
+)
+def test_late_answer_window_and_submit_gate(
+    lane, monkeypatch, days, wait_days, closed, expected
+):
+    job(first_seen_at=(NOW - timedelta(days=2)).isoformat())
+    needed = Question("notice", "Notice period", "text", True)
+    form_run("aaaaaa", "skipped", questions=(needed,))
+    original_url = query("SELECT form_url FROM form_runs")[0][0]
+    # Discovery may have a different link later; retry the saved form.
+    query("UPDATE market_jobs SET job_url='https://careers.example.com/changed'")
+    if wait_days is not None:
+        lane.config["auto_apply"]["answer_wait_days"] = wait_days
+    monkeypatch.setattr(auto_apply, "_now", lambda: NOW + timedelta(days=days))
+    assert bool(auto_apply.overview(lane.config)["questions"]) is (
+        days <= (wait_days if wait_days is not None else 14)
+    )
+    flow = auto_apply.flow(lane.config)
+    assert flow["answer_wait_days"] == (wait_days if wait_days is not None else 14)
+    assert bool(flow["steps"][0]["count"]) is (
+        days <= (wait_days if wait_days is not None else 14)
+    )
+    lane.answers.answer.return_value = Answer("synthetic-answer", "saved")
+    if closed:
+        query("UPDATE seen_jobs SET is_active=0")
+    assert bool(auto_apply.due(lane.config)) is expected
+    auto_apply.turn(lane.config, True)
+    submitted = Mock()
+
+    def apply(url, **kwargs):
+        assert url == original_url
+        kwargs["before_submit"]()
+        submitted()
+        return result()
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == int(expected)
+    assert submitted.call_count == int(expected)
+    assert query("SELECT created_at FROM form_runs") == [(NOW.isoformat(),)]
+    if expected:
+        assert query("SELECT status,sent_at FROM form_runs") == [
+            ("confirmed", (NOW + timedelta(days=days)).isoformat())
+        ]
+
+
+def test_wait_window_expiring_during_filling_refuses_submit(lane, monkeypatch):
+    job()
+    needed = Question("notice", "Notice period", "text", True)
+    form_run("aaaaaa", "skipped", questions=(needed,))
+    lane.answers.answer.return_value = Answer("synthetic-answer", "saved")
+    monkeypatch.setattr(auto_apply, "_now", lambda: NOW + timedelta(days=10))
+    auto_apply.turn(lane.config, True)
+
+    def apply(url, **kwargs):
+        monkeypatch.setattr(auto_apply, "_now", lambda: NOW + timedelta(days=15))
+        kwargs["before_submit"]()
+        pytest.fail("An expired answer window must refuse Submit")
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    assert query("SELECT status,sent_at FROM form_runs") == [("skipped", None)]
+    assert not query("SELECT job_id FROM applications")
+
+
+@pytest.fixture
+def worker_tick(lane, monkeypatch):
+    thread = Mock()
+    monkeypatch.setattr(auto_apply.threading, "Thread", thread)
+    popen = Mock()
+    monkeypatch.setattr(auto_apply.subprocess, "Popen", popen)
+
+    def tick():
+        auto_apply.maybe_start(lane.config)
+        thread.call_args.kwargs["target"]()
+
+    return tick
+
+
+def test_answer_reminder_once_per_local_day_after_first_alert(
+    lane, monkeypatch, worker_tick
+):
+    job()
+    auto_apply.turn(lane.config, True)
+    needed = Question("notice", "Notice period", "text", True)
+    lane.form.apply.return_value = result("skipped", unanswered=(needed,))
+    assert auto_apply.run(lane.config) == 1
+    first = lane.notify.call_args.args[0]
+    worker_tick()
+    assert lane.notify.call_count == 1
+    assert first.startswith("Answer needed:")
+    # Midnight in Kolkata, while UTC is still on the first alert's day.
+    midnight = NOW.replace(hour=18, minute=30)
+    monkeypatch.setattr(auto_apply, "_now", lambda: midnight)
+    job("other", company="Other Example")
+    second = Question("schedule", "Work schedule", "text", True)
+    answered = Question("answered", "Start date", "text", True)
+    form_run("other", "skipped", questions=(needed, second, second, answered))
+    lane.answers.answer.side_effect = lambda q, *_: (
+        Answer("synthetic-private-answer", "saved") if q == answered else None
+    )
+    worker_tick()
+    text = lane.notify.call_args.args[0]
+    assert text.startswith("Answers needed: 2 applications waiting.\n")
+    assert (
+        "Example Labs - Backend Engineer: 1 open question; last day 12 January."
+    ) in text
+    assert (
+        "Other Example - Backend Engineer: 2 open questions; last day 12 January."
+    ) in text
+    assert "http://127.0.0.1:8765" in text
+    assert "Applications > Applied for you > Questions to answer" in text
+    assert "synthetic-private-answer" not in text
+    assert scrape_state.get_runtime_value(
+        auto_apply._ANSWER_REMINDER_DATE
+    ) == "2026-12-30"
+    worker_tick()
+    assert lane.notify.call_count == 2
+    monkeypatch.setattr(auto_apply, "_now", lambda: midnight + timedelta(days=1))
+    worker_tick()
+    assert lane.notify.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "stop", ["off", "empty", "answered", "blocked", "expired", "closed",
+             "applied", "sent", "duplicate"]
+)
+def test_answer_reminder_only_for_waiting_jobs(lane, monkeypatch, worker_tick, stop):
+    job()
+    auto_apply.turn(lane.config, stop != "off")
+    needed = Question("notice", "Notice period", "text", True)
+    if stop != "empty":
+        form_run("aaaaaa", "skipped", questions=(needed,))
+    if stop == "answered":
+        lane.answers.answer.return_value = Answer("synthetic-answer", "saved")
+    elif stop == "blocked":
+        lane.answers.blocked.return_value = "Blocked"
+    elif stop == "expired":
+        monkeypatch.setattr(auto_apply, "_now", lambda: NOW + timedelta(days=15))
+    elif stop == "closed":
+        query("UPDATE seen_jobs SET is_active=0")
+    elif stop == "applied":
+        auto_apply.application_tracker.mark_applied("aaaaaa", now=NOW)
+    elif stop == "sent":
+        query("UPDATE form_runs SET sent_at=?", (NOW.isoformat(),))
+    elif stop == "duplicate":
+        job("bbbbbb")
+        auto_apply.application_tracker.mark_applied("bbbbbb", now=NOW)
+    worker_tick()
+    lane.notify.assert_not_called()
+    assert scrape_state.get_runtime_value(auto_apply._ANSWER_REMINDER_DATE) is None
+
+
+def test_failed_answer_reminder_is_retried(lane, worker_tick):
+    job()
+    auto_apply.turn(lane.config, True)
+    needed = Question("notice", "Notice period", "text", True)
+    form_run("aaaaaa", "skipped", questions=(needed,))
+    lane.notify.side_effect = [RuntimeError("synthetic-send-failure"), None]
+    worker_tick()
+    assert scrape_state.get_runtime_value(auto_apply._ANSWER_REMINDER_DATE) is None
+    worker_tick()
+    assert lane.notify.call_count == 2
+    assert scrape_state.get_runtime_value(
+        auto_apply._ANSWER_REMINDER_DATE
+    ) == "2026-12-29"
+    worker_tick()
+    assert lane.notify.call_count == 2
 
 
 def test_own_site_requires_one_board_slug(lane, monkeypatch):
@@ -1058,9 +1303,10 @@ def test_definite_refusal_after_submit_is_counted_without_resending(
 
 def test_question_counts_waiting_jobs_without_expired_jobs_or_duplicate_fields(lane):
     question = Question("notice", "Notice period", "text", True)
-    for identity, days in [("new-one", 0), ("new-two", 3), ("old", 4)]:
+    for identity, days in [("new-one", 0), ("new-two", 14), ("old", 15)]:
         job(identity, first_seen_at=(NOW - timedelta(days=days)).isoformat())
-        form_run(identity, "skipped", questions=(question, question))
+        form_run(identity, "skipped", questions=(question, question),
+                 at=NOW - timedelta(days=days))
     old_question = Question("expired", "Old question", "text", True)
     query(
         "UPDATE form_runs SET questions=? WHERE job_id='old'",
@@ -1220,10 +1466,6 @@ def test_age_uses_earlier_posted_or_discovery_date(lane, posted, seen_days, expe
     job(date_posted=(NOW - timedelta(days=posted)).isoformat()
         if isinstance(posted, int) else posted,
         first_seen_at=(NOW - timedelta(days=seen_days)).isoformat())
-    question = Question("notice", "Notice period", "text", True)
-    form_run("aaaaaa", "skipped", questions=(question,))
-    assert bool(auto_apply.overview(lane.config)["questions"]) is expected
-    lane.answers.answer.return_value = Answer("30 days", "saved")
     assert bool(auto_apply.due(lane.config)) is expected
 
 
