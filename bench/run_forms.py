@@ -256,7 +256,9 @@ def _fallback_answer(question: Question, limits: dict[str, int]) -> Answer | Non
     if question.kind == "checkbox":
         return Answer(True, "fallback")
     if question.kind in ("text", "textarea"):
-        text = "Example answer"
+        # Greenhouse education years are number inputs.
+        year = question.label.lower().endswith("date year")
+        text = "2016" if year else "Example answer"
         limit = limits.get(question.key)
         if limit is not None:
             text = text[:limit]
@@ -409,7 +411,13 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
                 blocked_seen.add(question.key)
             ans = form_answers.answer(question, answers, _JOB)
             if ans is None and not is_blocked:
-                ans = _fallback_answer(question, limits)
+                # A required searched list accepts only one of its own choices.
+                listed = question.required and meta["options"].get(question.key)
+                ans = (
+                    Answer(listed[0], "fallback")
+                    if listed and question.kind == "text"
+                    else _fallback_answer(question, limits)
+                )
                 made_up.add(question.key)
             if ans is not None and is_blocked:
                 blocked_filled.append(question.key)

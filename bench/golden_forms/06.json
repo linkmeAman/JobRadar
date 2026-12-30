@@ -83,5 +83,43 @@
     "question_70236306",
     "question_71709843",
     "resume"
+  ],
+  "expected": {
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "gender": "Decline To Self Identify",
+    "hispanic_ethnicity": "Yes",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "question_70110848": "Yes",
+    "question_70110849": "Yes",
+    "question_70110850": "He/Him",
+    "question_70110851": "Example answer",
+    "question_70110852": "Yes",
+    "question_70110853": "Example answer",
+    "question_70110854": "https://example.com/in/asha",
+    "question_70110855": "I understand and provide consent.",
+    "question_70113260": "Yes",
+    "question_70195786": "Yes",
+    "question_70236306": "Yes",
+    "question_71709843": "I understand and provide consent.",
+    "resume": "Asha Example.pdf",
+    "veteran_status": "I don't wish to answer"
+  },
+  "made_up": [
+    "hispanic_ethnicity",
+    "question_70110849",
+    "question_70110850",
+    "question_70110851",
+    "question_70110852",
+    "question_70110853",
+    "question_70110855",
+    "question_70113260",
+    "question_70195786",
+    "question_70236306",
+    "question_71709843"
   ]
 }

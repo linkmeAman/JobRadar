@@ -45,9 +45,12 @@ def lane(tmp_path, monkeypatch):
     )
     answers.problems = Mock(return_value=[])
     answers.blocked = Mock(return_value=None)
+    answers.employer_bound = Mock(return_value=False)
     answers.answer = Mock(return_value=None)
     answers.cover_letter = Mock(return_value="Asha Example's cover letter")
-    answers.question_id = lambda question, country="": question.label.casefold()
+    answers.question_id = (
+        lambda question, country="", company="": question.label.casefold()
+    )
     answers.remember = Mock()
     answers.INDIAN_STATES = real_answers.INDIAN_STATES
     form = ModuleType("job_radar.greenhouse_form")
@@ -282,6 +285,7 @@ def test_question_overview_save_and_reconsider(lane):
         question,
         "30 days",
         country="India",
+        company="Example Labs",
     )
     lane.answers.remember.side_effect = ValueError("Wrong value")
     with pytest.raises(ValueError, match="Wrong value"):
@@ -2674,3 +2678,85 @@ def test_duplicate_opening_falls_back_to_seen_company_and_title(lane, blank_fiel
     auto_apply.application_tracker.mark_applied(other, now=NOW)
     query(f"UPDATE market_jobs SET {blank_field}=' ' WHERE job_id=?", (other,))
     assert auto_apply.due(lane.config) == []
+
+
+def test_dashboard_employer_bound_ai_answers_are_scoped_per_company(lane, monkeypatch):
+    Path(lane.config["auto_apply"]["answers_path"]).write_text("{}")
+    lane.answers.load.side_effect = real_answers.load
+    lane.answers.blocked = real_answers.blocked
+    lane.answers.employer_bound = real_answers.employer_bound
+    lane.answers.answer = real_answers.answer
+    lane.answers.question_id = real_answers.question_id
+    lane.answers.remember = real_answers.remember
+    monkeypatch.setattr(
+        question_matcher,
+        "kinds",
+        Mock(side_effect=AssertionError("model must not run for employer_bound")),
+    )
+    question = Question(
+        "ai-interview",
+        "Do you agree not to use AI in any interview activities?",
+        "select",
+        True,
+        ("Yes", "No"),
+    )
+    for identity, company in (
+        ("acme-1", "Acme Labs"),
+        ("other-1", "Other Labs"),
+        ("unknown-1", ""),
+    ):
+        job(identity, company=company)
+        form_run(identity, "skipped", questions=(question,))
+    acme_id = real_answers.question_id(question, "India", "Acme Labs")
+    other_id = real_answers.question_id(question, "India", "Other Labs")
+    unknown_id = real_answers.question_id(question, "India", "")
+    shown = auto_apply.overview(lane.config)["questions"]
+    by_id = {item["question_id"]: item for item in shown}
+    assert set(by_id) == {acme_id, other_id, unknown_id}
+    assert by_id[acme_id]["company"] == "Acme Labs"
+    assert by_id[other_id]["company"] == "Other Labs"
+    assert "company" not in by_id[unknown_id]
+    assert all(item["suggestion"] is None for item in shown)
+    waiting = auto_apply._due(lane.config, waiting_for_answers=True)
+    assert {item["job_id"]: item["open_questions"] for item in waiting} == {
+        "acme-1": {acme_id}, "other-1": {other_id},
+    }
+    assert auto_apply._answer_message(lane.config, waiting[0], (question,)).startswith(
+        f"Answer needed: {waiting[0]['company']} - Backend Engineer\n"
+    )
+    assert auto_apply.due(lane.config) == []
+    auto_apply.save_answer(lane.config, acme_id, "Yes")
+    assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["acme-1"]
+    assert auto_apply._answer_message(
+        lane.config, next(item for item in waiting if item["job_id"] == "acme-1"),
+        (question,),
+    ) is None
+    remaining = auto_apply.overview(lane.config)["questions"]
+    assert {item["question_id"] for item in remaining} == {other_id, unknown_id}
+    # Register item keeps company scope too.
+    auto_apply._write_private(
+        auto_apply._asked_path(lane.config, "acme-1"),
+        [asdict(question)],
+    )
+    register = {
+        item["question_id"]: item
+        for item in auto_apply.overview(lane.config)["answers"]
+    }
+    assert register[acme_id]["company"] == "Acme Labs"
+    assert register[acme_id]["value"] == "Yes"
+    with pytest.raises(ValueError, match="company"):
+        auto_apply.save_answer(lane.config, unknown_id, "Yes")
+    # Suggest returns None directly for employer_bound questions,
+    # even when the model predicts a type with a rule.
+    monkeypatch.setattr(job_radar, "form_answers", real_answers)
+    monkeypatch.setitem(sys.modules, "job_radar.form_answers", real_answers)
+    assert (
+        question_matcher.suggest(
+            question,
+            {question.label: ("over_18",)},
+            real_answers.Answers({"over_18": True}, {}),
+            {"country": "India", "company": "Acme Labs", "city": "Pune"},
+            {},
+        )
+        is None
+    )
