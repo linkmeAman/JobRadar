@@ -39,5 +39,23 @@
     "question_13498928007",
     "question_13498929007",
     "question_13498931007"
-  ]
+  ],
+  "expected": {
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_13498925007": "https://example.com/in/asha",
+    "question_13498926007": "Pune",
+    "question_13498927007": "Immediately",
+    "question_13498928007": "Example answer",
+    "question_13498929007": "Yes",
+    "question_13498930007": "Example answer",
+    "question_13498931007": "Yes",
+    "resume": "Asha Example.pdf"
+  }
 }

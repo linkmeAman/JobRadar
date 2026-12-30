@@ -1,10 +1,10 @@
 {
   "options": {
     "question_35605654003": [
-      "Basic – I can enter data and do simple formatting",
-      "Intermediate – I know basic formulas like SUM and AVERAGE",
-      "Advanced – I regularly use VLOOKUP, SUMIF, Pivot Tables, and conditional formatting",
-      "Expert – I also use macros, array formulas, and complex data analysis (Ideal)"
+      "Basic \u2013 I can enter data and do simple formatting",
+      "Intermediate \u2013 I know basic formulas like SUM and AVERAGE",
+      "Advanced \u2013 I regularly use VLOOKUP, SUMIF, Pivot Tables, and conditional formatting",
+      "Expert \u2013 I also use macros, array formulas, and complex data analysis (Ideal)"
     ],
     "question_35605655003": [
       "I have theoretical knowledge but no practical experience",
@@ -93,5 +93,36 @@
     "question_35605656003",
     "question_35605657003",
     "resume"
-  ]
+  ],
+  "expected": {
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_35605406003": "30 days",
+    "question_35605407003": "Example answer",
+    "question_35605408003": "https://example.com/in/asha",
+    "question_35605409003": "https://example.com/asha",
+    "question_35605410003": "Yes",
+    "question_35605411003": "Company Website",
+    "question_35605412003": "Yes",
+    "question_35605413003": "Yes",
+    "question_35605414003": "Example answer",
+    "question_35605415003": "Example answer",
+    "question_35605416003": "United States",
+    "question_35605417003": "Yes",
+    "question_35605418003": "Example answer",
+    "question_35605651003": "Example answer",
+    "question_35605652003": "Example answer",
+    "question_35605653003": "Example answer",
+    "question_35605654003": "Basic \u2013 I can enter data and do simple formatting",
+    "question_35605655003": "I have theoretical knowledge but no practical experience",
+    "question_35605656003": "Yes",
+    "question_35605657003": "2800000",
+    "resume": "Asha Example.pdf"
+  }
 }

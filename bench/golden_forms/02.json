@@ -2,7 +2,7 @@
   "options": {
     "question_9368035005": [
       "Afghanistan",
-      "Åland Islands",
+      "\u00c5land Islands",
       "Albania",
       "Algeria",
       "American Samoa",
@@ -55,10 +55,10 @@
       "Congo, Democratic Republic of the",
       "Cook Islands",
       "Costa Rica",
-      "Côte d'Ivoire",
+      "C\u00f4te d'Ivoire",
       "Croatia",
       "Cuba",
-      "Curaçao",
+      "Cura\u00e7ao",
       "Cyprus",
       "Czechia",
       "Denmark",
@@ -229,7 +229,7 @@
       "Tonga",
       "Trinidad and Tobago",
       "Tunisia",
-      "Türkiye",
+      "T\u00fcrkiye",
       "Turkmenistan",
       "Turks and Caicos Islands",
       "Tuvalu",
@@ -308,5 +308,34 @@
     "question_9368042005",
     "question_9368043005",
     "question_9368044005[]"
-  ]
+  ],
+  "expected": {
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "question_9368030005": "Asha",
+    "question_9368031005": "123 Example Street",
+    "question_9368032005": "Example answer",
+    "question_9368033005": "Pune",
+    "question_9368034005": "Maharashtra",
+    "question_9368035005": "India",
+    "question_9368036005": "411001",
+    "question_9368037005": "Company Website",
+    "question_9368038005": "Example answer",
+    "question_9368039005": "No",
+    "question_9368040005": "Yes",
+    "question_9368041005": "Yes",
+    "question_9368042005": "Yes",
+    "question_9368043005": "Example answer",
+    "question_9368044005[]": [
+      "I consent"
+    ],
+    "question_9368044005[]_25456291005": true,
+    "question_9368045005": "https://example.com/in/asha",
+    "question_9368046005": "https://example.com/asha",
+    "resume": "Asha Example.pdf"
+  }
 }

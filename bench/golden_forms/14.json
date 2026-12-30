@@ -96,5 +96,36 @@
     "question_5742661009",
     "question_5742662009",
     "resume"
-  ]
+  ],
+  "expected": {
+    "4005211009": [
+      "Man"
+    ],
+    "4005212009": [
+      "Black or of African descent"
+    ],
+    "4005213009": [
+      "Asexual"
+    ],
+    "4005214009": "Yes",
+    "4005215009": "Yes",
+    "4005216009": "Yes, I am a veteran or active member",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "gender": "Decline To Self Identify",
+    "hispanic_ethnicity": "Yes",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_5742657009": "https://example.com/in/asha",
+    "question_5742658009": "Yes",
+    "question_5742659009": "Example answer",
+    "question_5742660009": "30",
+    "question_5742661009": "Yes",
+    "question_5742662009": "Yes",
+    "resume": "Asha Example.pdf",
+    "veteran_status": "I don't wish to answer"
+  }
 }

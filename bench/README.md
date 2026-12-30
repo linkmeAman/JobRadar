@@ -23,6 +23,10 @@ The forms are real Greenhouse pages with employer names, links and styling remov
 (`make_golden.py`); `shim.js` stands in for their scripts. Because their styling is
 missing, compare the field lists on live pages too before changing what is read.
 
+Each form's `expected` values were recorded once with `run_forms.py --record` and
+checked by hand. Record again only when the filler is meant to enter something else,
+and read the diff: a recorded mistake would count as right.
+
 Run from the repository root with an existing local model and browser runtime:
 
 ```sh

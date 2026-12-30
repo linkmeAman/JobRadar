@@ -16,10 +16,10 @@
     "question_70959564": [
       "60 Days - 90 Days - Non Negotiable",
       "45 Days - Non Negotiable",
-      "≤30 Days - Non Negotiable",
+      "\u226430 Days - Non Negotiable",
       "60 Days - 90 Days - Negotiable",
       "45 Days - Negotiable",
-      "≤30 Days - Negotiable",
+      "\u226430 Days - Negotiable",
       "Currently not working",
       "Currently serving NP"
     ],
@@ -64,5 +64,26 @@
     "question_70959567",
     "question_70959568",
     "resume"
-  ]
+  ],
+  "expected": {
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "question_70959552": "0-6 Years",
+    "question_70959554": "No/Limited Experience",
+    "question_70959558": "Example answer",
+    "question_70959559": "Example answer",
+    "question_70959560": "Example answer",
+    "question_70959561": "Example answer",
+    "question_70959562": "Example answer",
+    "question_70959563": "Example answer",
+    "question_70959564": "60 Days - 90 Days - Non Negotiable",
+    "question_70959565": "Yes",
+    "question_70959567": "Example answer",
+    "question_70959568": "Acknowledge",
+    "resume": "Asha Example.pdf"
+  }
 }

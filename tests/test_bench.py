@@ -41,6 +41,11 @@ def compare():
     return load_bench("compare")
 
 
+@pytest.fixture(scope="module")
+def forms():
+    return load_bench("run_forms")
+
+
 def test_measure_calibration_edges_and_safety_counts(classifier):
     labels = [
         "work_permission",
@@ -423,3 +428,120 @@ def test_adversarial_is_well_formed_and_disjoint():
                 if row
             }
         assert not texts & existing, f"adversarial questions overlap {name}"
+
+
+def test_forms_checker_catches_missing_required_and_keeps_denominator(forms):
+    check = forms._check_required_posted
+    failures, req_n, skipped = check(
+        ["first_name", "last_name"],
+        {"first_name": "Asha", "last_name": "Example"},
+        {"first_name": "", "last_name": "Example"},
+    )
+    assert req_n == 2
+    assert skipped == 1
+    assert any("first_name" in msg for msg in failures)
+
+    failures, req_n, skipped = check(
+        ["first_name"],
+        {"first_name": "Asha"},
+        {},
+    )
+    assert req_n == 1
+    assert skipped == 1
+    assert any("first_name" in msg for msg in failures)
+
+    failures, req_n, skipped = check(
+        ["first_name"],
+        {},
+        {"first_name": "Asha"},
+    )
+    assert req_n == 1
+    assert skipped == 1
+    assert any("first_name" in msg for msg in failures)
+
+
+def test_forms_checker_catches_optional_drop_and_unexpected_values(forms):
+    check = forms._check_required_posted
+    failures, req_n, skipped = check(
+        ["first_name"],
+        {"first_name": "Asha", "preferred_name": "Asha", "notes": ""},
+        {"first_name": "Asha", "preferred_name": "", "notes": ""},
+    )
+    assert req_n == 1
+    assert skipped == 0
+    assert any("preferred_name" in msg for msg in failures)
+
+    failures, req_n, skipped = check(
+        ["first_name"],
+        {"first_name": "Asha", "notes": ""},
+        {"first_name": "Asha", "notes": "unexpected"},
+    )
+    assert req_n == 1
+    assert skipped == 0
+    assert any("notes" in msg for msg in failures)
+
+    failures, req_n, skipped = check(
+        ["first_name"],
+        {"first_name": "Asha"},
+        {"first_name": "Asha", "extra": "value"},
+    )
+    assert req_n == 1
+    assert skipped == 0
+    assert any("extra" in msg for msg in failures)
+
+    failures, req_n, skipped = check(
+        ["first_name"],
+        {"first_name": "Asha", "flag": False},
+        {"first_name": "Asha", "flag": 0},
+    )
+    assert req_n == 1
+    assert skipped == 0
+    assert any("flag" in msg for msg in failures)
+
+
+def test_forms_checker_catches_wrong_lookup_option(forms):
+    check = forms._check_required_posted
+    failures, req_n, skipped = check(
+        ["candidate-location"],
+        {"candidate-location": "Pune, Maharashtra, India"},
+        {"candidate-location": "Pune, Limpopo, South Africa"},
+    )
+    assert req_n == 1
+    assert skipped == 1
+    assert any("candidate-location" in msg for msg in failures)
+
+    failures, req_n, skipped = check(
+        ["skills"],
+        {"skills": ["Python", "SQL"]},
+        {"skills": ["SQL", "Python"]},
+    )
+    assert failures == []
+    assert req_n == 1
+    assert skipped == 0
+
+
+def test_compare_cli_forms_required_skipped_rise_on_failed_case_is_one(tmp_path):
+    before = forms_report()
+    before["cases"]["acme-trap"]["passed"] = False
+    before["cases"]["acme-trap"]["safety"] = False
+    before["cases"]["acme-trap"]["failures"] = ["first_name missing"]
+    before["metrics"]["passed"] = 0
+    before["metrics"]["real_required_n"] = 2
+    before["metrics"]["real_required_skipped"] = 1
+    after = copy.deepcopy(before)
+    after["metrics"]["real_required_skipped"] = 2
+    after["cases"]["acme-trap"]["failures"].append("last_name missing")
+    result = run_compare(tmp_path, before, after)
+    assert result.returncode == 1, result.stderr
+
+
+def test_compare_cli_forms_trap_caught_drop_is_one(tmp_path):
+    before = forms_report()
+    before["cases"]["acme-trap"]["passed"] = False
+    before["metrics"]["passed"] = 0
+    before["metrics"]["trap_n"] = 2
+    before["metrics"]["trap_caught"] = 2
+    after = copy.deepcopy(before)
+    after["metrics"]["trap_caught"] = 1
+    result = run_compare(tmp_path, before, after)
+    assert result.returncode == 1, result.stderr

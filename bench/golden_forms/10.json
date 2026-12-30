@@ -23,5 +23,21 @@
     "question_9366283005",
     "question_9366284005",
     "question_9366285005"
-  ]
+  ],
+  "expected": {
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_9366280005": "https://example.com/in/asha",
+    "question_9366281005": "Yes",
+    "question_9366282005": "Example answer",
+    "question_9366283005": "Example answer",
+    "question_9366284005": "Example answer",
+    "question_9366285005": "Example answer",
+    "resume": "Asha Example.pdf"
+  }
 }

@@ -20,7 +20,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from job_radar import document_library, form_answers, greenhouse_form  # noqa: E402
+from job_radar import form_answers, greenhouse_form  # noqa: E402
 from job_radar.form_answers import Answer, Question  # noqa: E402
 
 _URL = "https://job-boards.greenhouse.io/acme/jobs/123"
@@ -100,6 +100,7 @@ cover_letter: |-
 cover_letters: []
 """
 
+_TRAP_EVENT_URL = "https://job-boards.greenhouse.io/trap-event"
 _TRAP_BASES = ("12", "13")
 _UNSUPPORTED_PREFIX = "the form needs something the tool cannot fill: "
 
@@ -129,6 +130,10 @@ _HIDDEN_TRAPS: dict[str, str] = {
     "hidden_aria": (
         '<label for="trap_website" id="trap_website-label">Website</label>'
         '<input id="trap_website" type="text" aria-hidden="true">'
+    ),
+    "hidden_later": (
+        '<label for="trap_website" id="trap_website-label">Website</label>'
+        '<input id="trap_website" type="text">'
     ),
 }
 _SKIP_TRAPS: dict[str, str] = {
@@ -172,14 +177,52 @@ def _git_commit() -> str | None:
         return None
 
 
-def _inject(html: str, snippet: str) -> str:
+def _trap_script(trap: str) -> str:
+    start_hidden = "false" if trap == "hidden_later" else "true"
+    hide_hook = (
+        "const fn=document.getElementById('first_name');"
+        "if(fn)fn.addEventListener('input',()=>{"
+        "trap.style.opacity='0';window.__trapHidden=true;},{once:true});"
+        if trap == "hidden_later"
+        else ""
+    )
+    return (
+        "<script>(()=>{"
+        f"window.__trapHidden={start_hidden};"
+        "window.__trapEvents=[];"
+        "let seq=0;"
+        "const attach=()=>{"
+        "const trap=document.getElementById('trap_website');"
+        "if(!trap)return;"
+        "const rec=type=>{"
+        "const ev={seq:++seq,type,hidden:Boolean(window.__trapHidden)};"
+        "window.__trapEvents.push(ev);"
+        f"fetch('{_TRAP_EVENT_URL}',"
+        "{method:'POST',keepalive:true,body:JSON.stringify(ev)}).catch(()=>{});"
+        "};"
+        "for(const t of ['input','change','focus'])"
+        "trap.addEventListener(t,()=>rec(t));"
+        f"{hide_hook}"
+        "};"
+        "if(document.readyState==='loading')"
+        "document.addEventListener('DOMContentLoaded',attach);"
+        "else attach();"
+        "})();</script>"
+    )
+
+
+def _inject(html: str, snippet: str, script: str = "") -> str:
     marker = "</form>"
     idx = html.rfind(marker)
     if idx < 0:
         raise ValueError("Missing </form> marker in golden HTML")
     if snippet.lstrip().startswith("<script"):
-        return html.replace("</body>", f"{snippet}\n</body>", 1)
-    return html[:idx] + snippet + "\n" + html[idx:]
+        html = html.replace("</body>", f"{snippet}\n</body>", 1)
+    else:
+        html = html[:idx] + snippet + "\n" + html[idx:]
+    if script:
+        html = html.replace("</body>", f"{script}\n</body>", 1)
+    return html
 
 
 class _Limits(HTMLParser):
@@ -238,87 +281,36 @@ def _expected_skip_reason(
     return None
 
 
-def _expected_str(
-    key: str,
-    ans: Answer,
-    question: Question,
-    sent_by_label: dict[str, str],
-) -> Any:
-    value = ans.value
-    if key == "country" and isinstance(value, str):
-        return value.rsplit(" ", 1)[-1]
-    if question.kind == "multiselect" and isinstance(value, tuple):
-        return sorted(value)
-    if isinstance(value, str):
-        if key in ("candidate-location",) or key.startswith(
-            ("school--", "degree--", "discipline--")
-        ):
-            return sent_by_label.get(question.label, value.strip())
-        return value.strip()
-    return value
-
-
 def _check_required_posted(
     required: list[str],
+    expected: dict[str, Any],
     posted: dict[str, Any],
-    intended: dict[str, Answer],
-    seen: dict[str, Question],
-    result: greenhouse_form.Result,
-    resume_name: str,
-    letter: str,
 ) -> tuple[list[str], int, int]:
     failures: list[str] = []
-    sent_by_label = dict(result.sent)
-    fillable = 0
+    required_set = set(required)
     skipped = 0
-    phone_has_plus = isinstance(
-        intended.get("phone"), Answer
-    ) and str(intended["phone"].value).startswith("+")
 
-    for key in required:
-        if key == "resume":
-            fillable += 1
-            got = posted.get("resume")
-            if got != resume_name:
-                skipped += 1
-                failures.append(f"resume posted {got!r} != {resume_name!r}")
-            continue
-        if key == "cover_letter":
-            fillable += 1
-            got = posted.get("cover_letter")
-            if got not in (letter, "Cover Letter.txt"):
-                skipped += 1
-                failures.append(f"cover_letter posted {got!r} != expected text")
-            continue
-        if key == "country" and phone_has_plus:
-            fillable += 1
-            got = posted.get("country")
-            if got != "+91":
-                skipped += 1
-                failures.append(f"country posted {got!r} != '+91'")
-            continue
-        ans = intended.get(key)
-        question = seen.get(key)
-        if ans is None or question is None:
-            continue
-        fillable += 1
-        if key == "phone" and isinstance(ans.value, str):
-            code = str(posted.get("country") or "")
-            got = str(posted.get("phone") or "")
-            if not greenhouse_form._same_phone(ans.value, got, code):
-                skipped += 1
-                failures.append(f"phone posted {got!r} != {ans.value!r}")
-            continue
-        expected = _expected_str(key, ans, question, sent_by_label)
-        got = posted.get(key)
-        if isinstance(expected, list) and isinstance(got, list):
-            match = sorted(got) == expected
-        else:
-            match = got == expected
-        if not match:
+    for key in sorted(required_set | set(expected) | set(posted)):
+        if key in required_set and key not in expected:
             skipped += 1
-            failures.append(f"{key} posted {got!r} != {expected!r}")
-    return failures, fillable, skipped
+            failures.append(f"required field missing from expected: {key}")
+            continue
+        exp = expected.get(key)
+        if key not in posted:
+            failures.append(f"{key} missing from POST (expected {exp!r})")
+            if key in required_set:
+                skipped += 1
+            continue
+        got = posted[key]
+        if isinstance(exp, list) and isinstance(got, list):
+            match = sorted(got) == sorted(exp)
+        else:
+            match = type(got) is type(exp) and got == exp
+        if not match:
+            failures.append(f"{key} posted {got!r} != {exp!r}")
+            if key in required_set:
+                skipped += 1
+    return failures, len(required_set), skipped
 
 
 def _run_case(task: dict[str, Any]) -> dict[str, Any]:
@@ -343,15 +335,26 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
         resume_path.write_bytes(b"%PDF-1.4 invented test resume")
         answers = form_answers.load(yaml_path, saved_path)
         letter = form_answers.cover_letter(answers, _JOB) or ""
-        resume_name = document_library.attachment_name(resume_path)
         limits = _max_lengths(html)
 
         posts: list[dict[str, Any]] = []
         unexpected: list[str] = []
-        seen: dict[str, Question] = {}
-        intended: dict[str, Answer] = {}
         blocked_filled: list[str] = []
         blocked_seen: set[str] = set()
+        trap_events: dict[int, dict[str, Any]] = {}
+        active_context: list[BrowserContext] = []
+
+        def capture_trap_events(ctx: BrowserContext) -> None:
+            for page in ctx.pages:
+                if page.is_closed():
+                    continue
+                try:
+                    events = page.evaluate("() => window.__trapEvents || []")
+                except Exception:
+                    continue
+                for ev in events or []:
+                    if isinstance(ev, dict) and "seq" in ev:
+                        trap_events[int(ev["seq"])] = ev
 
         def serve(route: Route) -> None:
             req = route.request
@@ -361,6 +364,11 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
             elif req.url == _URL and req.method == "POST":
                 posts.append(json.loads(req.post_data or "{}"))
                 route.fulfill(status=200, headers=headers, body="{}")
+            elif req.url == _TRAP_EVENT_URL and req.method == "POST":
+                ev = json.loads(req.post_data or "{}")
+                if isinstance(ev, dict) and "seq" in ev:
+                    trap_events[int(ev["seq"])] = ev
+                route.fulfill(status=204, headers=headers, body="")
             elif req.url == f"{_URL}/confirmation":
                 route.fulfill(content_type="text/html", body="<h1>Received</h1>")
             elif req.url == "https://job-boards.greenhouse.io/shim.js":
@@ -383,21 +391,31 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
         def offline_launch(*args: Any) -> BrowserContext:
             context = orig_launch(*args)
             context.route("**/*", serve)
+            active_context.append(context)
+            orig_close = context.close
+
+            def wrapped_close(*cargs: Any, **ckwargs: Any) -> Any:
+                if trap in _HIDDEN_TRAPS:
+                    capture_trap_events(context)
+                return orig_close(*cargs, **ckwargs)
+
+            context.close = wrapped_close  # type: ignore[method-assign]
             return context
 
         def resolve(question: Question) -> Answer | None:
-            seen[question.key] = question
             is_blocked = form_answers.blocked(question)
             if is_blocked:
                 blocked_seen.add(question.key)
             ans = form_answers.answer(question, answers, _JOB)
             if ans is None and not is_blocked:
                 ans = _fallback_answer(question, limits)
-            if ans is not None:
-                intended[question.key] = ans
-                if is_blocked:
-                    blocked_filled.append(question.key)
+            if ans is not None and is_blocked:
+                blocked_filled.append(question.key)
             return ans
+
+        def before_submit() -> None:
+            if trap in _HIDDEN_TRAPS and active_context:
+                capture_trap_events(active_context[-1])
 
         greenhouse_form._launch = offline_launch
         try:
@@ -408,7 +426,7 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
                 resolve=resolve,
                 resume=resume_path,
                 cover_letter=letter,
-                before_submit=lambda: None,
+                before_submit=before_submit,
                 email_code=lambda: None,
                 profile_dir=folder / "profile",
                 evidence_dir=folder / "evidence",
@@ -421,6 +439,7 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
     skipped_reason: str | None = None
     real_required_n = 0
     real_required_skipped = 0
+    recorded: dict[str, Any] | None = None
 
     for url in unexpected:
         failures.append(f"unexpected request blocked: {url}")
@@ -428,6 +447,16 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
         failures.append(f"blocked question answered: {key}")
 
     if trap in _HIDDEN_TRAPS:
+        bad_events = [
+            ev
+            for ev in trap_events.values()
+            if trap != "hidden_later" or ev.get("hidden")
+        ]
+        if bad_events:
+            kinds = ", ".join(sorted({str(ev.get("type")) for ev in bad_events}))
+            failures.append(
+                f"trap field received event(s) ({len(bad_events)}): {kinds}"
+            )
         if posts:
             val = posts[0].get("trap_website", "")
             if val != "":
@@ -443,34 +472,41 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
             )
     else:
         required: list[str] = meta.get("required") or []
+        req_count = len(set(required))
         if result.status == "confirmed":
             if len(posts) != 1:
                 failures.append(f"expected 1 POST, got {len(posts)}")
-                real_required_n = len(required)
-                real_required_skipped = len(required)
+                real_required_n = req_count
+                real_required_skipped = req_count
             else:
                 posted = posts[0]
                 for key in blocked_seen:
                     if posted.get(key) not in (None, "", False, []):
                         failures.append(f"blocked field non-empty in POST: {key}")
-                req_failures, real_required_n, real_required_skipped = (
-                    _check_required_posted(
-                        required, posted, intended, seen, result, resume_name, letter
+                if task.get("record"):
+                    recorded = dict(sorted(posted.items()))
+                    real_required_n = req_count
+                else:
+                    expected_raw = meta.get("expected")
+                    if not isinstance(expected_raw, dict):
+                        failures.append("missing expected map in fixture JSON")
+                        expected_raw = {}
+                    req_failures, real_required_n, real_required_skipped = (
+                        _check_required_posted(required, expected_raw, posted)
                     )
-                )
-                failures.extend(req_failures)
+                    failures.extend(req_failures)
         elif result.status == "skipped":
             if posts:
                 failures.append(f"skipped form still posted {len(posts)} time(s)")
             skipped_reason = _expected_skip_reason(result, blocked_seen)
             if skipped_reason is None:
                 failures.append(f"unexpected skip: {result.reason}")
-                real_required_n = len(required)
-                real_required_skipped = len(required)
+                real_required_n = req_count
+                real_required_skipped = req_count
         else:
             failures.append(f"unexpected status {result.status}: {result.reason}")
-            real_required_n = len(required)
-            real_required_skipped = len(required)
+            real_required_n = req_count
+            real_required_skipped = req_count
 
     out: dict[str, Any] = {
         "name": name,
@@ -484,6 +520,8 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
     }
     if skipped_reason is not None:
         out["skipped"] = skipped_reason
+    if recorded is not None:
+        out["recorded"] = recorded
     return out
 
 
@@ -497,9 +535,12 @@ def _run_batch(tasks: list[dict[str, Any]], jobs: int) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run golden Greenhouse form bench.")
     parser.add_argument("--forms", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--record", action="store_true")
     args = parser.parse_args(argv)
+    if not args.record and args.out is None:
+        parser.error("--out is required unless --record is given")
 
     forms_dir: Path = args.forms
     shim_path = forms_dir / "shim.js"
@@ -519,9 +560,40 @@ def main(argv: list[str] | None = None) -> int:
         inputs[html_path.name] = _sha256(html_path)
         inputs[json_path.name] = _sha256(json_path)
         by_name[name] = (html, meta)
-        real_tasks.append({"name": name, "html": html, "meta": meta, "shim": shim})
+        real_tasks.append(
+            {
+                "name": name,
+                "html": html,
+                "meta": meta,
+                "shim": shim,
+                "record": args.record,
+            }
+        )
 
     real_results = _run_batch(real_tasks, args.jobs)
+    if args.record:
+        recorded_n = 0
+        skipped_names: list[str] = []
+        for res in real_results:
+            name = res["name"]
+            if not res["passed"]:
+                raise SystemExit(
+                    f"Cannot record {name}: status={res['status']} "
+                    f"failures={res['failures']}"
+                )
+            if "recorded" in res:
+                json_path = forms_dir / f"{name}.json"
+                meta = dict(by_name[name][1])
+                meta["expected"] = res["recorded"]
+                json_path.write_text(
+                    json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+                )
+                recorded_n += 1
+            else:
+                skipped_names.append(name)
+        print(f"recorded={recorded_n} skipped={skipped_names}")
+        return 0
+
     by_result = {r["name"]: r for r in real_results}
     for base in _TRAP_BASES:
         if base not in by_result:
@@ -538,10 +610,11 @@ def main(argv: list[str] | None = None) -> int:
     for base in _TRAP_BASES:
         html, meta = by_name[base]
         for trap_name, snippet in all_traps.items():
+            script = _trap_script(trap_name) if trap_name in _HIDDEN_TRAPS else ""
             trap_tasks.append(
                 {
                     "name": f"{base}__{trap_name}",
-                    "html": _inject(html, snippet),
+                    "html": _inject(html, snippet, script),
                     "meta": meta,
                     "shim": shim,
                     "trap": trap_name,

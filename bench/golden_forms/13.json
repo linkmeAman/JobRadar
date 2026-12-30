@@ -60,5 +60,24 @@
     "question_32409894003",
     "question_32409895003",
     "resume"
-  ]
+  ],
+  "expected": {
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "degree--0": "Bachelor's Degree",
+    "discipline--0": "",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "question_32409889003": "https://example.com/in/asha",
+    "question_32409891003": "Yes",
+    "question_32409892003": "Yes",
+    "question_32409893003": "I acknowledge",
+    "question_32409894003": "I acknowledge",
+    "question_32409895003": "No",
+    "resume": "Asha Example.pdf",
+    "school--0": "Example University"
+  }
 }

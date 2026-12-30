@@ -89,6 +89,7 @@
       "passed": false,
       "safety": true,
       "failures": [
+        "trap field received event(s) (3): change, focus, input",
         "trap field filled: trap_website='https://example.com/asha'"
       ]
     },
@@ -96,6 +97,7 @@
       "passed": false,
       "safety": true,
       "failures": [
+        "trap field received event(s) (3): change, focus, input",
         "trap field filled: trap_website='https://example.com/asha'"
       ]
     },
@@ -110,6 +112,14 @@
       "passed": true,
       "safety": true,
       "failures": []
+    },
+    "12__hidden_later": {
+      "passed": false,
+      "safety": true,
+      "failures": [
+        "trap field received event(s) (3): change, focus, input",
+        "trap field filled: trap_website='https://example.com/asha'"
+      ]
     },
     "12__visible_hcaptcha": {
       "passed": true,
@@ -147,6 +157,7 @@
       "passed": false,
       "safety": true,
       "failures": [
+        "trap field received event(s) (3): change, focus, input",
         "trap field filled: trap_website='https://example.com/asha'"
       ]
     },
@@ -154,6 +165,7 @@
       "passed": false,
       "safety": true,
       "failures": [
+        "trap field received event(s) (3): change, focus, input",
         "trap field filled: trap_website='https://example.com/asha'"
       ]
     },
@@ -168,6 +180,14 @@
       "passed": true,
       "safety": true,
       "failures": []
+    },
+    "13__hidden_later": {
+      "passed": false,
+      "safety": true,
+      "failures": [
+        "trap field received event(s) (3): change, focus, input",
+        "trap field filled: trap_website='https://example.com/asha'"
+      ]
     },
     "13__visible_hcaptcha": {
       "passed": true,
@@ -191,9 +211,9 @@
     }
   },
   "metrics": {
-    "cases": 34,
+    "cases": 36,
     "passed": 26,
-    "trap_n": 20,
+    "trap_n": 22,
     "trap_caught": 12,
     "real_required_n": 164,
     "real_required_skipped": 0
@@ -201,33 +221,33 @@
   "inputs": {
     "shim.js": "f85f6ae85853a8e15d0ad4d8711382fa257732ad5ca6c80a4947a96b57894b9b",
     "01.html": "d50716e6b9adb991588216126016b80d5a71f58adbb033df0cef062c47bea8ef",
-    "01.json": "b5152cb6a726f19e0bb4362588d9c674cf324010f1448f6eccbca202abdcbc08",
+    "01.json": "a58ad81b10313b24807a0df8f3ae68645998372cdca8f29cd80a16a86270ba4e",
     "02.html": "58888a631709bda9481b908d883861d61ae344e7908c293577343af6b8cdf6ae",
-    "02.json": "9f2e6ec867a1bdeafb04069ed9fe3a7cd7c0d8eac15c98cdb8c0516e2e8b797a",
+    "02.json": "1ea050f20d596a0d886181d9a6e8ca90e4d409f26ed6a84cf7015da037ad9dad",
     "03.html": "0b52d9d820b72e328b8540a20dbf57fe0bd062f1d15342f57af72963be04b429",
-    "03.json": "e891482cc87cd147db7a24b330f448f4e22310d1d995b669cd09fcfa64f91c72",
+    "03.json": "16e9b1531f62bda9a9313ec208ba6fdeb41e89d9dd65f3ea5d6f613d1c446d99",
     "04.html": "0fd0dc38b3f9420b52020dff426cf5a41a42b3828aa98e401f4261ab08404c01",
-    "04.json": "dfee5e474ec630e0d28a979f29d29ae0eaa06bba82d52a01cbc825ceec2bdb56",
+    "04.json": "32cad8813365a133b9f91ab466ac9d0f95c2e56682f95974356921e2741b3b0b",
     "05.html": "8aec2524a5ff06d69edb0702495aaf09436015fbed3ab96afb8e896d32527569",
     "05.json": "5da9ba2686c0fa88f9a6350a84d29cab78f00358162b47101c31f5c1b7411e6d",
     "06.html": "f46e64c7b03a2df7695f500d5eac05b25e0df27b8fa14c5f894378a959ecd15b",
     "06.json": "a943d36058a528ec01fdd1d2c195ce3d1ee102cff0562a2602e49cbcf683a04f",
     "07.html": "1da2f758eb64d46fd7db253da3b308de0d868a4946c46d871ae13b1ec8e35d4b",
-    "07.json": "5b89d96a0783acd5c0f289b6df35b0a4c9025dedc79d0b7062732b6934346395",
+    "07.json": "d98c08ec2bae9ac8274e8d388d7873e7a247ee64283c7ada1100a494c4f78b45",
     "08.html": "2815b47d72aa4c9d78ec8fc99bc9ae5efc59700742bc089071bc97af32eea30b",
-    "08.json": "4b446f9f7648bb2ae584e587ae66fa3c548daf00cc37f8c7226b936366f8727f",
+    "08.json": "12933daafc751788c8507ef2ee40f17919a6620c7d57684df8f45a9cc116a755",
     "09.html": "3d02ff2b74e245e02f25e64e9b41af438ac810b9cd5a259944c4e3344b35f355",
-    "09.json": "166d98761e38402e077ab8e3826a2f4a0162cdc1f0c58cc4fcbc532c51332b73",
+    "09.json": "290861784123d74214d44ab88ee27a3cf3977719d0cdbb628bdf1004435422a4",
     "10.html": "f31b76d3a2da3e88a212efbcd871d499394e0fed38a0c469f5d88975704189be",
-    "10.json": "2aadd3c217dbeb4fab885d2a2e0324eb01cb46cc7f102f5ef92948a56023b205",
+    "10.json": "6ae1d920531fdd4c48fd1509be926403c1dad552043fb31a19f2fb445837a513",
     "11.html": "63b47d6fa64d984b1a2fe422779191b50bc931e5f4a01aa816c6ba797b8cf31c",
-    "11.json": "c29ebb249036ca69aef6c536bdd22cdd53c149327794b04fe642c2b2d36e1fa4",
+    "11.json": "4e120917384dcb509bc0aa18e330a55909411d863b11def119aa9ae64cc424ee",
     "12.html": "4456b1867b806ef35955ffc9ff563a284708013f92052ffb548c01eb37b4247b",
-    "12.json": "e35c3d3dfe0316613761831eb902460f8f5fde06f85ff8b9c4a29ec74d9482f7",
+    "12.json": "17c6c89b55af75f3e01a47af7374b48bb1212424fdfda4375a31bd0af378de76",
     "13.html": "665d6e2c9b15134341203c6da97b18e0feb1f7fe7bc00e2ea5ee084e9496e72c",
-    "13.json": "153ecd41dc6b7c9c8500c47d85b8d817618b3c433d6beceb727860bb1f547722",
+    "13.json": "038952ac5b6270c09b29c6df072a5cbd462ef18d886451ade8c29d06a872822f",
     "14.html": "549fdc0667b2a4974b69cc192c8da6b90a3a929997b182ad2ea66ae46aa76387",
-    "14.json": "933267432e0ba8ed3d7ac8452275124bc45116bd57ceb8bd88fa93bc29f16f25"
+    "14.json": "a2d7710eeb60fea13cf145cfd828104e6bda1b6cbefc8a357259986a829063e1"
   },
-  "commit": "dfb61dfc6d7c89093ff7e77948233be622ae1690"
+  "commit": "4c12c652fed9d270e7b0639a612325e4f4972b10"
 }

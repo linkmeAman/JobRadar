@@ -163,18 +163,23 @@ def _compare_forms(
     trap_after = am.get("trap_caught", 0)
     trap_n_b = bm.get("trap_n", 0)
     trap_n_a = am.get("trap_n", 0)
+    trap_worse = trap_after < trap_before
     lines.append(
-        f"| trap_caught | {trap_before}/{trap_n_b} | {trap_after}/{trap_n_a} "
-        f"| {trap_after - trap_before:+d} | — | — |"
+        f"| trap_caught (safety) | {trap_before}/{trap_n_b} | {trap_after}/{trap_n_a} "
+        f"| {trap_after - trap_before:+d} | count "
+        f"| {'worse' if trap_worse else 'ok'} |"
     )
 
     skip_before = bm.get("real_required_skipped", 0)
     skip_after = am.get("real_required_skipped", 0)
     req_n_b = bm.get("real_required_n", 0)
     req_n_a = am.get("real_required_n", 0)
+    skip_worse = skip_after > skip_before
     lines.append(
-        f"| real_required_skipped | {skip_before}/{req_n_b} | {skip_after}/{req_n_a} "
-        f"| {skip_after - skip_before:+d} | — | — |"
+        f"| real_required_skipped (safety) | {skip_before}/{req_n_b} "
+        f"| {skip_after}/{req_n_a} "
+        f"| {skip_after - skip_before:+d} | count "
+        f"| {'worse' if skip_worse else 'ok'} |"
     )
 
     regressed = [
@@ -183,11 +188,11 @@ def _compare_forms(
         if b_cases.get(name, {}).get("passed")
         and not a_cases.get(name, {}).get("passed")
     ]
-    safety_worse = bool(regressed)
+    safety_worse = trap_worse or skip_worse or bool(regressed)
     detail = ", ".join(regressed) if regressed else "none"
     lines.append(
         f"| cases that got worse | 0 | {len(regressed)} | {len(regressed):+d} "
-        f"| {detail} | {'worse' if safety_worse else 'ok'} |"
+        f"| {detail} | {'worse' if regressed else 'ok'} |"
     )
     return lines, safety_worse
 
