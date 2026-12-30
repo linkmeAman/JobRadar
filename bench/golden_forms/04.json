@@ -1,0 +1,133 @@
+{
+  "options": {
+    "question_9803499101": [
+      "Award Announcement - Employer Recognition",
+      "Built In",
+      "Event",
+      "Facebook",
+      "Glassdoor",
+      "Handshake",
+      "I am a current employee/contractor",
+      "I am a former employee/contractor",
+      "I am connected to a former employee/contractor",
+      "I was referred by a current employee",
+      "Indeed",
+      "Instagram",
+      "Invited to apply by a Acme Recruiter",
+      "LinkedIn - I was messaged by a Acme recruiter",
+      "LinkedIn - Job posting",
+      "LinkedIn - I saw your content when scrolling",
+      "Acme Website",
+      "One of my LinkedIn connections posted about Acme",
+      "Other",
+      "Recruiting Agency",
+      "Search Engine (Google, etc.)",
+      "X (Twitter)"
+    ],
+    "question_9803501101": [
+      "Yes",
+      "No"
+    ],
+    "question_9803502101": [
+      "Yes",
+      "No"
+    ],
+    "question_9803503101": [
+      "0-2 years",
+      "2-4 years",
+      "4-6 years",
+      "6-8 years",
+      "8-10 years",
+      "10+ years"
+    ],
+    "question_9803504101": [
+      "0-2 years",
+      "2-4 years",
+      "4-6 years",
+      "6-8 years",
+      "8-10 years",
+      "10+ years"
+    ],
+    "question_9803506101": [
+      "Employed",
+      "Serving notice",
+      "Unemployed"
+    ],
+    "question_9803511101": [
+      "Acme Recruitment Notice"
+    ],
+    "4011754101": [
+      "Male",
+      "Female",
+      "Non-Binary",
+      "Prefer Not to Say",
+      "Prefer to Self Identify"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_9803499101",
+    "question_9803501101",
+    "question_9803502101",
+    "question_9803503101",
+    "question_9803504101",
+    "question_9803505101",
+    "question_9803506101",
+    "question_9803507101",
+    "question_9803508101",
+    "question_9803509101",
+    "question_9803511101",
+    "resume"
+  ],
+  "expected": {
+    "4011754101": "Prefer Not to Say",
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_9803499101": "Acme Website",
+    "question_9803500101": "Example answer",
+    "question_9803501101": "Yes",
+    "question_9803502101": "Yes",
+    "question_9803503101": "4-6 years",
+    "question_9803504101": "0-2 years",
+    "question_9803505101": "No",
+    "question_9803506101": "Employed",
+    "question_9803507101": "Example Labs",
+    "question_9803508101": "Example answer",
+    "question_9803509101": "Example answer",
+    "question_9803510101": "https://example.com/in/asha",
+    "question_9803511101": "Acme Recruitment Notice",
+    "resume": "Asha Example.pdf"
+  },
+  "made_up": [
+    "question_9803500101",
+    "question_9803501101",
+    "question_9803504101",
+    "question_9803506101",
+    "question_9803508101",
+    "question_9803509101"
+  ]
+}

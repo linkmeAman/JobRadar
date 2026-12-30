@@ -1,0 +1,38 @@
+{
+  "options": {
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ]
+  },
+  "required": [
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone"
+  ],
+  "expected": {
+    "country": "+1",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "Example answer",
+    "first_name": "Example answer",
+    "last_name": "Example answer",
+    "phone": "Example answer",
+    "preferred_name": "Example answer",
+    "question_70868666": "https://example.com/in/asha",
+    "question_70868667": "https://example.com/asha",
+    "resume": "Asha Example.pdf"
+  },
+  "made_up": [
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "preferred_name"
+  ]
+}

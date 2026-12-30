@@ -1,0 +1,144 @@
+{
+  "options": {
+    "question_35605654003": [
+      "Basic \u2013 I can enter data and do simple formatting",
+      "Intermediate \u2013 I know basic formulas like SUM and AVERAGE",
+      "Advanced \u2013 I regularly use VLOOKUP, SUMIF, Pivot Tables, and conditional formatting",
+      "Expert \u2013 I also use macros, array formulas, and complex data analysis (Ideal)"
+    ],
+    "question_35605655003": [
+      "I have theoretical knowledge but no practical experience",
+      "I have done it occasionally with supervision",
+      "I can independently prepare journal entries and maintain ledgers accurately",
+      "I have extensive experience including month-end adjustments, accruals, and reconciliations"
+    ],
+    "question_35605656003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605406003": [
+      "Immediate Joiner",
+      "15 days",
+      "30 days",
+      "45 days",
+      "60 days",
+      "90 days",
+      "90+ days"
+    ],
+    "question_35605410003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605411003": [
+      "Company Website",
+      "LinkedIn",
+      "Indeed",
+      "BuiltIn",
+      "Referred by current employee"
+    ],
+    "question_35605412003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605413003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605416003": [
+      "United States",
+      "Hyderabad, Telangana, India",
+      "Any other locations in India"
+    ],
+    "question_35605417003": [
+      "Yes",
+      "No"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_35605406003",
+    "question_35605407003",
+    "question_35605410003",
+    "question_35605411003",
+    "question_35605412003",
+    "question_35605413003",
+    "question_35605414003",
+    "question_35605415003",
+    "question_35605416003",
+    "question_35605417003",
+    "question_35605418003",
+    "question_35605651003",
+    "question_35605652003",
+    "question_35605653003",
+    "question_35605654003",
+    "question_35605655003",
+    "question_35605656003",
+    "question_35605657003",
+    "resume"
+  ],
+  "expected": {
+    "candidate-location": "Pune, Maharashtra, India",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_35605406003": "30 days",
+    "question_35605407003": "Example answer",
+    "question_35605408003": "https://example.com/in/asha",
+    "question_35605409003": "https://example.com/asha",
+    "question_35605410003": "Yes",
+    "question_35605411003": "Company Website",
+    "question_35605412003": "Yes",
+    "question_35605413003": "Yes",
+    "question_35605414003": "Example answer",
+    "question_35605415003": "Example answer",
+    "question_35605416003": "United States",
+    "question_35605417003": "Yes",
+    "question_35605418003": "Example answer",
+    "question_35605651003": "Example answer",
+    "question_35605652003": "Example answer",
+    "question_35605653003": "Example answer",
+    "question_35605654003": "Basic \u2013 I can enter data and do simple formatting",
+    "question_35605655003": "I have theoretical knowledge but no practical experience",
+    "question_35605656003": "Yes",
+    "question_35605657003": "2800000",
+    "resume": "Asha Example.pdf"
+  },
+  "made_up": [
+    "question_35605407003",
+    "question_35605412003",
+    "question_35605413003",
+    "question_35605414003",
+    "question_35605415003",
+    "question_35605416003",
+    "question_35605417003",
+    "question_35605418003",
+    "question_35605651003",
+    "question_35605652003",
+    "question_35605653003",
+    "question_35605654003",
+    "question_35605655003",
+    "question_35605656003"
+  ]
+}

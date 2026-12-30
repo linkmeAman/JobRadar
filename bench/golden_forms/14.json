@@ -1,0 +1,143 @@
+{
+  "options": {
+    "question_5742658009": [
+      "Yes",
+      "No"
+    ],
+    "question_5742661009": [
+      "Yes",
+      "No"
+    ],
+    "question_5742662009": [
+      "Yes",
+      "No"
+    ],
+    "veteran_status": [
+      "I don't wish to answer",
+      "I identify as one or more of the classifications of a protected veteran",
+      "I am not a protected veteran"
+    ],
+    "gender": [
+      "Decline To Self Identify",
+      "Female",
+      "Male"
+    ],
+    "4005211009": [
+      "Man",
+      "Non-binary",
+      "Woman",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005212009": [
+      "Black or of African descent",
+      "East Asian",
+      "Hispanic, Latinx or of Spanish Origin",
+      "Indigenous, American Indian or Alaska Native",
+      "Middle Eastern or North African",
+      "Native Hawaiian or Pacific Islander",
+      "South Asian",
+      "Southeast Asian",
+      "White or European",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005213009": [
+      "Asexual",
+      "Bisexual and/or pansexual",
+      "Gay",
+      "Heterosexual",
+      "Lesbian",
+      "Queer",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005214009": [
+      "Yes",
+      "No",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005215009": [
+      "Yes",
+      "No",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005216009": [
+      "Yes, I am a veteran or active member",
+      "No, I am not a veteran or active member",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "hispanic_ethnicity": [
+      "Yes",
+      "No",
+      "Decline To Self Identify"
+    ]
+  },
+  "required": [
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_5742657009",
+    "question_5742658009",
+    "question_5742659009",
+    "question_5742660009",
+    "question_5742661009",
+    "question_5742662009",
+    "resume"
+  ],
+  "expected": {
+    "4005211009": [
+      "Man"
+    ],
+    "4005212009": [
+      "Black or of African descent"
+    ],
+    "4005213009": [
+      "Asexual"
+    ],
+    "4005214009": "Yes",
+    "4005215009": "Yes",
+    "4005216009": "Yes, I am a veteran or active member",
+    "country": "+91",
+    "cover_letter": "Hello Acme team,\n\nI am applying for the Backend Engineer role. I have worked with Python, SQL, PostgreSQL, Docker, and REST APIs.",
+    "email": "asha@example.com",
+    "first_name": "Asha",
+    "gender": "Decline To Self Identify",
+    "hispanic_ethnicity": "Yes",
+    "last_name": "Example",
+    "phone": "+919812345678",
+    "preferred_name": "Asha",
+    "question_5742657009": "https://example.com/in/asha",
+    "question_5742658009": "Yes",
+    "question_5742659009": "Example answer",
+    "question_5742660009": "30",
+    "question_5742661009": "Yes",
+    "question_5742662009": "Yes",
+    "resume": "Asha Example.pdf",
+    "veteran_status": "I don't wish to answer"
+  },
+  "made_up": [
+    "4005211009",
+    "4005212009",
+    "4005213009",
+    "4005214009",
+    "4005215009",
+    "4005216009",
+    "hispanic_ethnicity",
+    "question_5742659009",
+    "question_5742661009",
+    "question_5742662009"
+  ]
+}
