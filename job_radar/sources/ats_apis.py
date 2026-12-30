@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 BOARDS_PATH = Path(__file__).with_name("ats_boards.json")
 ETAG_KEY = "ats_etags"
+UNREAD_KEY = "ats_unread_boards"
 # Lever and Ashby include every description, so large employers exceed the default.
 MAX_BOARD_BYTES = 20 * 1024 * 1024
 _TECH_TITLE = re.compile(
@@ -30,6 +31,8 @@ _TECH_TITLE = re.compile(
 # Board versions seen by the last run and not yet committed. main commits them
 # only after the jobs are stored, so a crashed run rereads those boards.
 _etags: dict[str, str] = {}
+# Boards a rate limit kept from being read; the next run reads them first.
+_unread: list[str] = []
 
 
 def _get_board(
@@ -64,6 +67,7 @@ def commit_etags(unfinished_urls: Sequence[str] = ()) -> None:
             del _etags[url]
     if _etags:
         scrape_state.set_runtime_value(ETAG_KEY, json.dumps(_etags))
+    scrape_state.set_runtime_value(UNREAD_KEY, json.dumps(_unread))
 
 
 def fetch_greenhouse(
@@ -427,6 +431,7 @@ def scrape(
         _etags.update(
             json.loads(scrape_state.get_runtime_value(ETAG_KEY) or "{}")
         )
+        _unread[:] = json.loads(scrape_state.get_runtime_value(UNREAD_KEY) or "[]")
     except Exception as exc:
         logger.warning("Could not load saved ATS state: %s", exc)
     unique = {
@@ -434,11 +439,18 @@ def scrape(
         for item in reversed(companies)
     }
 
+    waiting = set(_unread)
+    boards = sorted(
+        (item for item in unique.items() if item[0][0] in FETCHERS),
+        key=lambda item: "/".join(item[0]) not in waiting,
+    )
+    _unread.clear()
     limited: set[str] = set()
 
     def fetch(item: tuple[tuple[str, str], dict[str, Any]]) -> Any:
         (provider, slug), company = item
         if provider in limited:
+            _unread.append(f"{provider}/{slug}")
             return f"{provider}/{slug}: skipped after a rate limit"
         try:
             return FETCHERS[provider](
@@ -453,12 +465,11 @@ def scrape(
             response = getattr(exc.__cause__ or exc, "response", None)
             if getattr(response, "status_code", None) == 429:
                 limited.add(provider)
+                _unread.append(f"{provider}/{slug}")
             return f"{provider}/{slug}: {type(exc).__name__}: {exc}"
 
     with ThreadPoolExecutor(max_workers=8) as executor:
-        results = list(
-            executor.map(fetch, [item for item in unique.items() if item[0][0] in FETCHERS])
-        )
+        results = list(executor.map(fetch, boards))
     errors = [result for result in results if isinstance(result, str)]
     if errors and len(errors) == len(results):
         raise RuntimeError("; ".join(errors)[:500])
