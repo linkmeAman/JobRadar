@@ -45,9 +45,21 @@ They do not resolve a whole application. A “voluntary” group name
 does not mean every question is optional.
 
 The rules always stop on sensitive identity or bank account details, passwords,
-and declarations requiring personal or unassisted completion. These checks
-protect private data and avoid making a false declaration. The saved file has
-six such blocked question objects. Missing required answers, unsupported
+and declarations requiring personal or unassisted completion (including demands
+that the application, its answers, cover letter or take-home be written without
+AI or only in the applicant's own words, and mixed texts that combine that with
+an interview rule). Four employer-specific categories are not blocked, but are
+always asked once per employer (`employer_bound`): consent to or
+acknowledgement of the employer using AI in hiring, consent to recording or
+transcribing an interview (with or without AI), rules about AI or outside help
+in interviews only, and statements that using AI to fabricate or misrepresent is
+misconduct. They never use general rules, model suggestions, or another
+employer's answer. Skill and experience questions about AI, "AI Search" as a
+source, and ordinary privacy notices are unaffected. These checks
+protect private data and avoid making a false declaration. The 30 December study
+counted six blocked question objects under the rules in use then; that historical
+count predates the employer-specific handling added on 31 December. Missing
+required answers, unsupported
 required fields and unavailable attachments also stop completion. Unknown
 optional questions may stay blank. Sources: [blocking rules](../../job_radar/form_answers.py),
 [worker checks](../../job_radar/auto_apply.py) and

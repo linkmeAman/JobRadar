@@ -146,7 +146,11 @@ def suggest(question, types, answers, job, saved):
     candidates = types.get(question.label, ())
     if not candidates or candidates[0] not in _TYPES:
         return None
-    if not form_answers._valid_question(question) or form_answers.blocked(question):
+    if (
+        not form_answers._valid_question(question)
+        or form_answers.blocked(question)
+        or form_answers.employer_bound(question)
+    ):
         return None
     kind = candidates[0]
     normalized = form_answers._normalise(question.label)

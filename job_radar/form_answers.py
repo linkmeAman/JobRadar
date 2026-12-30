@@ -247,12 +247,155 @@ _COUNTRY_BOUND = re.compile(
     r"(?:permi\w*|eligib\w*|allowed|entitled) to work|"
     r"legally (?:\w+ )*work|work legally)\b"
 )
+_DECLARATION_REASON = (
+    "The form requires a declaration about personal or unassisted use."
+)
+_OLD_BLOCK = re.compile(
+    r"\b(no|not|without|never|haven t|hasn t|didn t)\b.*"
+    r"\b(ai|artificial intelligence|llms?|large language models?|"
+    r"automation|automated|bot|bots|assistance)\b|"
+    r"\b(ai|artificial intelligence|llms?|large language models?|"
+    r"automation|automated|bot|bots)\b.*"
+    r"\b(not|wasn t|weren t|isn t|aren t|prohibited|forbidden|disallowed)\b|"
+    r"\b(personally|myself|yourself|on my own|manually|independently)\b.*"
+    r"\b(complet|fill|submit)|"
+    r"\b(complet\w*|fill\w*|submit\w*)\b.*"
+    r"\b(personally|myself|yourself|manually|independently)\b|"
+    r"\b(complet\w*|fill\w*|submit\w*)\b.*\bby (?:me|you|the applicant)\b|"
+    r"\b(?:solely|entirely) my own (?:work|answers)\b"
+)
+_AI = (
+    r"(?:ai|artificial intelligence|llms?|(?:large )?language models?|generative|"
+    r"genai|chatgpt|gpt\w*|claude|gemini|chat ?bots?|co ?pilots?|automation|"
+    r"automated|bots?)"
+)
+_AID = re.compile(
+    rf"\b(?:{_AI}|writing (?:assistants?|aids?)|paraphras\w*|live coaching|plagiarism|"
+    r"(?:outside|external|third party) (?:help|assistance|tools?|resources?)|help "
+    r"from (?:others|someone else|another person)|generated (?:content|text|answers?|"
+    r"responses?|writing|motivation)|text generation|language generation|unaided|"
+    r"human (?:written|made)|(?:machine|human) writ\w*|"
+    r"machine (?:composed|supplied|generated|help)|"
+    r"sole author|alone (?:have |has )?(?:wrote|written)|personally (?:write|wrote))\b"
+)
+_DET = r"(?:this|my|your|the|these|those|our|any|all|every|each|written|such|job)"
+_WORK = re.compile(
+    rf"\b(?:(?:{_DET}|(?:applicant|candidate) s|original|ai (?:assisted|generated)|"
+    r"generated|submitted) (?:job )?applications?(?! of ai\b)|application (?:process|form|text|"
+    r"questions?|answers?|responses?|materials?|essay|writing|submission)|(?:these|"
+    rf"written) (?:questions?|prompts?)|{_DET} (?:own |original |written )?"
+    r"(?:answers?|responses?|form|submissions?)|(?:cover|motivation|application) "
+    r"letters?|(?:personal|supporting|motivation) (?:statement|response)|"
+    r"statement of (?:purpose|interest)|narratives?|essays?|homework|written tests?|submissions?|or assessments?|take home"
+    r"(?: assignments?)?(?! (?:pay|salary|amount|earnings|compensation))|(?:this|my|"
+    r"your|the|written|coding|technical|take home|live|online|timed) (?:assessments?|"
+    r"assignments?|exercises?|challenges?)|applications (?:written|drafted|prepared|"
+    r"completed|created|generated|submitted))\b"
+)
+_INT = re.compile(r"\b(?:interviews?|interviewed|interviewing)\b")
+_REC = re.compile(r"\b(?:record(?:ed|ing|ings)?|transcri(?:be|bed|bing|pts?|ption))\b")
+_FAB = re.compile(r"\b(?:fabricat|misrepresent|falsif|invent|deceiv|lie|forge)\w*\b")
+_EMP = re.compile(
+    r"\b(?:review(?! (?:our|the|this) (?:\w+ ){0,2}policy\b)|screen|assess|evaluat|"
+    r"rank|summari[sz]|transcrib|hiring|recruit|decision|selection|opt(?:ing)? out)\w*\b"
+)
+_NEG = re.compile(
+    r"\b(?:no|not|never|without|against|n t|cannot|prohibit\w*|forbid\w*|disallow\w*|"
+    r"ban(?:ned)?|reject\w*|disqualif\w*|omit\w*|exclud\w*|"
+    r"(?:can|don|won|isn|aren|wasn|weren|mustn|shouldn|couldn|didn|haven|hasn) t)\b"
+)
+_AUTH = re.compile(r"\b(?:draft|write|written|compose|generated|complete|own)\b")
+_SELF_Q = re.compile(
+    r"\b(?:how many years|rate your|experience (?:using|with)|have you\b.*\bbefore|"
+    r"your (?:overall )?(?:familiarity|experience|proficiency)|"
+    r"do you have\b.*\bexperience)\b"
+)
+_EMP_LIMIT = re.compile(
+    rf"\b{_AI} will not be used (?:for|in|to make) (?:evaluation|hiring decisions)"
+    r"(?: or (?:for|in|to make) (?:evaluation|hiring decisions))*\b|"
+    rf"\bno {_AI} will (?:evaluate|screen|rank|assess|review|make hiring decisions)\b"
+)
+_NO_AI_WILL = re.compile(rf"no {_AI} will be used(?: for .+)?")
+_P = r"(?:my|your|their|the (?:applicant|candidate) s) (?:own(?: original)?|original)"
+_OWN = re.compile(rf"\b{_P} (?:words|work|writing|answers?|responses?)\b")
+_SOLO = re.compile(
+    rf"\b(?:only|solely|entirely|strictly|completely) {_P}\b|\b(?:is|are|be|must be|"
+    rf"was|were|use|using) (?:only )?{_P} (?:words|work|writing|answers?|responses?)\b|"
+    r"\b(?:written|completed|prepared|authored|filled|submitted|created)\b.*\b"
+    r"by (?:me|you|the applicant|myself|yourself) alone\b"
+)
+# Words for something the applicant prepared: such a ban is about the application.
+_MADE = re.compile(
+    r"\b(?:cv|resume|portfolio|presentation|documents?|profile|biography|examples|"
+    r"attach\w*|statements?|slides?|decks?|handouts?|phrasing|"
+    r"questionnaires?|sections?|prompts?|content|text|writing|written|wrote|"
+    r"before|pre interview|prepar\w*|produc\w*|complet\w*|submit\w*|"
+    r"(?:was|were|have|has|had|did|haven t|didn t) (?:not )?used?)\b"
+)
+# After an employer or interview sentence, this still points at the application.
+_LIMIT = re.compile(
+    r"\b(?:not (?:be )?(?:allowed|permitted|accepted|used)|prohibited|forbidden)\b"
+)
+_SPLIT = re.compile(r"(?<=[.!?])\s+|;\s*|\r?\n+")
 
 
-def question_id(question: Question, country: str = "") -> str:
+def _ai_kind(text: str) -> str | None:
+    parts: list[str] = []
+    for raw in _SPLIT.split(text):
+        if s := _normalise(raw):
+            if parts and s.startswith("this includes"):
+                parts[-1] += f" {s}"
+            else:
+                parts.append(s)
+    rec = any(_INT.search(s) and _REC.search(s) and not _WORK.search(s) for s in parts)
+    rest, asked = [], False
+    for s in parts:
+        ai, w, i, q = (
+            re.search(rf"\b{_AI}\b", s), _WORK.search(s),
+            _INT.search(s), _SELF_Q.search(s),
+        )
+        aid = _AID.search(s) or re.search(r"\b(?:own|unaided)\b", s)
+        ask = (
+            (i and not (w or q) and (_REC.search(s) or aid))
+            or (ai and _FAB.search(s) and not (w or q))
+            or (ai and _EMP.search(s) and not (_NEG.search(s) or _AUTH.search(s) or q))
+            or (_EMP_LIMIT.search(s) and not w) or (rec and _NO_AI_WILL.fullmatch(s))
+        )
+        if _OLD_BLOCK.search(s) and _MADE.search(s):
+            ask = False
+        asked |= bool(ask)
+        if not ask:
+            rest.append(s)
+    j = " ".join(rest)
+    if (
+        _OLD_BLOCK.search(j)
+        or _SOLO.search(j)
+        or _WORK.search(j)
+        and (_AID.search(j) or _OWN.search(j) or asked and _LIMIT.search(j))
+    ):
+        return "block"
+    return "ask" if asked else None
+
+
+def employer_bound(question: Question) -> bool:
+    """True when an answer applies only to the employer that asked it."""
+    return not blocked(question) and _ai_kind(question.label) == "ask"
+
+
+def _country_bound(question: Question) -> bool:
+    return not employer_bound(question) and bool(
+        _COUNTRY_BOUND.search(_normalise(question.label))
+    )
+
+
+def question_id(question: Question, country: str = "", company: str = "") -> str:
     identity = [_normalise(question.label), question.kind, question.options]
-    if country and _COUNTRY_BOUND.search(identity[0]):
+    if country and _country_bound(question):
         identity.append(_country(country) or _normalise(country))
+    if company and employer_bound(question):
+        norm_company = normalize_company(company)
+        if norm_company:
+            identity.append(norm_company)
     return hashlib.sha256(
         json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -301,30 +444,42 @@ def _read_saved(path: Path) -> dict[str, Any]:
         raise AnswersError("Saved answers file cannot be read as JSON.") from None
     if not isinstance(saved, dict):
         raise AnswersError("Saved answers must be a JSON object.")
+    kept = {}
     for identity, record in saved.items():
         if (
             not isinstance(record, dict)
-            or set(record) - {"country"} != {"label", "kind", "options", "value"}
+            or set(record) - {"country", "company"}
+            != {"label", "kind", "options", "value"}
             or not isinstance(record["options"], list)
             or not isinstance(record.get("country", ""), str)
+            or not isinstance(record.get("company", ""), str)
         ):
             raise AnswersError("Saved answer has an invalid question record.")
         question = Question(
             "", record["label"], record["kind"], False, tuple(record["options"])
         )
+        if not _valid_question(question):
+            raise AnswersError("Saved answer does not match a valid question.")
+        reason = blocked(question)
+        if reason == _DECLARATION_REASON:
+            continue
+        if reason:
+            raise AnswersError("Saved answer does not match a valid question.")
+        company = record.get("company", "")
+        company_bound = employer_bound(question)
+        if company_bound and not normalize_company(company):
+            continue
         if (
-            not _valid_question(question)
-            or question_id(question, record.get("country", "")) != identity
-            or "country" in record
-            and (
-                not _country(record["country"])
-                or not _COUNTRY_BOUND.search(_normalise(question.label))
-            )
+            question_id(question, record.get("country", ""), company) != identity
             or not _valid_value(question, record["value"])
-            or blocked(question)
+            or "country" in record
+            and (not _country(record["country"]) or not _country_bound(question))
+            or "company" in record
+            and (not normalize_company(company) or not company_bound)
         ):
             raise AnswersError("Saved answer does not match a valid question.")
-    return saved
+        kept[identity] = record
+    return kept
 
 
 def load(path: Path, saved_path: Path) -> Answers:
@@ -370,23 +525,7 @@ def blocked(question: Question) -> str | None:
         return "The form requests sensitive identity or financial details."
     if re.search(r"\b(password|passphrase)\b", label):
         return "The form requests a password."
-    if re.search(
-        r"\b(no|not|without|never|haven t|hasn t|didn t)\b.*"
-        r"\b(ai|artificial intelligence|llms?|large language models?|"
-        r"automation|automated|bot|bots|assistance)\b|"
-        r"\b(ai|artificial intelligence|llms?|large language models?|"
-        r"automation|automated|bot|bots)\b.*"
-        r"\b(not|wasn t|weren t|isn t|aren t|prohibited|forbidden|disallowed)\b|"
-        r"\b(personally|myself|yourself|on my own|manually|independently)\b.*"
-        r"\b(complet|fill|submit)|"
-        r"\b(complet\w*|fill\w*|submit\w*)\b.*"
-        r"\b(personally|myself|yourself|manually|independently)\b|"
-        r"\b(complet\w*|fill\w*|submit\w*)\b.*\bby (?:me|you|the applicant)\b|"
-        r"\b(?:solely|entirely) my own (?:work|answers)\b",
-        label,
-    ):
-        return "The form requires a declaration about personal or unassisted use."
-    return None
+    return _DECLARATION_REASON if _ai_kind(question.label) == "block" else None
 
 
 def remember(
@@ -394,6 +533,7 @@ def remember(
     question: Question,
     value: str | list[str] | bool,
     country: str = "",
+    company: str = "",
 ) -> None:
     if (
         not _valid_question(question)
@@ -401,10 +541,16 @@ def remember(
         or not _valid_value(question, value)
     ):
         raise AnswersError("Answer is not valid for this question.")
-    country_bound = _COUNTRY_BOUND.search(_normalise(question.label))
+    country_bound = _country_bound(question)
     if country_bound and (not isinstance(country, str) or not _country(country)):
         raise AnswersError(
             "A known job country is required for work permission answers."
+        )
+    company_bound = employer_bound(question)
+    norm_company = normalize_company(company) if isinstance(company, str) else ""
+    if company_bound and not norm_company:
+        raise AnswersError(
+            "A known company is required for employer-specific answers."
         )
     saved = _read_saved(saved_path)
     record = {
@@ -415,7 +561,9 @@ def remember(
     }
     if country_bound:
         record["country"] = _country(country)
-    saved[question_id(question, country)] = record
+    if company_bound:
+        record["company"] = norm_company
+    saved[question_id(question, country, company)] = record
     staging = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -1671,9 +1819,13 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
     ):
         return None
     country = _country(job.get("country", ""))
+    company = str(job.get("company") or "")
+    company_bound = employer_bound(question)
+    if company_bound and not normalize_company(company):
+        return None
     saved = (
-        answers.saved.get(question_id(question, country or ""))
-        if country or not _COUNTRY_BOUND.search(label)
+        answers.saved.get(question_id(question, country or "", company))
+        if country or not _country_bound(question)
         else None
     )
     if saved:
@@ -1681,6 +1833,8 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
         return Answer(
             tuple(value) if isinstance(value, (list, tuple)) else value, "saved"
         )
+    if company_bound:
+        return None
     result = _rule(question, answers.values, job)
     if result is None:
         return None

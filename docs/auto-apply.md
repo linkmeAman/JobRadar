@@ -134,7 +134,14 @@ not on a day that already had an answer-needed alert. A failed reminder is tried
 after a successful send. Nothing is sent when no applications are waiting.
 
 Saved answers use a stable hash of the normalized question label, kind, and
-options, independent of the employer's field key. They live in
+options, independent of the employer's field key. Work-permission questions also
+include the job country. Employer-specific AI and interview-recording terms
+(`employer_bound`) include the normalized company name, are answered only from
+an answer saved for that same employer, never use a rule or model suggestion,
+and show **Only for &lt;company&gt;** on the dashboard. An unknown company means
+no answer and no saving. Old saved records that are now blocked as AI
+declarations, or are employer-bound without a company, are ignored on load;
+sensitive-data records still fail validation. They live in
 `resumes/saved-answers.json`, validated and written atomically with mode `0600`.
 Keep both answer files private and out of Git.
 
@@ -187,9 +194,9 @@ and Chrome profile paths.
 `auto_apply.overview(config)` returns `on`, plain-English `problems`, `runs`
 (`job_id`, `title`, `company`, `status`, `reason`, `updated_at`, `sent` label/value
 pairs), `questions` (`question_id`, `label`, `kind`, `options`, `jobs`,
-`suggestion`), and `answers`: every other question the forms asked, with the
-`value` the tool would
-enter now (`null` when it is left empty). The questions come from
+`suggestion`, plus `company` when `employer_bound`), and `answers`: every other
+question the forms asked, with the `value` the tool would enter now (`null` when
+it is left empty, plus `company` when `employer_bound`). The questions come from
 `questions.json` beside the sent answers, so all of them can be corrected.
 Each `suggestion` is `null` or `{"type": "<type name>", "value": ...}`; its
 value is a valid answer for the question. `overview(config, suggestions=False)`

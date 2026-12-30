@@ -298,17 +298,22 @@ def overview(config, *, suggestions=True) -> dict:
             | {"sent": sent}
         )
         for question in _asked(config, row["job_id"]) if answers else ():
-            identity = form_answers.question_id(question, job["country"])
+            identity = form_answers.question_id(
+                question, job["country"], job["company"]
+            )
             if identity in register or form_answers.blocked(question):
                 continue
             found = form_answers.answer(question, job_answers, job)
-            register[identity] = {
+            item = {
                 "question_id": identity,
                 "label": question.label,
                 "kind": question.kind,
                 "options": list(question.options),
                 "value": found.value if found else None,
             }
+            if form_answers.employer_bound(question) and job["company"]:
+                item["company"] = job["company"]
+            register[identity] = item
         if row["status"] != "skipped" or row["sent_at"] or not row["in_age"]:
             continue
         counted = set()
@@ -319,7 +324,9 @@ def overview(config, *, suggestions=True) -> dict:
                 question, job_answers, job
             ):
                 continue
-            identity = form_answers.question_id(question, job["country"])
+            identity = form_answers.question_id(
+                question, job["country"], job["company"]
+            )
             if identity in counted:
                 continue
             counted.add(identity)
@@ -334,8 +341,14 @@ def overview(config, *, suggestions=True) -> dict:
                     "suggestion": None,
                 },
             )
+            if form_answers.employer_bound(question) and job["company"]:
+                item["company"] = job["company"]
             item["jobs"] += 1
-            if suggestions and job_answers is not None:
+            if (
+                suggestions
+                and job_answers is not None
+                and not form_answers.employer_bound(question)
+            ):
                 contexts.setdefault(identity, []).append((question, job_answers, job))
     if contexts:
         types = question_matcher.kinds([
@@ -536,12 +549,16 @@ def save_answer(config, question_id: str, value) -> None:
         job = _answer_job(row)
         missing = _questions(row["questions"]) if row["status"] == "skipped" else ()
         for question in (*missing, *_asked(config, row["job_id"])):
-            if form_answers.question_id(question, job["country"]) == question_id:
+            if (
+                form_answers.question_id(question, job["country"], job["company"])
+                == question_id
+            ):
                 form_answers.remember(
                     _path(config, "saved_answers_path", "resumes/saved-answers.json"),
                     question,
                     value,
                     country=job["country"],
+                    company=job["company"],
                 )
                 return
     raise ValueError("unknown question id")
@@ -765,7 +782,7 @@ def _due(
                 if not unanswered or unfit:
                     continue
                 job["open_questions"] = {
-                    form_answers.question_id(question, job["country"])
+                    form_answers.question_id(question, job["country"], job["company"])
                     for question in unanswered
                 }
             elif unanswered or unfit:
@@ -852,7 +869,9 @@ def _answer_message(config, job, unanswered):
     open_questions = {}
     for question in unanswered:
         if form_answers.answer(question, answers, job) is None:
-            identity = form_answers.question_id(question, job["country"])
+            identity = form_answers.question_id(
+                question, job["country"], job["company"]
+            )
             open_questions.setdefault(identity, question)
     if not open_questions:
         return None
@@ -1245,7 +1264,7 @@ def _run(config) -> int:
             except Exception as exc:
                 logging.error("auto_apply_tracking=failed error=%s", type(exc).__name__)
         new = {
-            form_answers.question_id(question, job["country"])
+            form_answers.question_id(question, job["country"], job["company"])
             for question in unanswered
         } - known
         stopped = _retry_write(lambda: _stop_if_unsure(config))
