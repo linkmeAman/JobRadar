@@ -315,7 +315,7 @@ class AtsApisTests(unittest.TestCase):
                 limit[0] = 9
                 ats_apis.scrape({}, LimitedSession(), 10)
                 ats_apis.commit_etags()
-                self.assertEqual(asked, ["c", "d", "e", "a", "b"])
+                self.assertEqual(asked, ["e", "d", "c", "a", "b"])
                 self.assertEqual(
                     scrape_state.get_runtime_value(ats_apis.UNREAD_KEY), "[]"
                 )

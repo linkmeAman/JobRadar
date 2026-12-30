@@ -439,10 +439,10 @@ def scrape(
         for item in reversed(companies)
     }
 
-    waiting = set(_unread)
+    waiting = {board: place for place, board in enumerate(_unread)}
     boards = sorted(
         (item for item in unique.items() if item[0][0] in FETCHERS),
-        key=lambda item: "/".join(item[0]) not in waiting,
+        key=lambda item: waiting.get("/".join(item[0]), len(waiting)),
     )
     _unread.clear()
     limited: set[str] = set()
@@ -450,7 +450,8 @@ def scrape(
     def fetch(item: tuple[tuple[str, str], dict[str, Any]]) -> Any:
         (provider, slug), company = item
         if provider in limited:
-            _unread.append(f"{provider}/{slug}")
+            # Before the refused board, which may be refused again.
+            _unread.insert(0, f"{provider}/{slug}")
             return f"{provider}/{slug}: skipped after a rate limit"
         try:
             return FETCHERS[provider](
