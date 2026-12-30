@@ -194,6 +194,15 @@ Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `employer_boa
 `himalayas`, `remoteok`, `jobicy`, `weworkremotely`, `workable`, `mail_alerts`, and
 `discovery`. Source-specific keys are documented in [Sources](sources.md).
 
+`employer_boards` is enabled in the shipped configuration with a 0.4-hour
+interval, `batch_size: 100` employers from eligible listings, and
+`countries: [india]`. It then checks `directory_batch_size` supplied boards
+(default `150`; `0` disables the directory step), sharing the same two-minute
+budget and eight workers. Directory boards are saved for any opening in
+`countries` or a suitable remote engineering job; known boards are skipped.
+A finished directory round restarts 30 days after its start. See
+[Employer boards](sources.md#employer-boards) for cursor and failure behavior.
+
 `workable` is enabled in the shipped configuration with `interval_hours: 1`,
 `country: india`, and `pages`: `backend-engineer`, `backend-developer`,
 `software-engineer`, `software-developer`, `python`, `golang`, `devops-engineer`,

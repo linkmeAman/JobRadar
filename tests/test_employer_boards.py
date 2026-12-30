@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Barrier, Event, Lock
 from unittest.mock import Mock
 
@@ -52,6 +54,9 @@ def isolated_state(tmp_path, monkeypatch):
     boards = tmp_path / "boards.json"
     boards.write_text("[]", encoding="utf-8")
     monkeypatch.setattr(ats_apis, "BOARDS_PATH", boards)
+    directory = tmp_path / "directory.json"
+    directory.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(employer_boards, "DIRECTORY_PATH", directory)
     monkeypatch.setattr(ats_apis, "_etags", {})
     connection = storage.connect(scrape_state.DATABASE_PATH)
     connection.close()
@@ -625,3 +630,379 @@ def test_runner_reads_new_boards_in_the_same_run(
     assert list(result.jobs["title"]) == ["Backend Engineer"]
     if limited:
         assert scrape_state.blocked_until("employer_boards") is not None
+
+
+def directory(rows):
+    employer_boards.DIRECTORY_PATH.write_text(json.dumps(rows), encoding="utf-8")
+
+
+def directory_progress():
+    return json.loads(
+        scrape_state.get_runtime_value(employer_boards.DIRECTORY_KEY) or "{}"
+    )
+
+
+@pytest.mark.parametrize("provider", ["greenhouse", "ashby", "lever"])
+@pytest.mark.parametrize("directory_name", ["Directory Name", ""])
+@pytest.mark.parametrize(
+    "rows,expected",
+    [
+        ([job(title="Account Executive")], True),
+        ([job(title="Office Manager", location="Bengaluru")], True),
+        ([job(location="Remote", is_remote=True)], True),
+        ([job(location="Remote, APAC", is_remote=True)], True),
+        ([job(location="United States")], False),
+        ([job(location="Remote, US", is_remote=True)], False),
+        ([job(title="Account Executive", location="Remote", is_remote=True)], False),
+        ([], False),
+    ],
+)
+def test_directory_saves_local_jobs_of_any_title_or_suitable_remote_jobs(
+    monkeypatch, provider, directory_name, rows, expected
+):
+    directory([[provider, "acme", directory_name]])
+    metadata = (
+        response({"name": "API Name"})
+        if provider == "greenhouse"
+        else response(text="<title>Different Board Name</title>")
+    )
+    session = RoutingSession(
+        {employer_boards._BOARD_URLS[provider].format("acme"): metadata}
+    )
+    monkeypatch.setitem(ats_apis.FETCHERS, provider, Mock(return_value=rows))
+    result = employer_boards.scrape({}, session, 10)
+    saved = scrape_state.get_discovered_companies()
+    assert bool(saved) is expected
+    if saved:
+        assert saved[0]["name"] == (
+            "API Name" if provider == "greenhouse" else directory_name
+        )
+    assert directory_progress()["position"] == 1
+    assert checked() == {} and result.attrs["checked"] == 1
+
+
+def test_directory_uses_configured_countries(monkeypatch):
+    directory([["greenhouse", "acme", "Acme"]])
+    session = RoutingSession()
+    mock_board(monkeypatch, session, rows=[job(title="Sales", location="Canada")])
+    employer_boards.scrape({"countries": ["canada"]}, session, 10)
+    assert len(scrape_state.get_discovered_companies()) == 1
+
+
+@pytest.mark.parametrize(
+    "unsafe", ["Acme Sandbox", "Acme Test", "Demo", "Partner Account"]
+)
+@pytest.mark.parametrize("where", ["directory", "metadata"])
+def test_directory_never_saves_unsafe_names(monkeypatch, unsafe, where):
+    directory([["greenhouse", "acme", unsafe if where == "directory" else "Acme"]])
+    session = RoutingSession()
+    fetcher = mock_board(
+        monkeypatch, session, name=unsafe if where == "metadata" else "Acme"
+    )
+    employer_boards.scrape({}, session, 10)
+    fetcher.assert_not_called()
+    assert scrape_state.get_discovered_companies() == []
+    assert directory_progress()["position"] == 1
+
+
+def test_directory_missing_and_unreachable_boards_wait_until_next_round(caplog):
+    directory([["greenhouse", "absent", "Absent"], ["lever", "offline", "Offline"]])
+    session = RoutingSession(
+        {"https://jobs.lever.co/offline": requests.Timeout("offline")}
+    )
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress()["position"] == 2
+    assert scrape_state.get_discovered_companies() == []
+    assert "offline" in caplog.text and "absent" not in caplog.text
+    employer_boards.scrape({}, session, 10)
+    assert len(session.calls) == 2
+
+
+@pytest.mark.parametrize("names_answer", [True, False])
+def test_directory_keeps_its_place_when_every_board_fails(names_answer):
+    offline = requests.ConnectionError("offline")
+    if names_answer:
+        add_employer("alpha")
+    directory(
+        [
+            ["greenhouse", "sandbox", "Acme Sandbox"],
+            ["lever", "offline", "Offline"],
+            ["lever", "later", "Later"],
+        ]
+    )
+    session = RoutingSession({"https://jobs.lever.co/offline": offline})
+    if names_answer:
+        employer_boards.scrape({"directory_batch_size": 2}, session, 10)
+    else:
+        with pytest.raises(RuntimeError):
+            employer_boards.scrape({"directory_batch_size": 2}, session, 10)
+    assert directory_progress().get("position", 0) == 0
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_directory_name_is_kept_when_greenhouse_has_none(monkeypatch, name):
+    directory([["greenhouse", "acme", "Acme Corp"]])
+    session = RoutingSession()
+    mock_board(monkeypatch, session, name=name)
+    employer_boards.scrape({}, session, 10)
+    assert [row["name"] for row in scrape_state.get_discovered_companies()] == [
+        "Acme Corp"
+    ]
+
+
+def test_directory_progress_and_health_include_both_paths():
+    add_employer("alpha")
+    directory([["greenhouse", "bravo", "Bravo"], ["ashby", "charlie", "Charlie"]])
+    session = RoutingSession()
+    result = employer_boards.scrape({"directory_batch_size": 1}, session, 10)
+    assert directory_progress()["position"] == 1
+    assert checked() == {"alpha": 3} and result.attrs["checked"] == 2
+    employer_boards.scrape({"directory_batch_size": 1}, session, 10)
+    assert directory_progress()["position"] == 2
+    assert len(session.calls) == 5
+
+
+def test_healthy_directory_does_not_consume_name_retries_during_name_outage():
+    add_employer("alpha")
+    directory([["greenhouse", "bravo", "Bravo"]])
+    session = RoutingSession(
+        {
+            template.format("alpha"): requests.Timeout("offline")
+            for template in employer_boards._BOARD_URLS.values()
+        }
+    )
+    employer_boards.scrape({}, session, 10)
+    assert checked() == {}
+    assert directory_progress()["position"] == 1
+
+
+def test_directory_skips_all_known_board_sources():
+    directory([[provider, "acme", "Acme"] for provider in employer_boards._BOARD_URLS])
+    ats_apis.BOARDS_PATH.write_text(
+        '[["greenhouse", "acme", "Acme"]]', encoding="utf-8"
+    )
+    scrape_state.save_discovered_company("lever", "acme", "Acme")
+    session = RoutingSession()
+    employer_boards.scrape(
+        {"ats_companies": [{"provider": "ashby", "slug": "ACME", "name": "Acme"}]},
+        session,
+        10,
+    )
+    assert session.calls == []
+    assert directory_progress()["position"] == 3
+
+
+def test_directory_default_batch_is_150():
+    directory([["greenhouse", f"company{number}", "Company"] for number in range(151)])
+    session = RoutingSession()
+    result = employer_boards.scrape({}, session, 10)
+    assert directory_progress()["position"] == 150
+    assert len(session.calls) == result.attrs["checked"] == 150
+
+
+def test_directory_zero_disables_reads_and_state_changes():
+    directory([["greenhouse", "acme", "Acme"]])
+    session = RoutingSession()
+    employer_boards.scrape({"directory_batch_size": 0}, session, 10)
+    assert session.calls == [] and directory_progress() == {}
+    add_employer("alpha")
+    employer_boards.scrape({"directory_batch_size": 0}, session, 10)
+    assert checked() == {"alpha": 3} and directory_progress() == {}
+
+
+def test_directory_429_keeps_first_unchecked_and_saved_boards(monkeypatch):
+    directory([["greenhouse", slug, slug] for slug in ("alpha", "bravo", "charlie")])
+    session = RoutingSession()
+    mock_board(monkeypatch, session, slug="alpha", name="Alpha")
+    employer_boards.scrape({"directory_batch_size": 1}, session, 10)
+    session.routes[GREENHOUSE + "bravo"] = response(status=429)
+    with pytest.raises(requests.HTTPError) as raised:
+        employer_boards.scrape({}, session, 10)
+    assert raised.value.response.status_code == 429
+    assert directory_progress()["position"] == 1
+    assert {row["slug"] for row in scrape_state.get_discovered_companies()} == {"alpha"}
+    session.routes.clear()
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress()["position"] == 3
+
+
+def test_directory_fetcher_429_keeps_position_and_etags():
+    directory([["greenhouse", "acme", "Acme"]])
+    session = RoutingSession(
+        {
+            GREENHOUSE + "acme": response({"name": "Acme"}),
+            GREENHOUSE + "acme/jobs": response(status=429),
+        }
+    )
+    ats_apis._etags["unrelated"] = "keep"
+    with pytest.raises(requests.HTTPError):
+        employer_boards.scrape({}, session, 10)
+    assert directory_progress().get("position", 0) == 0
+    assert ats_apis._etags == {"unrelated": "keep"}
+    assert scrape_state.get_discovered_companies() == []
+
+
+def test_directory_keeps_inflight_success_beyond_429_cursor_and_skips_it_on_retry(
+    monkeypatch,
+):
+    directory([["greenhouse", slug, slug] for slug in ("blocked", "found")])
+    found = Event()
+
+    def limited(**_kwargs):
+        assert found.wait(timeout=5)
+        return response(status=429)
+
+    def jobs(*_args, **_kwargs):
+        found.set()
+        return [job()]
+
+    session = RoutingSession({GREENHOUSE + "blocked": limited})
+    mock_board(monkeypatch, session, slug="found", name="Found").side_effect = jobs
+    with pytest.raises(requests.HTTPError):
+        employer_boards.scrape({}, session, 10)
+    assert directory_progress().get("position", 0) == 0
+    assert {row["slug"] for row in scrape_state.get_discovered_companies()} == {"found"}
+    session.routes.clear()
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress()["position"] == 2
+    assert sum(url == GREENHOUSE + "found" for url, _ in session.calls) == 1
+
+
+def test_directory_saved_jobs_are_read_in_the_same_run_without_probe_etags(monkeypatch):
+    directory([["greenhouse", "acme", "Directory Name"]])
+    jobs_url = GREENHOUSE + "acme/jobs"
+    session = RoutingSession(
+        {
+            GREENHOUSE + "acme": response({"name": "API Name"}),
+            jobs_url: response(
+                {
+                    "jobs": [
+                        {
+                            "id": 1,
+                            "title": "Backend Engineer",
+                            "location": {"name": "India"},
+                            "absolute_url": "https://example.com/jobs/1",
+                        }
+                    ]
+                },
+                etag="v1",
+            ),
+        }
+    )
+    session.headers = {}
+    monkeypatch.setattr(runner.requests, "Session", lambda: session)
+    result = runner.run_all(
+        {
+            "enabled": True,
+            "sources": {
+                "employer_boards": {"enabled": True},
+                "ats_apis": {"enabled": True},
+            },
+        },
+        persist_state=True,
+        force=True,
+    )
+    assert list(result.jobs["company"]) == ["API Name"]
+    assert [kwargs["headers"] for url, kwargs in session.calls if url == jobs_url] == [
+        {}, {}
+    ]
+    assert scrape_state.get_runtime_value(ats_apis.ETAG_KEY) is None
+    assert ats_apis._etags == {jobs_url: "v1"}
+    assert directory_progress()["position"] == 1
+
+
+def test_directory_time_limit_keeps_unchanged_position_and_resumes(monkeypatch):
+    directory([["greenhouse", slug, slug] for slug in ("alpha", "bravo")])
+    session = RoutingSession()
+    employer_boards.scrape({"directory_batch_size": 1}, session, 10)
+    before = directory_progress()
+    clock = [0]
+    monkeypatch.setattr(employer_boards, "time", Mock(monotonic=lambda: clock[0]))
+
+    def slow(**_kwargs):
+        clock[0] = employer_boards.TIME_LIMIT_SECONDS + 1
+        return response({"name": "Bravo"})
+
+    session.routes[GREENHOUSE + "bravo"] = slow
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress() == before
+    session.routes.clear()
+    clock[0] = 0
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress()["position"] == 2
+    assert sum(url == GREENHOUSE + "bravo" for url, _ in session.calls) == 2
+
+
+def test_directory_shares_name_probe_deadline(monkeypatch):
+    add_employer("alpha")
+    directory([["greenhouse", "bravo", "Bravo"]])
+    clock = [0]
+    monkeypatch.setattr(employer_boards, "time", Mock(monotonic=lambda: clock[0]))
+
+    def slow(**_kwargs):
+        clock[0] = employer_boards.TIME_LIMIT_SECONDS + 1
+        return response(status=404)
+
+    session = RoutingSession({GREENHOUSE + "alpha": slow})
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress().get("position", 0) == 0
+    assert GREENHOUSE + "bravo" not in [url for url, _ in session.calls]
+
+
+def test_directory_round_restarts_only_30_days_after_it_started(monkeypatch):
+    directory([["greenhouse", "acme", "Acme"]])
+    now = [datetime(2026, 12, 1, tzinfo=UTC)]
+    monkeypatch.setattr(employer_boards, "datetime", Mock(now=lambda _: now[0]))
+    session = RoutingSession()
+    employer_boards.scrape({}, session, 10)
+    before = directory_progress()
+    now[0] += timedelta(days=29)
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress() == before and len(session.calls) == 1
+    now[0] += timedelta(days=1)
+    employer_boards.scrape({}, session, 10)
+    assert directory_progress() == {"position": 1, "started": "2026-12-31"}
+    assert len(session.calls) == 2
+
+
+def test_directory_unfinished_old_round_resumes_before_restarting():
+    directory([["greenhouse", slug, slug] for slug in ("alpha", "bravo")])
+    started = (datetime.now(UTC).date() - timedelta(days=31)).isoformat()
+    scrape_state.set_runtime_value(
+        employer_boards.DIRECTORY_KEY, json.dumps({"position": 1, "started": started})
+    )
+    session = RoutingSession()
+    employer_boards.scrape({}, session, 10)
+    assert [url for url, _ in session.calls] == [GREENHOUSE + "bravo"]
+    assert directory_progress() == {"position": 2, "started": started}
+
+
+def test_directory_dry_run_does_not_save_boards_or_progress(monkeypatch):
+    directory([["greenhouse", "acme", "Acme"]])
+    session = RoutingSession()
+    mock_board(monkeypatch, session)
+    monkeypatch.setattr(runner.requests, "Session", lambda: session)
+    session.headers = {}
+    runner.run_all(
+        {"enabled": True, "sources": {"employer_boards": {"enabled": True}}},
+        persist_state=False,
+        force=True,
+    )
+    assert session.calls
+    assert scrape_state.get_discovered_companies() == []
+    assert directory_progress() == {} and checked() == {}
+
+
+def test_shipped_directory_is_valid_unique_and_excludes_shipped_boards():
+    sources = Path(employer_boards.__file__).parent
+    rows = json.loads((sources / "ats_directory.json").read_text(encoding="utf-8"))
+    shipped = json.loads((sources / "ats_boards.json").read_text(encoding="utf-8"))
+    assert rows
+    pairs = []
+    for provider, slug, name in rows:
+        assert provider in employer_boards._BOARD_URLS
+        assert slug == employer_boards.validate_slug(slug)
+        assert isinstance(name, str)
+        pairs.append((provider, slug))
+    assert len(pairs) == len(set(pairs))
+    assert not set(pairs) & {(provider, slug) for provider, slug, _name in shipped}

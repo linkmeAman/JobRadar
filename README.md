@@ -336,6 +336,9 @@ Job Radar also reads these sources, which JobSpy does not support:
   Ashby boards in `job_radar/sources/ats_boards.json` (418 companies that hire
   for relevant roles in India or worldwide) plus `ats_companies` in the config.
   Unchanged boards answer `304` with no body.
+  Employer discovery also checks the
+  [StoreSignal ATS job boards directory](https://github.com/storesignalhq/ats-job-boards)
+  (CC BY 4.0) for additional boards; see [Employer boards](docs/sources.md#employer-boards).
 - **Remote feeds:** Himalayas, RemoteOK, Jobicy, and We Work Remotely.
 - **Workable:** reads the first search page for each configured role hourly,
   without query strings or pagination. Open a job to apply yourself.
