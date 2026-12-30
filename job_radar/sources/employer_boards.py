@@ -145,13 +145,13 @@ def scrape(
 
     companies = settings.get("ats_companies", settings.get("companies", [])) or []
     known = {
-        (str(provider).lower(), str(slug).lower())
+        (str(provider).strip().lower(), str(slug).strip().lower())
         for provider, slug, _name in json.loads(
             ats_apis.BOARDS_PATH.read_text(encoding="utf-8")
         )
     }
     known.update(
-        (str(item["provider"]).lower(), str(item["slug"]).lower())
+        (str(item["provider"]).strip().lower(), str(item["slug"]).strip().lower())
         for item in [*companies, *scrape_state.get_discovered_companies()]
     )
     countries = settings.get("countries", ["india"])

@@ -23,25 +23,40 @@ from transformers import AutoModel, AutoTokenizer
 HERE = Path(__file__).resolve().parent
 BASE = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/"
 FILES = {
-    "config.json": "",
-    "tokenizer.json": "",
+    "config.json": "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750",
+    "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
     "model.safetensors": "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad",
 }
 SEED, LENGTH, BATCH = 20261230, 96, 32
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while block := source.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def base_model(folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     for name, digest in FILES.items():
+        if not digest:
+            raise SystemExit(f"{name} has no pinned sha256.")
         path = folder / name
         if not path.exists():
-            part = path.with_suffix(".part")
-            with urllib.request.urlopen(BASE + name, timeout=60) as source:
-                with part.open("wb") as target:
-                    while block := source.read(1 << 20):
-                        target.write(block)
-            part.replace(path)
-        if digest and hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            part = folder / f"{name}.part"
+            try:
+                with urllib.request.urlopen(BASE + name, timeout=60) as source:
+                    with part.open("wb") as target:
+                        while block := source.read(1 << 20):
+                            target.write(block)
+                if _sha256(part) != digest:
+                    raise SystemExit(f"{name} is not the expected file. Run again.")
+                part.replace(path)
+            finally:
+                part.unlink(missing_ok=True)
+        elif _sha256(path) != digest:
             path.unlink()
             raise SystemExit(f"{name} is not the expected file. Run again.")
     return folder
@@ -117,7 +132,7 @@ def train(data, kinds, base: Path, epochs: int) -> Classifier:
 def save(model: Classifier, kinds, base: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     ids = torch.ones((2, 8), dtype=torch.long)
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=output) as folder:
         full = Path(folder) / "full.onnx"
         torch.onnx.export(
             model, (ids, ids), full, dynamo=False, opset_version=17,

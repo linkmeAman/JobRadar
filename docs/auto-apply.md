@@ -58,7 +58,8 @@ previous-application answer, so its first application does not count itself.
 
 ### Question suggestions
 
-When the optional local question matcher is installed, the dashboard can show
+When the optional local [question matcher](../tools/question_matcher/README.md) is
+installed (one command: `bash tools/question_matcher/setup.sh`), the dashboard can show
 **Looks like** and a suggested answer above an unanswered question. The model
 only classifies question labels; fixed rules produce the value from checked
 answers, or reuse an unambiguous answer you already saved. It never receives
