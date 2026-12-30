@@ -31,6 +31,21 @@ across those sources. Multiple boards leave the board name unresolved.
 Letters can differ by role: see `skills`, `cover_letter` and `cover_letters` in the
 example file. Fixed rules pick the letter; no text is generated.
 
+Optional `applied_before_at` and `known_people_at` list company names. Use `[]`
+for none; blank or omitted means unknown, never `"No"`. They answer only plain
+previous-application and known-employee questions about the job's own employer;
+see the [wording limits](knowledge-base/form-questions.md). Known people also
+include `relatives_at`, `past_employers` and `current_company` when
+`known_people_at` is filled in. A bare **Privacy** checkbox uses
+`accept_privacy_notice`.
+
+When `applied_before_at` is filled in, Job Radar also counts companies from
+recorded applications other than planned ones, and from form runs with a sent
+time or an uncertain submission. Planned and still-unsent attempts do not count.
+Missing history tables or a missing database add nothing; they do not fill an
+unknown answer. The overview excludes a job's own history when resolving its
+previous-application answer, so its first application does not count itself.
+
 ### Health check
 
 ```bash
@@ -104,7 +119,8 @@ The form result is `confirmed`, `skipped`, `unsure`, or `retry`. Only
 `confirmed` creates an application. `unsure` means submission could have
 happened: inspect the employer's receipt before taking any manual action.
 `retry` is allowed only for a temporary cause when Submit was certainly not
-pressed. The UI calls these **Sent**, **Skipped**, **Not sure**, and **Working**
+pressed, such as a page that loads too slowly. A job gets two tries, and two new
+ones after you answer its questions. The UI calls these **Sent**, **Skipped**, **Not sure**, and **Working**
 (including pending work and safe retries). Turning off or reaching a limit
 prevents further submissions; duplicate protection survives restarts.
 

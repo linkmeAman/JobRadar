@@ -15,10 +15,11 @@ import tempfile
 import threading
 from collections import Counter
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from time import monotonic, sleep
+from types import MappingProxyType
 from zoneinfo import ZoneInfo
 
 from . import (
@@ -101,7 +102,7 @@ def _path(config, key: str, default: str) -> Path:
     return Path(config.get("auto_apply", {}).get(key, default)).expanduser()
 
 
-def _answers(config):
+def _load_answers(config):
     from . import form_answers
 
     return form_answers.load(
@@ -110,11 +111,52 @@ def _answers(config):
     )
 
 
+def _answers(config):
+    return _with_history(_load_answers(config))
+
+
+def _with_history(answers, exclude_job=None):
+    """Add the companies already applied to, except through `exclude_job`."""
+    names = answers.values.get("applied_before_at")
+    if not isinstance(names, (list, tuple)) or not dedupe.DATABASE_PATH.exists():
+        return answers
+    with closing(_connect(read_only=True)) as connection:
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if not {"applications", "form_runs", "market_jobs", "seen_jobs"} <= tables:
+            return answers
+        rows = connection.execute(
+            """WITH prior AS (
+                 SELECT job_id FROM applications WHERE status!='planned'
+                 UNION SELECT job_id FROM form_runs
+                   WHERE sent_at IS NOT NULL OR status='unsure'
+               )
+               SELECT COALESCE(NULLIF(trim(m.company),''),s.company) FROM prior p
+               LEFT JOIN market_jobs m USING(job_id)
+               LEFT JOIN seen_jobs s USING(job_id)
+               WHERE (? IS NULL OR p.job_id!=?)""",
+            (exclude_job, exclude_job),
+        ).fetchall()
+    return replace(
+        answers,
+        values=MappingProxyType({
+            **answers.values,
+            "applied_before_at": tuple(names) + tuple(
+                company for (company,) in rows
+                if isinstance(company, str) and company.strip()
+            ),
+        }),
+    )
+
+
 def _problems(config) -> list[str]:
     from . import form_answers
 
     try:
-        return form_answers.problems(_answers(config))
+        return form_answers.problems(_load_answers(config))
     except form_answers.AnswersError as exc:
         return [str(exc)]
 
@@ -221,7 +263,7 @@ def overview(config) -> dict:
     from . import form_answers
 
     problems = _problems(config)
-    answers = None if problems else _answers(config)
+    answers = None if problems else _load_answers(config)
     runs, questions, register = [], {}, {}
     current = _now()
     cutoff = current - timedelta(days=_wait_days(config))
@@ -235,6 +277,7 @@ def overview(config) -> dict:
     )
     for row in rows:
         job = _answer_job(row)
+        job_answers = answers and _with_history(answers, row["job_id"])
         sent = []
         try:
             sent = json.loads(_evidence_path(config, row["job_id"]).read_text())
@@ -258,7 +301,7 @@ def overview(config) -> dict:
             identity = form_answers.question_id(question, job["country"])
             if identity in register or form_answers.blocked(question):
                 continue
-            found = form_answers.answer(question, answers, job)
+            found = form_answers.answer(question, job_answers, job)
             register[identity] = {
                 "question_id": identity,
                 "label": question.label,
@@ -272,7 +315,9 @@ def overview(config) -> dict:
         for question in _questions(row["questions"]):
             if form_answers.blocked(question):
                 continue
-            if answers is not None and form_answers.answer(question, answers, job):
+            if job_answers is not None and form_answers.answer(
+                question, job_answers, job
+            ):
                 continue
             identity = form_answers.question_id(question, job["country"])
             if identity in counted:
@@ -993,7 +1038,8 @@ def _run(config) -> int:
                                          created_at,updated_at)
                    VALUES(?,'greenhouse',?,'filling',1,?,?)
                    ON CONFLICT(job_id) DO UPDATE SET status='filling',reason='',
-                     attempts=form_runs.attempts+1,updated_at=excluded.updated_at""",
+                     attempts=CASE WHEN form_runs.status='skipped' THEN 1
+                       ELSE form_runs.attempts+1 END,updated_at=excluded.updated_at""",
                 (job_id, job["form_url"], timestamp, timestamp),
             )
         sent_at = None

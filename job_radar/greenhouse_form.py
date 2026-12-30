@@ -35,7 +35,7 @@ _HOSTS = {
     "job-boards.eu.greenhouse.io",
     "boards.eu.greenhouse.io",
 }
-_STEP_SECONDS = 15
+_STEP_SECONDS = 30
 _UPLOAD_SECONDS = 60
 _RESULT_SECONDS = 120
 _CLOSED = re.compile(
@@ -251,9 +251,11 @@ def apply(
                 return Result("skipped", str(stop), stop.unanswered)
             except _Retry as stop:
                 return Result("retry", str(stop))
-            except PlaywrightError:
+            except PlaywrightError as stop:
                 if not context.pages or page.is_closed():
                     return Result("retry", "the browser closed before Submit")
+                if isinstance(stop, PlaywrightTimeout):
+                    return Result("retry", "the form was too slow")
                 return Result("skipped", "the form did not behave as expected")
             before_submit()
             result = _submit(page, email_code)
@@ -319,7 +321,7 @@ def _open(page: Page, url: str, title: str, company: str) -> None:
             raise Skip("job is closed") from None
         if page.locator("input[type=password]:visible").count():
             raise Skip("the site wants a login") from None
-        raise Skip("the application form is not on this page") from None
+        raise _Retry("the application form did not appear") from None
     shown = {_plain(text) for text in page.locator("h1").all_inner_texts()} - {""}
     if not shown:
         # The embedded form names the job only in the page title.

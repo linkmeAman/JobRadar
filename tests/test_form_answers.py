@@ -59,6 +59,8 @@ def details():
         "languages": ["English"],
         "past_employers": [],
         "relatives_at": ["Example Labs"],
+        "applied_before_at": [],
+        "known_people_at": [],
         "accept_privacy_notice": True,
     }
 
@@ -1248,8 +1250,15 @@ def test_no_select_match_and_no_partial_multiselect(answers):
 def test_missing_optional_employer_lists_are_unknown(paths, details):
     del details["past_employers"]
     del details["relatives_at"]
+    del details["applied_before_at"]
+    del details["known_people_at"]
     answers = write_answers(paths, details)
-    for label in ("Have you worked here before?", "Do you have relatives here?"):
+    for label in (
+        "Have you worked here before?",
+        "Do you have relatives here?",
+        "Have you applied here before?",
+        "Do you know anyone who works here?",
+    ):
         assert (
             forms.answer(forms.Question("id", label, "text", True), answers, JOB)
             is None
@@ -1883,9 +1892,9 @@ YES_NO = ("Yes", "No")
         ("Do you have any first degree/blood relatives working at NICE?",
          "select", YES_NO, {"relatives_at": None}, {"company": "NICE India"}, None),
         ("Do you know any current or former employee or consultant of Example Labs "
-         "or any of its affiliates?", "select", YES_NO, {}, {}, None),
+         "or any of its affiliates?", "select", YES_NO, {}, {}, "Yes"),
         ("Have you previously applied to work at Example Labs?",
-         "select", YES_NO, {}, {}, None),
+         "select", YES_NO, {}, {}, "No"),
         (APPLICATION_CONSENT, "select", YES_NO, {}, {"company": "CoreWeave APAC"}, "Yes"),
         (APPLICATION_CONSENT, "checkbox", (), {}, {"company": "CoreWeave APAC"}, True),
         (APPLICATION_CONSENT, "checkbox", (),
@@ -1899,7 +1908,7 @@ YES_NO = ("Yes", "No")
          "checkbox", (), {}, {}, None),
         (APPLICATION_CONSENT.replace("job application", "job application and marketing"),
          "checkbox", (), {}, {}, None),
-        ("Privacy", "checkbox", (), {}, {}, None),
+        ("Privacy", "checkbox", (), {}, {}, True),
         (US_STATUS, "select", YES_NO, {}, {}, "No"),
         (US_STATUS, "checkbox", (), {}, {}, False),
         (US_FOLLOWUP, "text", (),
@@ -2077,13 +2086,20 @@ def test_additional_form_rules(details, label, kind, options, changes, job_chang
         ("other_offers", "yes", False),
         ("military_service", True, True),
         ("military_service", 1, False),
+        *[(key, value, valid)
+          for key in ("applied_before_at", "known_people_at")
+          for value, valid in (
+              ([], True), (["Example Labs"], True), ("No", False),
+              ([""], False), ([False], False),
+          )],
         ("relevant_years", 0, True),
         ("relevant_years", 2.49, True),
         ("relevant_years", -1, False),
         ("relevant_years", float("inf"), False),
         ("relevant_years", True, False),
         *[(key, value, True)
-          for key in ("other_offers", "military_service", "relevant_years")
+          for key in ("other_offers", "military_service", "relevant_years",
+                      "applied_before_at", "known_people_at")
           for value in (None, "")],
     ],
 )
@@ -2094,3 +2110,199 @@ def test_new_profile_keys_are_optional_and_validated(paths, details, key, value,
     else:
         with pytest.raises(forms.AnswersError, match=key.replace("_", " ")):
             write_answers(paths, details)
+
+
+@pytest.mark.parametrize(
+    "source,label",
+    [
+        *[("applied_before_at", label) for label in (
+            "Have you previously applied to work at Example Labs?",
+            "Have you ever applied to Example Labs before?",
+            "Have you applied for a job at Example Labs in the past?",
+            "Have you previously applied for a position at Example Labs?",
+            "Have you ever applied for a role at Example Labs before?",
+            "Have you applied with Example Labs before?",
+            "Have you applied here before?",
+            "Have you previously applied here?",
+        )],
+        *[("known_people_at", label) for label in (
+            "Do you know any current or former employee or consultant of "
+            "Example Labs or any of its affiliates?",
+            "Do you know anyone who works at Example Labs?",
+            "Do you know anyone working at Example Labs?",
+            "Do you know anyone employed by Example Labs?",
+            "Do you know any employee of Example Labs?",
+            "Do you know any employees at Example Labs?",
+            "Do you personally know any current employee of Example Labs?",
+            "Do you know any current or former employees at Example Labs?",
+            "Do you know anyone who works here?",
+        )],
+    ],
+)
+@pytest.mark.parametrize(
+    "companies,expected",
+    [([], "No"), (["Example Labs"], "Yes"), (None, None), ("", None)],
+)
+def test_application_history_and_known_people_labels(details, source, label,
+                                                   companies, expected):
+    values = {
+        **details,
+        "relatives_at": [],
+        source: companies,
+    }
+    question = forms.Question("id", label, "select", True, YES_NO)
+    result = forms.answer(question, forms.Answers(values, {}), JOB)
+    assert (result.value if result else None) == expected
+    if result:
+        assert result.source == source
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Have you previously applied to work at Other Example?",
+        "Have you applied to Example Labs in the last 6 months?",
+        "Have you applied to Example Labs before in the last 6 months?",
+        "Have you applied for this role before?",
+        "Have you applied for this position before?",
+        "Have you applied or worked at Example Labs before?",
+        "Have you applied to or interviewed at Example Labs?",
+        "Have you interviewed at Example Labs before?",
+        "Have you not applied here before?",
+        "Have you never applied to Example Labs?",
+        "Do you know anyone who works at Other Example?",
+        "Do you know anyone who does not work at Example Labs?",
+        "Do you not know anyone who works here?",
+        "Do you know or are related to any employee of Example Labs?",
+        "Were you referred by any employee of Example Labs?",
+        "Do you know anyone who works here, and if so provide their name?",
+        "Name any employee you know at Example Labs",
+        "Do you personally know any current employee of Example Labs by name?",
+        "Do you know anyone who works at Example Labs or Other Example?",
+        "Do you know anyone who works here or at an affiliate?",
+        "Do you know any former consultant of Example Labs?",
+        "Do you know anyone here?",
+        "Privacy and marketing",
+        "Privacy consent for marketing",
+        "Privacy choices",
+    ],
+)
+def test_history_people_and_privacy_near_misses_stay_unknown(details, label):
+    values = {
+        **details,
+        "applied_before_at": ["Example Labs"],
+        "known_people_at": ["Example Labs"],
+    }
+    question = forms.Question("id", label, "select", True, YES_NO)
+    assert forms.answer(question, forms.Answers(values, {}), JOB) is None
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("known_people_at", ["Example Labs"]),
+        ("relatives_at", ["Example Labs"]),
+        ("past_employers", ["Example Labs"]),
+        ("current_company", "Example Labs"),
+    ],
+)
+def test_known_people_include_relatives_and_colleagues(details, key, value):
+    values = {**details, "relatives_at": [], key: value}
+    question = forms.Question(
+        "id", "Do you know anyone who works here?", "select", True, YES_NO
+    )
+    assert forms.answer(question, forms.Answers(values, {}), JOB) == forms.Answer(
+        "Yes", "known_people_at"
+    )
+    values.pop("known_people_at")
+    assert forms.answer(question, forms.Answers(values, {}), JOB) is None
+
+
+@pytest.mark.parametrize("source", ["applied_before_at", "known_people_at"])
+@pytest.mark.parametrize(
+    "saved,company,expected",
+    [
+        (["Example Labs"], "Example Labs APAC", "Yes"),
+        (["Example Labs India"], "Example Labs", "Yes"),
+        (["Example Labs India"], "Example Labs India", "Yes"),
+        (["Example Labs India"], "Example Labs APAC", None),
+        (["Other Example"], "Example Labs", "No"),
+        ([], "", None),
+    ],
+)
+def test_history_and_people_reuse_regional_employer_caution(
+    details, source, saved, company, expected
+):
+    label = (
+        "Have you previously applied to work at Example Labs?"
+        if source == "applied_before_at" else
+        "Do you know any current or former employee or consultant of Example Labs "
+        "or any of its affiliates?"
+    )
+    values = {**details, "relatives_at": [], source: saved}
+    question = forms.Question("id", label, "select", True, YES_NO)
+    result = forms.answer(
+        question, forms.Answers(values, {}), {**JOB, "company": company}
+    )
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("consent", [True, False, None, ""])
+def test_bare_privacy_requires_the_saved_consent(details, consent):
+    question = forms.Question("id", " Privacy * ", "checkbox", True)
+    result = forms.answer(
+        question,
+        forms.Answers({**details, "accept_privacy_notice": consent}, {}),
+        JOB,
+    )
+    expected = forms.Answer(consent, "accept_privacy_notice")
+    assert result == (expected if isinstance(consent, bool) else None)
+
+
+@pytest.mark.parametrize("key,label", [
+    ("applied_before_at", "Have you applied to {}?"),
+    ("known_people_at", "Do you know anyone who works at {}?"),
+    ("relatives_at", "Do you have relatives working at {}?"),
+    ("past_employers", "Have you worked at {}?"),
+])
+@pytest.mark.parametrize("saved,company,asked,expected", [
+    ("Example Labs APAC", "Example Labs APAC", "Example Labs India", None),
+    ("Example Labs India", "Example Labs", "Example Labs APAC", None),
+    ("Example Labs India", "Example Labs India", "Example Labs India", "Yes"),
+    ("Example Labs", "Example Labs APAC", "Example Labs", "Yes"),
+    ("Other Example", "Example Labs APAC", "Example Labs India", "No"),
+])
+def test_region_named_in_the_question_counts_too(details, key, label, saved, company,
+                                                 asked, expected):
+    values = {**details, "relatives_at": [], key: [saved]}
+    result = forms.answer(
+        forms.Question("id", label.format(asked), "select", True, YES_NO),
+        forms.Answers(values, {}), {**JOB, "company": company},
+    )
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("key", ["relatives_at", "past_employers"])
+@pytest.mark.parametrize("known,expected", [([], None), (["Example Labs"], "Yes")])
+def test_known_people_is_never_no_while_a_related_list_is_blank(details, key, known,
+                                                                expected):
+    values = {**details, "relatives_at": [], "known_people_at": known, key: None}
+    question = forms.Question(
+        "id", "Do you know anyone who works here?", "select", True, YES_NO
+    )
+    result = forms.answer(question, forms.Answers(values, {}), JOB)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("label,kind,options,expected", [
+    ("Privacy", "select", YES_NO, "Yes"),
+    ("Privacy", "text", (), None),
+    ("Privacy", "textarea", (), None),
+    ("Privacy https://example.com/marketing", "checkbox", (), None),
+])
+def test_bare_privacy_is_only_a_box_without_a_link(details, label, kind, options,
+                                                   expected):
+    result = forms.answer(
+        forms.Question("id", label, kind, True, options), forms.Answers(details, {}), JOB
+    )
+    assert (result.value if result else None) == expected

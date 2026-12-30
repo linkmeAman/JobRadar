@@ -181,7 +181,7 @@ class SubmitTests(unittest.TestCase):
                 with (
                     mock.patch.object(greenhouse_form, "_menu", return_value=options),
                     mock.patch.object(
-                        greenhouse_form.time, "monotonic", side_effect=[0, 0, 16]
+                        greenhouse_form.time, "monotonic", side_effect=[0, 0, 31]
                     ),
                 ):
                     result = greenhouse_form._look_up(
@@ -371,6 +371,7 @@ class ApplyTests(unittest.TestCase):
 
         for name, value in {
             "_launch": offline, "_UPLOAD_SECONDS": 1, "_RESULT_SECONDS": 2,
+            "_STEP_SECONDS": 15,
         }.items():
             patch = mock.patch.object(greenhouse_form, name, value)
             patch.start()
@@ -526,6 +527,24 @@ class ApplyTests(unittest.TestCase):
         self.page_status = 503
         self.assertEqual(self.apply().status, "retry")
         self.assertEqual(self.calls, [])
+
+    def test_slow_pages_are_tried_again_and_never_sent(self) -> None:
+        with mock.patch.object(greenhouse_form, "_STEP_SECONDS", 1):
+            self.page = "<p>Loading</p>"
+            result = self.apply()
+            self.assertEqual(
+                (result.status, result.reason),
+                ("retry", "the application form did not appear"),
+            )
+        self.page = PAGE
+        with mock.patch.object(
+            greenhouse_form, "_fill_form", side_effect=PlaywrightTimeout("slow"),
+        ):
+            result = self.apply()
+        self.assertEqual(
+            (result.status, result.reason), ("retry", "the form was too slow")
+        )
+        self.assertEqual((self.posts, self.calls), ([], []))
 
     def test_failed_upload_is_not_submitted(self) -> None:
         self.upload_works = False

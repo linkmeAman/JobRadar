@@ -46,6 +46,8 @@ heard_from: Company website # Bare Other is unknown without follow-up-field meta
 languages: []
 past_employers: # Every former employer, [] if none; blank means unknown, never "No".
 relatives_at: # Companies where relatives work, [] if none; blank means unknown.
+applied_before_at: # Companies applied to before, [] if none; blank unknown, never "No".
+known_people_at: # Companies where you know people, [] if none; blank unknown, never "No".
 demographic: decline
 accept_privacy_notice: # yes or no; application privacy only, not extra data use.
 marketing: no
