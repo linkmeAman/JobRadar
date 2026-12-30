@@ -30,7 +30,9 @@ _TIMEOUT = 20
 _SURE = 0.6
 # A place named in the question; the rules would answer for the job's country.
 _PLACE = re.compile(
-    r"\b(?:[Ii]n|[Ww]ithin) (?:the )?([A-Z][\w.]*(?: [A-Z][\w.]*)*)|"
+    r"\b(?:[Ii]n|[Ww]ithin) (?:the )?([A-Z][\w.]*(?: [A-Z][\w.]*)*"
+    r"(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s*/\s*|\s+(?:and|or|\((?:and|or))\s+)"
+    r"(?:the )?[A-Z][\w.]*(?: [A-Z][\w.]*)*)*)|"
     r"\b(U\.?S\.?A?|U\.?K\.?|EU)\b|"
     r"(?i:(?<![A-Za-z0-9])("
     r"india|united states(?: of america)?|united kingdom|great britain|"
@@ -38,6 +40,27 @@ _PLACE = re.compile(
     r"new zealand|united arab emirates|usa|uk|uae|u\.s\.a?|u\.k\."
     r")(?![A-Za-z0-9]))"
 )
+# Boolean rules cannot preserve negation or exclusion from the original wording.
+_NEGATED = re.compile(
+    r"\b(?:not|never|neither|nor|cannot|can t|couldn t|don t|didn t|doesn t|"
+    r"won t|wouldn t|isn t|aren t|wasn t|weren t|haven t|hasn t|"
+    r"unable|without|lack|lacks|lacking|except|unless)\b|"
+    r"\bno (?:longer|experience|relatives?|offers?|work|authori[sz]ation|"
+    r"sponsorship|visas?|permits?|need)\b"
+)
+_BOOL_KINDS = frozenset({
+    "work_permission",
+    "needs_sponsorship",
+    "worked_here_before",
+    "relatives_here",
+    "knows_someone_here",
+    "applied_before",
+    "has_skill",
+    "other_offers",
+    "over_18",
+    "relocate",
+    "office_days",
+})
 _CACHE_SIZE = 256
 _cache: dict[str, tuple[str, ...]] = {}
 _lock = threading.Lock()
@@ -126,6 +149,12 @@ def suggest(question, types, answers, job, saved):
     if not form_answers._valid_question(question) or form_answers.blocked(question):
         return None
     kind = candidates[0]
+    normalized = form_answers._normalise(question.label)
+    if kind in _BOOL_KINDS and (
+        _NEGATED.search(normalized)
+        or re.search(r"^(?:which|what|when)\b|\bhow (?:many|much|often|long)\b", normalized)
+    ):
+        return None
     if kind in {"work_permission", "needs_sponsorship"} and any(
         form_answers._country(next(place for place in match if place))
         != form_answers._country(job.get("country") or "")
@@ -140,13 +169,15 @@ def suggest(question, types, answers, job, saved):
         "relevant_years",
         "skill_years",
     }:
-        normalized = form_answers._normalise(question.label)
         if kind in {"current_salary", "expected_salary"} and (
             re.search(
                 r"\b(?:usd|dollars?|eur|euros?|gbp|pounds?|cad|aud|sgd|"
-                r"thousands?|"
-                r"month|monthly|hour|hourly|week|weekly|day|daily|"
-                r"biweekly|fortnightly)\b",
+                r"nzd|aed|dirhams?|chf|francs?|jpy|yen|cny|rmb|yuan|hkd|"
+                r"krw|pln|sek|nok|dkk|zar|brl|mxn|myr|thb|idr|php|sar|"
+                r"qar|ils|twd|rub|"
+                r"thousands?|millions?|crores?|cr|lpm|"
+                r"month|monthly|mo|mos|p m|hour|hourly|per hr|"
+                r"week|weekly|wk|wks|day|daily|biweekly|fortnightly)\b",
                 normalized,
             )
             or answers.values.get("share_current_ctc") is not True
@@ -157,12 +188,11 @@ def suggest(question, types, answers, job, saved):
             )
         ):
             return None
-        if kind == "notice_period" and re.search(r"\b(?:weeks?|months?)\b", normalized):
+        if kind == "notice_period" and re.search(r"\b(?:weeks?|wks?|months?|mos?)\b", normalized):
             return None
         if (
             kind in {"total_years", "relevant_years", "skill_years"}
             and re.search(r"\bmonths?\b", normalized)
-            and not re.search(r"\byears?\b", normalized)
         ):
             return None
     definition = _TYPES[kind]

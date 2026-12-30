@@ -370,3 +370,68 @@ def test_an_unsure_model_suggests_nothing(command):
     assert matcher.kinds(["Unsure", "Sure"]) == {
         "Unsure": (), "Sure": ("notice_period",),
     }
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("needs_sponsorship", "Do you NOT require visa sponsorship in India?"),
+    ("work_permission", "Are you NOT legally authorized to work in India?"),
+    ("relocate", "Are you NOT willing to relocate?"),
+    ("worked_here_before", "Please confirm you have never worked here before"),
+    ("has_skill", "Do you have no experience with Python?"),
+])
+def test_negated_boolean_questions_suggest_nothing(answers, kind, label):
+    values = {
+        **answers.values, "relocate": True, "accepted_cities": ("Pune",),
+        "past_employers": (),
+    }
+    q = question(label, kind="select", options=("Yes", "No"))
+    assert propose(q, kind, replace(answers, values=values)) is None
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("work_permission", "Are you legally authorized to work in India or Mexico?"),
+    ("work_permission", "Are you legally authorized to work in India, or Mexico?"),
+    ("work_permission", "Are you legally authorized to work in India and Mexico?"),
+    ("work_permission", "Are you legally authorized to work in India/Mexico?"),
+    ("needs_sponsorship", "Do you require visa sponsorship in India or Brazil?"),
+])
+def test_multi_country_work_questions_suggest_nothing(answers, kind, label):
+    q = question(label, kind="select", options=("Yes", "No"))
+    assert propose(q, kind, answers) is None
+
+
+@pytest.mark.parametrize("label", [
+    "What is your expected annual salary in AED?",
+    "What is your expected annual salary in NZD?",
+    "What is your expected annual salary in CHF?",
+    "What is your expected annual salary in crores?",
+    "What is your expected salary in LPM?",
+    "What is your expected salary (p.m.)?",
+    "What is your expected salary (in millions)?",
+])
+def test_salary_suggestion_rejects_other_currencies_and_units(answers, label):
+    assert propose(question(label), "expected_salary", answers) is None
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("total_years", "Total years of experience (in months)"),
+    ("relevant_years", "Relevant years of experience (enter in months)"),
+    ("skill_years", "Years of Python experience (in months)"),
+    ("relevant_years", "Relevant work experience (years/months)"),
+])
+def test_experience_suggestions_reject_months_even_when_years_named(
+    answers, kind, label,
+):
+    values = {**answers.values, "total_years": 3, "relevant_years": 2}
+    assert propose(question(label), kind, replace(answers, values=values)) is None
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("office_days", "How many days per week can you work from the office?"),
+    ("relocate", "Which cities would you relocate to?"),
+    ("notice_period", "Notice period (in mos)"),
+    ("notice_period", "Notice period in wks"),
+])
+def test_yes_or_days_does_not_answer_another_kind_of_question(answers, kind, label):
+    values = {**answers.values, "relocate": True, "accepted_cities": ("Pune",)}
+    assert propose(question(label), kind, replace(answers, values=values)) is None

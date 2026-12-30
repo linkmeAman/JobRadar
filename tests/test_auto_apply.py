@@ -2581,7 +2581,7 @@ def test_suggestion_check_only_inspects_installation_files(lane, monkeypatch, re
 
 
 def test_permission_suggestion_requires_save_and_stays_country_bound(lane, monkeypatch):
-    for name in ("_valid_question", "_valid_value", "_format"):
+    for name in ("_normalise", "_valid_question", "_valid_value", "_format"):
         monkeypatch.setattr(lane.answers, name, getattr(real_answers, name), raising=False)
     lane.answers.answer.side_effect = real_answers.answer
     lane.answers.question_id = real_answers.question_id
@@ -2614,7 +2614,7 @@ def test_permission_suggestion_requires_save_and_stays_country_bound(lane, monke
 
 
 def test_overview_hides_country_unbound_permission_suggestion(lane, monkeypatch):
-    for name in ("_valid_question", "_valid_value", "_format"):
+    for name in ("_normalise", "_valid_question", "_valid_value", "_format"):
         monkeypatch.setattr(lane.answers, name, getattr(real_answers, name), raising=False)
     lane.answers.answer.side_effect = real_answers.answer
     lane.answers.question_id = real_answers.question_id
