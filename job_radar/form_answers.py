@@ -452,11 +452,12 @@ def _letter_template(values: Mapping[str, Any], job: Mapping[str, Any]) -> str |
 
 def _relevant_skills(values: Mapping[str, Any], job: dict[str, Any]) -> list[str]:
     asked = set(find_terms(f"{job.get('title') or ''}\n{job.get('description') or ''}"))
-    return [
+    named = dict.fromkeys(
         display_name(term)
         for name in values.get("skills") or ()
         if (term := canonical_term(name)) in asked
-    ][:5]
+    )
+    return list(named)[:5]
 
 
 def cover_letter(answers: Answers, job: dict[str, Any]) -> str | None:
@@ -567,13 +568,18 @@ def _city(value: str) -> str:
     }.get(value, value)
 
 
+def _without_region(company: str) -> str:
+    return re.sub(
+        r"(?: (?:apac|emea|india|us|uk|europe|global))+$",
+        "",
+        normalize_company(company),
+    )
+
+
 def _same_employer(name: str, company: str) -> bool:
-    employer = normalize_company(name)
-    company = normalize_company(company)
-    return bool(employer) and employer in {
-        company,
-        re.sub(r"(?: (?:apac|emea|india|us|uk|europe|global))+$", "", company),
-    }
+    return bool(_without_region(name)) and (
+        _without_region(name) == _without_region(company)
+    )
 
 
 def _range(option: str, years: float) -> bool:
@@ -645,11 +651,7 @@ def _format(question: Question, value: Any, source: str) -> Answer | None:
                     )
             else:
                 if source in {"city", "accepted_cities"}:
-                    match = _city(option) == _city(item) or (
-                        source == "accepted_cities"
-                        and _city(re.sub(r",\s*india$", "", option, flags=re.I))
-                        == _city(item)
-                    )
+                    match = _city(option) == _city(item)
                 elif source == "degree":
                     match = re.sub(r" degree$", "", norm) == re.sub(
                         r" degree$", "", _normalise(item)
@@ -671,6 +673,7 @@ def _format(question: Question, value: Any, source: str) -> Answer | None:
 def _salary(
     question: Question, label: str, values: Mapping[str, Any], job: dict[str, Any]
 ) -> tuple[Any, str] | None:
+    number_only = "only indicate number" in label
     label = re.sub(r"^please (?:share|disclose) (?:your )?", "", label)
     label = label.replace("last drawn current", "current")
     label = re.sub(r" please only indicate number in your answer$", "", label)
@@ -691,6 +694,7 @@ def _salary(
     india = _country(job.get("country", "")) == "india"
     bare_salary = (
         india
+        and not number_only
         and question.kind in {"text", "textarea"}
         and label in {
             "current salary", "expected salary",
@@ -1048,6 +1052,13 @@ def _rule(
         "",
         label,
     )
+    consent = re.fullmatch(
+        r"i hereby freely give (.+) consent to use and process my personal data "
+        r"relating to my job application",
+        label,
+    )
+    if consent and not _same_employer(consent[1], job.get("company", "")):
+        return None
     privacy = _privacy(question, raw_label, values)
     if privacy is not None:
         return privacy, "accept_privacy_notice"
@@ -1105,11 +1116,14 @@ def _rule(
         if not cities:
             return None
         if question.kind in {"select", "multiselect"}:
+            accepted = {_city(city) for city in cities}
+            india = _country(job.get("country", "")) == "india"
             choices = [
                 option
                 for option in question.options
-                if _city(re.sub(r",\s*india$", "", option, flags=re.I))
-                in {_city(city) for city in cities}
+                if _city(option) in accepted
+                or india
+                and _city(re.sub(r",\s*india$", "", option, flags=re.I)) in accepted
             ]
             if not choices or question.kind == "select" and len(choices) != 1:
                 return None
@@ -1228,6 +1242,9 @@ def _rule(
         ):
             return None
         if label.startswith("if no "):
+            # Work rights elsewhere can mean a more recent residency there.
+            if {_country(item) for item in countries} != {citizenship}:
+                return None
             return values["citizenship"], "citizenship"
         return False, "work_authorized_countries+citizenship"
     if re.fullmatch(
@@ -1238,7 +1255,10 @@ def _rule(
             item for item in values.get("languages") or ()
             if _normalise(item) != "english"
         ]
-        if not languages:
+        # "Hindi (basic)" or "English (UK)" says more than a language name.
+        if not languages or any(
+            re.search(r"[^\w\s-]|^english\b", item, re.I) for item in languages
+        ):
             return None
         if question.kind in {"text", "textarea"}:
             return languages, "languages"
@@ -1277,8 +1297,8 @@ def _rule(
                 re.search(r"\b(and|or|not|without|unless)\b", name)
                 for name in group_employer.groups()
             )
-            or not _same_employer(group_employer[1], group_employer[2])
-            or not _same_employer(group_employer[2], group_employer[1])
+            or normalize_company(group_employer[1])
+            != normalize_company(group_employer[2])
             or not _same_employer(group_employer[1], job.get("company", ""))
         ):
             return None
@@ -1542,7 +1562,17 @@ def _rule(
         names = [*values[source]]
         if source == "past_employers" and values.get("current_company"):
             names.append(values["current_company"])
-        return any(_same_employer(item, company) for item in names), source
+        same = [item for item in names if _same_employer(item, company)]
+        # Two regional companies of one group: only the owner knows what counts.
+        if same and not any(
+            normalize_company(item) in {normalize_company(company), _without_region(item)}
+            or normalize_company(company) == _without_region(company)
+            for item in same
+        ):
+            return None
+        if same and relatives and "first degree blood" in label:
+            return None
+        return bool(same), source
     if re.fullmatch(
         r"have you (?:ever )?served in the (?:military|armed forces)", label
     ):

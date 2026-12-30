@@ -281,7 +281,7 @@ submission. Missing or invalid required details prevent switching on. See
 | `minimum_priority` | `50` | Minimum action priority for a suitable job. |
 | `max_per_day` | `10` | Daily automatic-application cap. |
 | `max_age_days` | `3` | Maximum posting age for a job that has never been tried. |
-| `answer_wait_days` | `14` | Days from the first form attempt during which a tried job can still be filled in after missing answers are saved. |
+| `answer_wait_days` | `14` | Days from the first form attempt during which a tried job can still be filled in after missing answers are saved; never less than `max_age_days`. |
 | `answers_path` | `resumes/answers.yaml` | Private verified profile and answer details. Start from `docs/answers.example.yaml`. |
 | `saved_answers_path` | `resumes/saved-answers.json` | Validated answers saved from the UI, atomically written with mode `0600`. |
 | `profile_path` | `~/Library/Application Support/JobRadar/chrome` | Persistent private Chrome profile used by the Greenhouse browser. |

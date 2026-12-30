@@ -959,6 +959,35 @@ def test_answer_reminder_only_for_waiting_jobs(lane, monkeypatch, worker_tick, s
     assert scrape_state.get_runtime_value(auto_apply._ANSWER_REMINDER_DATE) is None
 
 
+def test_broken_reminder_does_not_hold_up_applying(lane, monkeypatch, worker_tick):
+    job()
+    auto_apply.turn(lane.config, True)
+    popen = Mock()
+    monkeypatch.setattr(auto_apply.subprocess, "Popen", popen)
+    monkeypatch.setattr(auto_apply, "_child", None)
+    monkeypatch.setattr(auto_apply, "_paused_until", None)
+    monkeypatch.setattr(auto_apply, "_remind_answers", Mock(side_effect=ValueError))
+    worker_tick()
+    popen.assert_called_once()
+    assert auto_apply._paused_until is None
+
+
+def test_better_job_does_not_push_out_the_one_being_filled(lane):
+    job()
+    lane.config["auto_apply"]["max_per_day"] = 1
+    form_run("aaaaaa", "filling")
+    job("bbbbbb", company="Second Example", action_priority=99)
+    found = auto_apply._due(lane.config, filling_job="aaaaaa")
+    assert [item["job_id"] for item in found] == ["aaaaaa"]
+
+
+def test_no_waiting_time_still_lets_a_new_job_through(lane):
+    job()
+    lane.config["auto_apply"]["answer_wait_days"] = 0
+    form_run("aaaaaa", "filling")
+    assert auto_apply._due(lane.config, filling_job="aaaaaa")
+
+
 def test_failed_answer_reminder_is_retried(lane, worker_tick):
     job()
     auto_apply.turn(lane.config, True)

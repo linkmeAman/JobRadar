@@ -78,7 +78,9 @@ unknown. Similar wording with an extra condition may need a saved answer.
 - Previous employment and relatives at the employer use `past_employers` and
   `relatives_at`. The job company may end with APAC, EMEA, India, US, UK, Europe
   or Global. A company and its named group company must be the same employer.
-  Knowing an employee or having applied before stays unknown.
+  Two different regional companies of one group stay unknown, and so does a
+  blood-relative question when any relative works there. Knowing an employee or
+  having applied before stays unknown.
 - Consent to use personal data for this job application uses
   `accept_privacy_notice`. A bare “Privacy” label or consent that bundles extra
   uses stays unknown.
@@ -86,7 +88,8 @@ unknown. Similar wording with an extra condition may need a saved answer.
   question can only receive “No”: work permission must be filled, exclude the
   United States, and citizenship must be known and outside the United States.
   Otherwise it stays unknown. The specific follow-up asking for citizenship
-  or permanent residency uses `citizenship` only under those same conditions.
+  or permanent residency uses `citizenship` only under those same conditions,
+  and only when no other country is listed in `work_authorized_countries`.
 - Military or armed-forces service uses optional `military_service`. Veteran
   status still uses the voluntary `demographic` preference. Other job offers
   use optional `other_offers`. Neither is inferred from other information.

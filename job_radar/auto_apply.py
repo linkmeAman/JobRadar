@@ -91,6 +91,12 @@ def _on() -> bool:
     return bool(row and row[0] not in {"", "0"})
 
 
+def _wait_days(config):
+    """Days a tried job may still be sent; never less than for a new one."""
+    settings = config.get("auto_apply", {})
+    return max(settings.get("answer_wait_days", 14), settings.get("max_age_days", 3))
+
+
 def _path(config, key: str, default: str) -> Path:
     return Path(config.get("auto_apply", {}).get(key, default)).expanduser()
 
@@ -218,9 +224,7 @@ def overview(config) -> dict:
     answers = None if problems else _answers(config)
     runs, questions, register = [], {}, {}
     current = _now()
-    cutoff = current - timedelta(
-        days=config.get("auto_apply", {}).get("answer_wait_days", 14)
-    )
+    cutoff = current - timedelta(days=_wait_days(config))
     rows = _read_runs(
         "SELECT f.*,m.title,m.company,m.country,m.city,m.site,m.description,"
         "julianday(f.created_at) BETWEEN julianday(?) "
@@ -321,7 +325,7 @@ def flow(config) -> dict:
     current = _now()
     settings = config.get("auto_apply", {})
     days = settings.get("max_age_days", 3)
-    answer_wait_days = settings.get("answer_wait_days", 14)
+    answer_wait_days = _wait_days(config)
     minimum = settings.get("minimum_priority", 50)
     rows = _read_runs(
         """SELECT m.job_id,m.title,m.company,m.job_url,m.site,m.matched,
@@ -515,9 +519,7 @@ def _due(
     start = datetime.combine(day, time(), zone)
     end = datetime.combine(day + timedelta(days=1), time(), zone)
     cutoff = (current - timedelta(days=settings.get("max_age_days", 3))).isoformat()
-    wait_cutoff = (
-        current - timedelta(days=settings.get("answer_wait_days", 14))
-    ).isoformat()
+    wait_cutoff = (current - timedelta(days=_wait_days(config))).isoformat()
     recent = (current - timedelta(days=30)).isoformat()
     with closing(_connect(read_only=True)) as connection:
         connection.row_factory = sqlite3.Row
@@ -622,6 +624,9 @@ def _due(
         job = _answer_job(row)
         if job["job_id"] in visited:
             continue
+        # A better job found meanwhile must not push out the one being filled in.
+        if filling_job is not None and job["job_id"] != filling_job:
+            continue
         opening = _opening(job["company"], job["title"])
         if not opening:
             dropped[job["job_id"]] = _NEW, "Company or title is missing"
@@ -685,9 +690,7 @@ def _due(
 
 
 def _answer_day(config, created_at):
-    deadline = datetime.fromisoformat(created_at) + timedelta(
-        days=config.get("auto_apply", {}).get("answer_wait_days", 14)
-    )
+    deadline = datetime.fromisoformat(created_at) + timedelta(days=_wait_days(config))
     zone = ZoneInfo(config.get("notifications", {}).get("timezone", "Asia/Kolkata"))
     return deadline.astimezone(zone).strftime("%d %B")
 
@@ -713,7 +716,8 @@ def _remind_answers(config):
     jobs = _due(config, waiting_for_answers=True)
     if not jobs:
         return
-    lines = [f"Answers needed: {len(jobs)} applications waiting."]
+    noun = "application" if len(jobs) == 1 else "applications"
+    lines = [f"Answers needed: {len(jobs)} {noun} waiting.", _answer_place(config)]
     for job in jobs:
         count = len(job["open_questions"])
         noun = "question" if count == 1 else "questions"
@@ -721,12 +725,8 @@ def _remind_answers(config):
             f"{job['company']} - {job['title']}: {count} open {noun}; "
             f"last day {_answer_day(config, job['form_created_at'])}."
         )
-    lines.append(_answer_place(config))
-    try:
-        notifier.send_text("\n".join(lines))
-        scrape_state.set_runtime_value(_ANSWER_REMINDER_DATE, today)
-    except Exception as exc:
-        logging.error("auto_apply_reminder=failed error=%s", type(exc).__name__)
+    notifier.send_text("\n".join(lines))
+    _retry_write(lambda: scrape_state.set_runtime_value(_ANSWER_REMINDER_DATE, today))
 
 
 def _answer_message(config, job, unanswered):
@@ -795,10 +795,11 @@ def _notify(
     if stopped:
         detail += " Auto apply switched off after two uncertain results."
     try:
+        today = _answer_now(config).date().isoformat() if answer_needed else ""
         notifier.send_text(detail)
         if answer_needed:
-            scrape_state.set_runtime_value(
-                _ANSWER_REMINDER_DATE, _answer_now(config).date().isoformat()
+            _retry_write(
+                lambda: scrape_state.set_runtime_value(_ANSWER_REMINDER_DATE, today)
             )
     except Exception as exc:
         logging.error("auto_apply_notification=failed error=%s", type(exc).__name__)
@@ -1147,13 +1148,17 @@ def maybe_start(config) -> None:
                     _alert_answers()
                     return
                 ready = bool(due(config))
-                _remind_answers(config)
             if ready:
                 _child = subprocess.Popen(
                     [sys.executable, "-m", "job_radar.auto_apply"],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                 )
+            # Last and apart, so a failed reminder never holds up an application.
+            try:
+                _remind_answers(config)
+            except Exception as exc:
+                logging.error("auto_apply_reminder=failed error=%s", type(exc).__name__)
         except AnswersError:
             _alert_answers()
         except ImportError:
