@@ -256,8 +256,11 @@ rereads them. Only engineering titles are kept. The source's result count is the
 number of boards read. It is reported as degraded only when more than a tenth of
 the boards fail.
 
-Greenhouse lists omit descriptions; `enrich.py` reads them for promising jobs, as
-it does for LinkedIn, when `scraping.fetch_descriptions` is on.
+Greenhouse and SmartRecruiters lists omit descriptions; `enrich.py` reads them
+for promising jobs, as it does for LinkedIn, when `scraping.fetch_descriptions`
+is on. SmartRecruiters detail reads join the job description, qualifications,
+and additional information sections, leave out the company description, and
+share the `ats:smartrecruiters` budget of 60 requests per run.
 
 LinkedIn often refuses job pages for hours. Normal runs store current jobs before
 spending the four-page budget across current and stored LinkedIn candidates last

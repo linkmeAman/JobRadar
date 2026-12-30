@@ -66,7 +66,8 @@ def commit_etags(unfinished_urls: Sequence[str] = ()) -> None:
     from .. import scrape_state
 
     for url in list(_etags):
-        if any(job_url.startswith(f"{url}/") for job_url in unfinished_urls):
+        board = url.partition("?")[0]
+        if any(job_url.startswith(f"{board}/") for job_url in unfinished_urls):
             del _etags[url]
     scrape_state.set_runtime_value(ETAG_KEY, json.dumps(_etags))
     scrape_state.set_runtime_value(UNREAD_KEY, json.dumps(_unread))
@@ -366,12 +367,13 @@ def fetch_smartrecruiters(
         if not title:
             continue
 
-        job_id = str(item.get("id", "")).strip()
+        job_id = str(item.get("id") or "").strip()
         job_url = (
             f"https://jobs.smartrecruiters.com/{normalized_slug}/{job_id}"
             if job_id
             else ""
         )
+        detail_url = f"{url}/{job_id}" if job_id else None
         location_obj = item.get("location") or {}
         city = (
             location_obj.get("city")
@@ -411,6 +413,7 @@ def fetch_smartrecruiters(
                 "state": state,
                 "country": country,
                 "job_url": job_url,
+                "detail_url": detail_url,
                 "description": None,
                 "is_remote": is_remote,
                 "remote_restriction": remote_restriction(location_text),

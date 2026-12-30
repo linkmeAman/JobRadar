@@ -287,6 +287,47 @@ class AtsApisTests(unittest.TestCase):
         self.assertEqual(jobs[0]["state"], "Karnataka")
         self.assertEqual(jobs[0]["location"], "Bengaluru, Karnataka, India")
 
+    def test_fetch_smartrecruiters_sets_detail_url(self) -> None:
+        session = RoutingSession(
+            {
+                "api.smartrecruiters.com": FakeResponse(
+                    payload={
+                        "content": [
+                            {
+                                "id": "sr-1",
+                                "name": "Software Engineer",
+                                "releasedDate": "2026-07-29T08:00:00Z",
+                                "location": {"city": "Pune", "country": "India"},
+                            },
+                            {
+                                "name": "Backend Engineer",
+                                "releasedDate": "2026-07-29T08:00:00Z",
+                                "location": {"city": "Pune", "country": "India"},
+                            },
+                            {
+                                "id": None,
+                                "name": "Platform Engineer",
+                                "releasedDate": "2026-07-29T08:00:00Z",
+                                "location": {"city": "Pune", "country": "India"},
+                            },
+                        ]
+                    }
+                )
+            }
+        )
+
+        jobs = ats_apis.fetch_smartrecruiters(
+            "acme", session, timeout=10, max_age_days=14
+        )
+        self.assertEqual(
+            [job["detail_url"] for job in jobs],
+            [
+                "https://api.smartrecruiters.com/v1/companies/acme/postings/sr-1",
+                None,
+                None,
+            ],
+        )
+
     def test_ats_fetcher_handles_404_gracefully(self) -> None:
         session = RoutingSession({})  # returns 404 for any URL
         jobs = ats_apis.fetch_greenhouse("nonexistent", session, timeout=10)
@@ -475,6 +516,15 @@ class AtsApisTests(unittest.TestCase):
             ats_apis.commit_etags([f"{board_url}/1"])
             self.assertEqual(ats_apis._etags, {})
             self.assertEqual(scrape_state.get_runtime_value(ats_apis.ETAG_KEY), "{}")
+
+    def test_unfinished_job_on_a_later_page_reads_every_page_again(self) -> None:
+        board = "https://api.smartrecruiters.com/v1/companies/acme/postings"
+        versions = {board: "v1", f"{board}?offset=100": "v1", f"{board}x": "v1"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+        ), patch.object(ats_apis, "_etags", versions):
+            ats_apis.commit_etags([f"{board}/sr-101"])
+            self.assertEqual(ats_apis._etags, {f"{board}x": "v1"})
 
     def test_scrape_strips_provider_and_slug_before_deduplicating(self) -> None:
         urls: list[str] = []
