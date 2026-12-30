@@ -79,11 +79,19 @@ unknown. Similar wording with an extra condition may need a saved answer.
   `relatives_at`. The job company may end with APAC, EMEA, India, US, UK, Europe
   or Global. A company and its named group company must be the same employer.
   Two different regional companies of one group stay unknown, and so does a
-  blood-relative question when any relative works there. Knowing an employee or
-  having applied before stays unknown.
+  blood-relative question when any relative works there.
+- Plain questions about having applied to the employer before use optional
+  `applied_before_at`; knowing employees uses optional `known_people_at`.
+  Both are company lists: `[]` means none, blank means unknown, never `"No"`.
+  Named companies must be the job's own employer, with the same regional-group
+  caution as previous employment. Time-limited applications, applications to
+  this specific role, interviews, combined or negated questions, referrals and
+  requests for people's names stay unknown. Known people also include companies
+  in `relatives_at`, `past_employers` and `current_company`, but only when
+  `known_people_at` is filled in. See [application history](../auto-apply.md).
 - Consent to use personal data for this job application uses
-  `accept_privacy_notice`. A bare “Privacy” label or consent that bundles extra
-  uses stays unknown.
+  `accept_privacy_notice`, including the bare label “Privacy”. Other labels keep
+  their existing wording checks; consent that bundles extra uses stays unknown.
 - The combined US citizen, national, permanent resident, refugee or asylee
   question can only receive “No”: work permission must be filled, exclude the
   United States, and citizenship must be known and outside the United States.

@@ -104,6 +104,8 @@ _LISTS = {
     "languages",
     "past_employers",
     "relatives_at",
+    "applied_before_at",
+    "known_people_at",
     "never_apply",
     "skills",
 }
@@ -124,6 +126,8 @@ _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
     "languages",
     "past_employers",
     "relatives_at",
+    "applied_before_at",
+    "known_people_at",
     "never_apply",
     "skills",
 }
@@ -1005,6 +1009,7 @@ def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
         is None
         and label
         not in {
+            "privacy",
             "privacy policy",
             "privacy statement",
             "applicant privacy policy",
@@ -1303,6 +1308,18 @@ def _rule(
         ):
             return None
         label = "have you previously been employed by us"
+    known = re.fullmatch(
+        r"do you know any current or former employee or consultant of (.+?) "
+        r"or any of its affiliates",
+        label,
+    ) or re.fullmatch(
+        r"do you (?:know anyone (?:who works|working|employed) (?:at|by)|"
+        r"(?:personally )?know any (?:current(?: or former)? )?employees? "
+        r"(?:of|at)) (.+)",
+        label,
+    )
+    if known:
+        label = f"do you know anyone working at {known[1]}"
     unsafe = (
         r"\b(unable|cannot|can t|don t|not|never|neither|except|unless|"
         r"without|or|and)\b"
@@ -1538,6 +1555,13 @@ def _rule(
         "do you have any relatives employed by us",
     }:
         source = "relatives_at"
+    elif label in {
+        "have you applied here before",
+        "have you previously applied here",
+    }:
+        source = "applied_before_at"
+    elif label == "do you know anyone who works here":
+        source = "known_people_at"
     else:
         source = ""
     prior = re.fullmatch(
@@ -1550,17 +1574,32 @@ def _rule(
         r"(?:working at|employed by) (.+)",
         label,
     )
-    employer = prior or relatives
+    applied = re.fullmatch(
+        r"have you (?:ever |previously )?applied "
+        r"(?:to work at|to|for a (?:job|position|role) at|with) "
+        r"(.+?)(?: before| in the past)?",
+        label,
+    )
+    employer = prior or relatives or applied or known
     if employer is not None and not source:
         if not _same_employer(employer[1], job.get("company", "")):
             return None
-        source = "past_employers" if prior else "relatives_at"
+        source = (
+            "past_employers" if prior else
+            "relatives_at" if relatives else
+            "applied_before_at" if applied else "known_people_at"
+        )
     if source:
         company = job.get("company", "")
         if not company or source not in values or values[source] in (None, ""):
             return None
         names = [*values[source]]
-        if source == "past_employers" and values.get("current_company"):
+        if source == "known_people_at":
+            names.extend(values.get("relatives_at") or ())
+            names.extend(values.get("past_employers") or ())
+        if source in {"past_employers", "known_people_at"} and values.get(
+            "current_company"
+        ):
             names.append(values["current_company"])
         same = [item for item in names if _same_employer(item, company)]
         # Two regional companies of one group: only the owner knows what counts.

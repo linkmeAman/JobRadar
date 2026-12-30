@@ -2123,3 +2123,109 @@ def test_shown_answers_see_the_job_text_like_the_worker(lane):
     )
     shown = auto_apply.overview(lane.config)["answers"]
     assert [item["value"] for item in shown] == ["Django and PostgreSQL"]
+
+
+@pytest.mark.parametrize(
+    "history,status,sent,expected",
+    [
+        ("applications", "planned", False, "No"),
+        ("applications", "applied", False, "Yes"),
+        ("applications", "rejected", False, "Yes"),
+        ("form_runs", "filling", False, "No"),
+        ("form_runs", "skipped", False, "No"),
+        ("form_runs", "unsure", False, "Yes"),
+        ("form_runs", "sending", True, "Yes"),
+        ("form_runs", "confirmed", True, "Yes"),
+    ],
+)
+@pytest.mark.parametrize("seen_only", [False, True])
+def test_previous_application_uses_recorded_history(
+    lane, history, status, sent, expected, seen_only,
+):
+    original = Answers({"applied_before_at": ()}, {})
+    lane.answers.load.return_value = original
+    job("first1")
+    job("later1", title="Platform Engineer")
+    question = Question("q", "Have you applied here before?", "select", True,
+                        ("Yes", "No"))
+    current_job = {"job_id": "later1", "company": "Example Labs"}
+    assert real_answers.answer(
+        question, auto_apply._answers(lane.config), current_job
+    ) == Answer("No", "applied_before_at")
+    if history == "applications":
+        query(
+            "INSERT INTO applications(job_id,status,applied_at,last_contact) "
+            "VALUES('first1',?,?,?)",
+            (status, NOW.isoformat(), NOW.isoformat()),
+        )
+    else:
+        form_run("first1", status)
+        query("UPDATE form_runs SET sent_at=? WHERE job_id='first1'",
+              (NOW.isoformat() if sent else None,))
+    if seen_only:
+        query("DELETE FROM market_jobs WHERE job_id='first1'")
+    else:
+        query("UPDATE seen_jobs SET company='Other Labs' WHERE job_id='first1'")
+    answers = auto_apply._answers(lane.config)
+    assert real_answers.answer(question, answers, current_job) == Answer(
+        expected, "applied_before_at"
+    )
+    assert original.values == {"applied_before_at": ()}
+    with pytest.raises(TypeError):
+        answers.values["applied_before_at"] = ()
+    assert real_answers.answer(
+        question, auto_apply._with_history(original, "first1"), current_job
+    ) == Answer("No", "applied_before_at")
+
+
+@pytest.mark.parametrize("value", [None, "", "No", False, (None,)])
+def test_previous_application_history_does_not_fill_unknown_or_fix_invalid(lane, value):
+    original = Answers({"applied_before_at": value}, {})
+    lane.answers.load.return_value = original
+    job()
+    form_run("aaaaaa", "confirmed")
+    answers = auto_apply._answers(lane.config)
+    assert real_answers.problems(answers) == real_answers.problems(original)
+    if value in (None, ""):
+        question = Question("q", "Have you applied here before?", "text", True)
+        assert real_answers.answer(question, answers, {"company": "Example Labs"}) is None
+    lane.answers.load.return_value = Answers({}, {})
+    question = Question("q", "Have you applied here before?", "text", True)
+    assert real_answers.answer(
+        question, auto_apply._answers(lane.config), {"company": "Example Labs"}
+    ) is None
+
+
+@pytest.mark.parametrize("missing", ["database", "applications", "form_runs",
+                                     "market_jobs", "seen_jobs"])
+def test_previous_application_without_history_schema(lane, missing):
+    original = Answers({"applied_before_at": ()}, {})
+    lane.answers.load.return_value = original
+    if missing != "database":
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            for table in {"applications", "form_runs", "market_jobs", "seen_jobs"} - {
+                missing
+            }:
+                connection.execute(f"CREATE TABLE {table}(job_id TEXT)")
+    assert auto_apply._answers(lane.config) is original
+    assert dedupe.DATABASE_PATH.exists() is (missing != "database")
+
+
+def test_previous_application_overview_excludes_the_jobs_own_history(lane):
+    lane.answers.load.return_value = Answers({"applied_before_at": ()}, {})
+    lane.answers.answer.side_effect = real_answers.answer
+    job()
+    question = Question("q", "Have you applied here before?", "select", True,
+                        ("Yes", "No"))
+    form_run("aaaaaa", "confirmed")
+    query(
+        "INSERT INTO applications(job_id,status,applied_at,last_contact) "
+        "VALUES('aaaaaa','applied',?,?)", (NOW.isoformat(), NOW.isoformat()),
+    )
+    auto_apply._write_private(
+        auto_apply._asked_path(lane.config, "aaaaaa"), [asdict(question)],
+    )
+    auto_apply._write_evidence(lane.config, "aaaaaa", [(question.label, "No")])
+    shown = auto_apply.overview(lane.config)
+    assert [item["value"] for item in shown["answers"]] == ["No"]
+    assert shown["runs"][0]["sent"] == [{"label": question.label, "value": "No"}]
