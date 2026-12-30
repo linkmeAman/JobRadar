@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import ExitStack, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -491,6 +491,65 @@ class MainTests(unittest.TestCase):
         self.assertEqual(
             [call.args[1].rsplit("/", 1)[1] for call in fetch.call_args_list],
             ["101", "1", "102", "103"],
+        )
+        calls["market.pending_urgent_jobs"].assert_called_once()
+
+    def test_current_linkedin_job_past_retry_window_is_described_and_alerted(
+        self,
+    ) -> None:
+        config = _config()
+        config["scraping"]["fetch_descriptions"] = True
+        config["notifications"] = {"mode": "digest_urgent", "urgent_priority": 50}
+        config["market_intelligence"] = {"enabled": True}
+        profile = {"skills": ["python", "fastapi"], "roles": ["backend engineer"]}
+        options = main._matching_options(config, profile)
+        now = datetime.now(timezone.utc)
+        job = {
+            "title": "Software Engineer",
+            "company": "Invented Old",
+            "site": "linkedin",
+            "job_url": "https://www.linkedin.com/jobs/view/777",
+            "location": "Pune, India",
+            "city": "Pune, India",
+            "is_remote": False,
+            "description": None,
+            "date_posted": (now - timedelta(hours=80)).isoformat(),
+        }
+        old_evaluated = market.rank(
+            matcher.evaluate_jobs(pd.DataFrame([job]), profile, **options)
+        )
+        market.persist_evaluated(old_evaluated, 1, now=now - timedelta(hours=80))
+        job_id = dedupe.job_id_for(old_evaluated.iloc[0])
+        current = pd.DataFrame([{**job, "date_posted": now.isoformat()}])
+        description = "Python and FastAPI backend services. " * 4
+        select_urgent = market.pending_urgent_jobs
+
+        def urgent(*args, **kwargs):
+            pending = select_urgent(*args, **kwargs)
+            self.assertEqual(list(pending["job_id"]), [job_id])
+            self.assertEqual(pending.iloc[0]["description"], description)
+            return pending
+
+        with patch.object(enrich.time, "sleep"), patch.object(
+            enrich, "_linkedin", return_value=(description, None)
+        ) as fetch:
+            calls = self._deliver(pd.DataFrame(), [], **{
+                "load_config": config,
+                "_rejudge_stored": None,
+                "resume_profile.load_or_refresh": profile,
+                "scraper.run_all": scraper.ScrapeOutcome(
+                    current, {"linkedin": {"status": "success"}}
+                ),
+                "matcher.evaluate_jobs": matcher.evaluate_jobs,
+                "matcher.select_matches": matcher.select_matches,
+                "dedupe.filter_new": dedupe.filter_new,
+                "market.pending_urgent_jobs": urgent,
+                "notifier.send_all": 0,
+            })
+        self.assertNotIn("error", calls)
+        self.assertEqual(
+            [call.args[1].rsplit("/", 1)[1] for call in fetch.call_args_list],
+            ["777"],
         )
         calls["market.pending_urgent_jobs"].assert_called_once()
 

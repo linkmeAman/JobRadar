@@ -309,6 +309,32 @@ class StoredCandidateTests(unittest.TestCase):
             jobs = enrich.add_descriptions(frame)
         self.assertTrue(jobs.iloc[0]["is_remote"])
 
+    def test_unparseable_linkedin_url_spends_no_budget_and_records_no_success(
+        self,
+    ) -> None:
+        bad_url = "https://www.linkedin.com/jobs/search/?currentJobId=1"
+        bad_id = self._store(1, job_url=bad_url)
+        scrape_state.record_failure(enrich.LINKEDIN_STATE, "previous error")
+        budget = {"linkedin": 1}
+        with (
+            patch.object(enrich, "_linkedin") as fetch,
+            patch.object(enrich.time, "sleep") as sleep,
+        ):
+            self.assertEqual(enrich.fetch_stored(budget), {})
+        fetch.assert_not_called()
+        sleep.assert_not_called()
+        self.assertEqual(budget["linkedin"], 1)
+        self.assertEqual(
+            self._query(
+                "SELECT consecutive_failures FROM provider_state WHERE provider = ?",
+                enrich.LINKEDIN_STATE,
+            ),
+            [(1,)],
+        )
+        self.assertEqual(enrich._failures()[bad_id], enrich.MAX_ATTEMPTS)
+        self._store(2)
+        self.assertEqual(self._run(budget=1), [2])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -260,7 +260,7 @@ Greenhouse lists omit descriptions; `enrich.py` reads them for promising jobs, a
 it does for LinkedIn, when `scraping.fetch_descriptions` is on.
 
 LinkedIn often refuses job pages for hours. Normal runs store current jobs before
-spending the four-page budget across current and stored LinkedIn candidates first
+spending the four-page budget across current and stored LinkedIn candidates last
 seen in the last 72 hours: not excluded, score 4 or more, no full description,
 active, and not rejected or applied
 to; highest action priority first, then highest match score, then newest first-seen
