@@ -326,16 +326,34 @@ def fetch_smartrecruiters(
         return []
     normalized_slug = validate_slug(slug)
     url = f"https://api.smartrecruiters.com/v1/companies/{normalized_slug}/postings"
+    items: list[Any] = []
     try:
-        data = _get_board(url, session, timeout)
-        if data is None:
-            return []
+        offset = 0
+        for _ in range(10):
+            page_url = url if offset == 0 else f"{url}?offset={offset}"
+            data = _get_board(page_url, session, timeout)
+            if data is None:
+                break
+            if not isinstance(data, dict):
+                break
+            content = data.get("content") or []
+            if not isinstance(content, list):
+                break
+            page_offset = data.get("offset")
+            if offset and isinstance(page_offset, int) and page_offset != offset:
+                break
+            items.extend(content)
+            if not content:
+                break
+            offset += len(content)
+            total = data.get("totalFound")
+            if not isinstance(total, int) or offset >= total:
+                break
     except Exception as exc:
         raise RuntimeError(
             f"SmartRecruiters fetch failed for slug={normalized_slug}: {exc}"
         ) from exc
 
-    items = data.get("content") or []
     company = company_name or normalized_slug.capitalize()
     rows: list[dict[str, Any]] = []
 
@@ -360,6 +378,11 @@ def fetch_smartrecruiters(
             if isinstance(location_obj, dict)
             else None
         )
+        state = (
+            location_obj.get("region")
+            if isinstance(location_obj, dict)
+            else None
+        )
         country = (
             location_obj.get("country")
             if isinstance(location_obj, dict)
@@ -374,7 +397,7 @@ def fetch_smartrecruiters(
             is_remote_flag or re.search(r"\bremote\b", title, re.IGNORECASE)
         )
         location_text = ", ".join(
-            str(value) for value in (city, country) if value
+            str(value) for value in (city, state, country) if value
         )
         if is_remote:
             location_text = f"Remote, {location_text}" if location_text else "Remote"
@@ -385,10 +408,10 @@ def fetch_smartrecruiters(
                 "company": company,
                 "city": city,
                 "location": location_text or None,
-                "state": None,
+                "state": state,
                 "country": country,
                 "job_url": job_url,
-                "description": f"{title} at {company}",
+                "description": None,
                 "is_remote": is_remote,
                 "remote_restriction": remote_restriction(location_text),
                 "site": "ats:smartrecruiters",

@@ -188,6 +188,105 @@ class AtsApisTests(unittest.TestCase):
         self.assertTrue(row["is_remote"])
         self.assertEqual(row["site"], "ats:smartrecruiters")
 
+    def test_fetch_smartrecruiters_reads_later_pages(self) -> None:
+        class PagedSession:
+            def get(self, url: str, **_kwargs) -> FakeResponse:
+                if "offset=" in url:
+                    return FakeResponse(
+                        payload={
+                            "offset": 1,
+                            "limit": 1,
+                            "totalFound": 2,
+                            "content": [
+                                {
+                                    "id": "sr-2",
+                                    "name": "Backend Engineer",
+                                    "releasedDate": "2026-07-29T08:00:00Z",
+                                    "location": {"city": "Pune", "country": "India"},
+                                }
+                            ],
+                        }
+                    )
+                return FakeResponse(
+                    payload={
+                        "offset": 0,
+                        "limit": 1,
+                        "totalFound": 2,
+                        "content": [
+                            {
+                                "id": "sr-1",
+                                "name": "Platform Engineer",
+                                "releasedDate": "2026-07-29T08:00:00Z",
+                                "location": {"city": "Pune", "country": "India"},
+                            }
+                        ],
+                    }
+                )
+
+        jobs = ats_apis.fetch_smartrecruiters(
+            "acme", PagedSession(), timeout=10, max_age_days=14
+        )
+        self.assertEqual(
+            [job["title"] for job in jobs],
+            ["Platform Engineer", "Backend Engineer"],
+        )
+
+    def test_fetch_smartrecruiters_does_not_store_title_as_description(self) -> None:
+        session = RoutingSession(
+            {
+                "api.smartrecruiters.com": FakeResponse(
+                    payload={
+                        "content": [
+                            {
+                                "id": "sr-1",
+                                "name": (
+                                    "Senior Python Backend Engineer for Distributed "
+                                    "Payments Platform"
+                                ),
+                                "releasedDate": "2026-07-29T08:00:00Z",
+                                "location": {"city": "Bengaluru", "country": "India"},
+                            }
+                        ]
+                    }
+                )
+            }
+        )
+
+        jobs = ats_apis.fetch_smartrecruiters(
+            "acme", session, timeout=10, max_age_days=14
+        )
+        self.assertEqual(len(jobs), 1)
+        self.assertIsNone(jobs[0]["description"])
+
+    def test_fetch_smartrecruiters_keeps_region_as_state(self) -> None:
+        session = RoutingSession(
+            {
+                "api.smartrecruiters.com": FakeResponse(
+                    payload={
+                        "content": [
+                            {
+                                "id": "sr-1",
+                                "name": "Software Engineer",
+                                "releasedDate": "2026-07-29T08:00:00Z",
+                                "location": {
+                                    "city": "Bengaluru",
+                                    "region": "Karnataka",
+                                    "country": "India",
+                                    "remote": False,
+                                },
+                            }
+                        ]
+                    }
+                )
+            }
+        )
+
+        jobs = ats_apis.fetch_smartrecruiters(
+            "acme", session, timeout=10, max_age_days=14
+        )
+        self.assertEqual(jobs[0]["state"], "Karnataka")
+        self.assertEqual(jobs[0]["location"], "Bengaluru, Karnataka, India")
+
     def test_ats_fetcher_handles_404_gracefully(self) -> None:
         session = RoutingSession({})  # returns 404 for any URL
         jobs = ats_apis.fetch_greenhouse("nonexistent", session, timeout=10)
