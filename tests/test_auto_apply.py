@@ -2229,3 +2229,34 @@ def test_previous_application_overview_excludes_the_jobs_own_history(lane):
     shown = auto_apply.overview(lane.config)
     assert [item["value"] for item in shown["answers"]] == ["No"]
     assert shown["runs"][0]["sent"] == [{"label": question.label, "value": "No"}]
+
+
+def test_history_falls_back_to_the_seen_company_and_problems_need_no_database(
+    lane, monkeypatch,
+):
+    lane.answers.load.return_value = Answers({"applied_before_at": ()}, {})
+    job()
+    form_run("aaaaaa", "unsure")
+    query("UPDATE market_jobs SET company=' ' WHERE job_id='aaaaaa'")
+    assert auto_apply._answers(lane.config).values["applied_before_at"] == (
+        "Example Labs",
+    )
+    monkeypatch.setattr(auto_apply, "_connect", Mock(side_effect=sqlite3.OperationalError))
+    auto_apply._problems(lane.config)
+    with pytest.raises(sqlite3.OperationalError):
+        auto_apply._answers(lane.config)
+
+
+def test_an_answered_form_gets_two_fresh_tries(lane):
+    job()
+    question = Question("q", "Motivation", "text", True)
+    form_run("aaaaaa", "skipped", attempts=2, questions=(question,))
+    lane.answers.answer.side_effect = lambda *_: Answer("Yes", "saved")
+    auto_apply.turn(lane.config, True)
+    lane.form.apply.return_value = result("retry")
+    seen = []
+    for _ in range(3):
+        auto_apply.run(lane.config)
+        seen.append(tuple(query("SELECT status,attempts FROM form_runs")[0]))
+    assert seen == [("retry", 1), ("skipped", 2), ("skipped", 2)]
+    assert lane.form.apply.call_count == 2

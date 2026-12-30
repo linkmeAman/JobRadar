@@ -88,7 +88,8 @@ unknown. Similar wording with an extra condition may need a saved answer.
   this specific role, interviews, combined or negated questions, referrals and
   requests for people's names stay unknown. Known people also include companies
   in `relatives_at`, `past_employers` and `current_company`, but only when
-  `known_people_at` is filled in. See [application history](../auto-apply.md).
+  `known_people_at` is filled in; “No” also needs the first two filled in (`[]` for
+  none). See [application history](../auto-apply.md).
 - Consent to use personal data for this job application uses
   `accept_privacy_notice`, including the bare label “Privacy”. Other labels keep
   their existing wording checks; consent that bundles extra uses stays unknown.

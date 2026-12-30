@@ -134,7 +134,7 @@ def _with_history(answers, exclude_job=None):
                  UNION SELECT job_id FROM form_runs
                    WHERE sent_at IS NOT NULL OR status='unsure'
                )
-               SELECT COALESCE(m.company,s.company) FROM prior p
+               SELECT COALESCE(NULLIF(trim(m.company),''),s.company) FROM prior p
                LEFT JOIN market_jobs m USING(job_id)
                LEFT JOIN seen_jobs s USING(job_id)
                WHERE (? IS NULL OR p.job_id!=?)""",
@@ -156,7 +156,7 @@ def _problems(config) -> list[str]:
     from . import form_answers
 
     try:
-        return form_answers.problems(_answers(config))
+        return form_answers.problems(_load_answers(config))
     except form_answers.AnswersError as exc:
         return [str(exc)]
 
@@ -1038,7 +1038,8 @@ def _run(config) -> int:
                                          created_at,updated_at)
                    VALUES(?,'greenhouse',?,'filling',1,?,?)
                    ON CONFLICT(job_id) DO UPDATE SET status='filling',reason='',
-                     attempts=form_runs.attempts+1,updated_at=excluded.updated_at""",
+                     attempts=CASE WHEN form_runs.status='skipped' THEN 1
+                       ELSE form_runs.attempts+1 END,updated_at=excluded.updated_at""",
                 (job_id, job["form_url"], timestamp, timestamp),
             )
         sent_at = None

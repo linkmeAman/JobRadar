@@ -966,6 +966,8 @@ def _heard_from(
 
 
 def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
+    # One bare word: only as a yes/no box, and not with a link to something else.
+    bare = _normalise(label) == "privacy" and question.kind not in {"text", "textarea"}
     label = re.sub(r"https?://\S+", "", label)
     label = _normalise(label)
     word = (
@@ -1007,9 +1009,9 @@ def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
             label,
         )
         is None
+        and not bare
         and label
         not in {
-            "privacy",
             "privacy policy",
             "privacy statement",
             "applicant privacy policy",
@@ -1603,10 +1605,16 @@ def _rule(
             names.append(values["current_company"])
         same = [item for item in names if _same_employer(item, company)]
         # Two regional companies of one group: only the owner knows what counts.
-        if same and not any(
-            normalize_company(item) in {normalize_company(company), _without_region(item)}
-            or normalize_company(company) == _without_region(company)
-            for item in same
+        for target in (company, employer[1]) if employer else (company,):
+            if same and not any(
+                normalize_company(item)
+                in {normalize_company(target), _without_region(item)}
+                or normalize_company(target) == _without_region(target)
+                for item in same
+            ):
+                return None
+        if source == "known_people_at" and not same and any(
+            values.get(key) in (None, "") for key in ("relatives_at", "past_employers")
         ):
             return None
         if same and relatives and "first degree blood" in label:

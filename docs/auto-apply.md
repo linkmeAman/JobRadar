@@ -119,7 +119,8 @@ The form result is `confirmed`, `skipped`, `unsure`, or `retry`. Only
 `confirmed` creates an application. `unsure` means submission could have
 happened: inspect the employer's receipt before taking any manual action.
 `retry` is allowed only for a temporary cause when Submit was certainly not
-pressed. The UI calls these **Sent**, **Skipped**, **Not sure**, and **Working**
+pressed, such as a page that loads too slowly. A job gets two tries, and two new
+ones after you answer its questions. The UI calls these **Sent**, **Skipped**, **Not sure**, and **Working**
 (including pending work and safe retries). Turning off or reaching a limit
 prevents further submissions; duplicate protection survives restarts.
 

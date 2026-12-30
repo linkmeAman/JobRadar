@@ -11,6 +11,7 @@ changes should also be recorded in normal version-control history.
 - Documented [application history](auto-apply.md) updating previous-application
   answers, preserving unknown values and excluding the job's own history in
   the overview.
+- Documented that slow pages are tried again, with new tries after an answer.
 
 ## 2026-12-30 - Missing answers and the same form later
 

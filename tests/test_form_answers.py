@@ -2257,3 +2257,52 @@ def test_bare_privacy_requires_the_saved_consent(details, consent):
     )
     expected = forms.Answer(consent, "accept_privacy_notice")
     assert result == (expected if isinstance(consent, bool) else None)
+
+
+@pytest.mark.parametrize("key,label", [
+    ("applied_before_at", "Have you applied to {}?"),
+    ("known_people_at", "Do you know anyone who works at {}?"),
+    ("relatives_at", "Do you have relatives working at {}?"),
+    ("past_employers", "Have you worked at {}?"),
+])
+@pytest.mark.parametrize("saved,company,asked,expected", [
+    ("Example Labs APAC", "Example Labs APAC", "Example Labs India", None),
+    ("Example Labs India", "Example Labs", "Example Labs APAC", None),
+    ("Example Labs India", "Example Labs India", "Example Labs India", "Yes"),
+    ("Example Labs", "Example Labs APAC", "Example Labs", "Yes"),
+    ("Other Example", "Example Labs APAC", "Example Labs India", "No"),
+])
+def test_region_named_in_the_question_counts_too(details, key, label, saved, company,
+                                                 asked, expected):
+    values = {**details, "relatives_at": [], key: [saved]}
+    result = forms.answer(
+        forms.Question("id", label.format(asked), "select", True, YES_NO),
+        forms.Answers(values, {}), {**JOB, "company": company},
+    )
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("key", ["relatives_at", "past_employers"])
+@pytest.mark.parametrize("known,expected", [([], None), (["Example Labs"], "Yes")])
+def test_known_people_is_never_no_while_a_related_list_is_blank(details, key, known,
+                                                                expected):
+    values = {**details, "relatives_at": [], "known_people_at": known, key: None}
+    question = forms.Question(
+        "id", "Do you know anyone who works here?", "select", True, YES_NO
+    )
+    result = forms.answer(question, forms.Answers(values, {}), JOB)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("label,kind,options,expected", [
+    ("Privacy", "select", YES_NO, "Yes"),
+    ("Privacy", "text", (), None),
+    ("Privacy", "textarea", (), None),
+    ("Privacy https://example.com/marketing", "checkbox", (), None),
+])
+def test_bare_privacy_is_only_a_box_without_a_link(details, label, kind, options,
+                                                   expected):
+    result = forms.answer(
+        forms.Question("id", label, kind, True, options), forms.Answers(details, {}), JOB
+    )
+    assert (result.value if result else None) == expected
