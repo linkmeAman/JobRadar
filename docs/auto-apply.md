@@ -18,7 +18,9 @@ does not recall an application already sent.
 The independent application worker checks every 30 seconds. Only suitable,
 eligible Greenhouse jobs within the configured priority, age, and daily limits
 are candidates. Defaults are priority **50+**, at most **10 per day**, and at
-most **3 days old**. See [configuration](configuration.md#auto_apply).
+most **3 days old** for a first try. Once tried, a job stays eligible for
+**14 days from that first try**, so you have time to answer missing questions.
+See [configuration](configuration.md#auto_apply).
 
 Greenhouse board names come from the shipped `sources/ats_boards.json`, the
 top-level `ats_companies` configuration list, and saved `discovered_companies`.
@@ -48,9 +50,35 @@ The browser presses Submit only after resolving the form. It checks the
 confirmation before recording an application and sends one Telegram result
 message. An uncertain submission is never automatically sent again.
 
-Unknown questions appear under **Questions to answer**, with the number of jobs
-that need each answer. Save an explicit answer there for a later eligible
-attempt. The current job is skipped and reported instead of waiting for you.
+When required questions have no answer, the current attempt is skipped. Its
+Telegram message starts **Answer needed: company - title** and lists every
+question that still needs an answer, numbered. Labels are shortened to about
+150 characters; questions with up to six options show them in brackets. It
+includes the dashboard address, the last day Job Radar will wait in your
+configured timezone, and the form address if you want to apply by hand. If you
+do, mark the job as applied, or the form can be filled in a second time. It
+does not include saved answers or other owner details. Very long messages use
+Telegram's usual text limit. A blocked question keeps the usual skipped
+message, because saving an answer cannot make it safe to submit.
+
+Open the dashboard address and choose **Applications > Applied for you**.
+Under **Questions to answer**, save an explicit answer for each missing
+question; the count shows how many jobs need it. Job Radar then fills in this
+same form by itself while automatic applications are on and the job remains
+eligible. The wait defaults to 14 days after the first attempt
+(`auto_apply.answer_wait_days`), rather than the posting's three-day first-try
+limit. Its questions stay on the dashboard during that window. Closed
+postings, jobs already applied to, duplicate protection, and the daily limit
+still stop submission. After the window ends, use the form address to apply
+by hand.
+
+While automatic applications are on, the worker sends at most one reminder
+per day in your configured timezone when applications still need answers. It
+shows how many applications wait, each job's open-question count and last day,
+and the dashboard address. It comes after the first hour in `notifications.digest_hours`, and
+not on a day that already had an answer-needed alert. A failed reminder is tried again; the date is saved only
+after a successful send. Nothing is sent when no applications are waiting.
+
 Saved answers use a stable hash of the normalized question label, kind, and
 options, independent of the employer's field key. They live in
 `resumes/saved-answers.json`, validated and written atomically with mode `0600`.

@@ -280,7 +280,8 @@ submission. Missing or invalid required details prevent switching on. See
 |---|---|---|
 | `minimum_priority` | `50` | Minimum action priority for a suitable job. |
 | `max_per_day` | `10` | Daily automatic-application cap. |
-| `max_age_days` | `3` | Maximum age of eligible jobs in days. |
+| `max_age_days` | `3` | Maximum posting age for a job that has never been tried. |
+| `answer_wait_days` | `14` | Days from the first form attempt during which a tried job can still be filled in after missing answers are saved; never less than `max_age_days`. |
 | `answers_path` | `resumes/answers.yaml` | Private verified profile and answer details. Start from `docs/answers.example.yaml`. |
 | `saved_answers_path` | `resumes/saved-answers.json` | Validated answers saved from the UI, atomically written with mode `0600`. |
 | `profile_path` | `~/Library/Application Support/JobRadar/chrome` | Persistent private Chrome profile used by the Greenhouse browser. |
@@ -293,6 +294,15 @@ model. Unknown or blocked answers, unsupported forms, missing attachments, or
 verification that cannot finish stop that job. Confirmation is required to
 record an application. An uncertain submission is not sent again; temporary
 failures may retry only if Submit was certainly not pressed.
+
+Missing-answer alerts list the questions and link to **Applications > Applied
+for you** at `notifications.ui_url` (default `http://127.0.0.1:8765`). They
+include the last day to answer and a link to the same form for applying by
+hand. The worker sends at most one reminder per day while applications wait
+and automatic applications are on, excluding the first alert's day. Dates use
+`notifications.timezone` (default `Asia/Kolkata`); a failed reminder does not
+consume the day's send. The longer answer window does not override closed
+postings, previous applications, duplicate protection, or daily limits.
 
 ### `monitoring`
 

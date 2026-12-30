@@ -36,6 +36,7 @@ from . import (
 )
 
 _SWITCH = "auto_apply_on"
+_ANSWER_REMINDER_DATE = "auto_apply_answer_reminder_date"
 _RETRIES_EXHAUSTED = "could not be completed twice"
 _DATABASE_BUSY = 75
 _JOB_SECONDS = 15 * 60
@@ -88,6 +89,12 @@ def _on() -> bool:
             "SELECT value FROM runtime_state WHERE key=?", (_SWITCH,)
         ).fetchone()
     return bool(row and row[0] not in {"", "0"})
+
+
+def _wait_days(config):
+    """Days a tried job may still be sent; never less than for a new one."""
+    settings = config.get("auto_apply", {})
+    return max(settings.get("answer_wait_days", 14), settings.get("max_age_days", 3))
 
 
 def _path(config, key: str, default: str) -> Path:
@@ -217,14 +224,10 @@ def overview(config) -> dict:
     answers = None if problems else _answers(config)
     runs, questions, register = [], {}, {}
     current = _now()
-    cutoff = current - timedelta(
-        days=config.get("auto_apply", {}).get("max_age_days", 3)
-    )
+    cutoff = current - timedelta(days=_wait_days(config))
     rows = _read_runs(
         "SELECT f.*,m.title,m.company,m.country,m.city,m.site,m.description,"
-        "MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),"
-        "julianday(m.first_seen_at)) "
-        "BETWEEN julianday(?) "
+        "julianday(f.created_at) BETWEEN julianday(?) "
         "AND julianday(?) AS in_age "
         "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
         "ORDER BY f.updated_at DESC,f.job_id",
@@ -322,6 +325,7 @@ def flow(config) -> dict:
     current = _now()
     settings = config.get("auto_apply", {})
     days = settings.get("max_age_days", 3)
+    answer_wait_days = _wait_days(config)
     minimum = settings.get("minimum_priority", 50)
     rows = _read_runs(
         """SELECT m.job_id,m.title,m.company,m.job_url,m.site,m.matched,
@@ -344,10 +348,15 @@ def flow(config) -> dict:
                       THEN 'The posting is closed'
                   END AS handled
            FROM market_jobs m LEFT JOIN form_runs f USING(job_id)
-           WHERE MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),
-                     julianday(m.first_seen_at)) BETWEEN julianday(?) AND julianday(?)
+           WHERE CASE WHEN f.job_id IS NULL THEN
+                   MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),
+                       julianday(m.first_seen_at))
+                   ELSE julianday(f.created_at) END
+                 BETWEEN julianday(CASE WHEN f.job_id IS NULL THEN ? ELSE ? END)
+                 AND julianday(?)
            ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id""",
-        ((current - timedelta(days=days)).isoformat(), current.isoformat()),
+        ((current - timedelta(days=days)).isoformat(),
+         (current - timedelta(days=answer_wait_days)).isoformat(), current.isoformat()),
     )
     employer_openings = {
         opening
@@ -426,6 +435,7 @@ def flow(config) -> dict:
             )
     return {
         "days": days,
+        "answer_wait_days": answer_wait_days,
         "steps": [
             {
                 "key": key,
@@ -491,9 +501,10 @@ def _opening(company, title):
 
 
 def _due(
-    config, now=None, *, filling_job=None, visited=(), dropped=None
+    config, now=None, *, filling_job=None, visited=(), dropped=None,
+    waiting_for_answers=False,
 ) -> list[dict]:
-    """Jobs to apply to now; `dropped` collects the step and reason of the others."""
+    """Eligible jobs, or all jobs waiting for answers regardless of today's cap."""
     from . import form_answers, greenhouse_form
 
     current = now or _now()
@@ -508,6 +519,7 @@ def _due(
     start = datetime.combine(day, time(), zone)
     end = datetime.combine(day + timedelta(days=1), time(), zone)
     cutoff = (current - timedelta(days=settings.get("max_age_days", 3))).isoformat()
+    wait_cutoff = (current - timedelta(days=_wait_days(config))).isoformat()
     recent = (current - timedelta(days=30)).isoformat()
     with closing(_connect(read_only=True)) as connection:
         connection.row_factory = sqlite3.Row
@@ -518,17 +530,21 @@ def _due(
             (start.isoformat(), end.isoformat()),
         ).fetchone()[0]
         remaining = max(0, int(settings.get("max_per_day", 10)) - count)
-        if not remaining and dropped is None:
+        if not remaining and dropped is None and not waiting_for_answers:
             return []
         rows = connection.execute(
-            """SELECT m.*,f.status AS form_status,f.questions,f.attempts
+            """SELECT m.*,f.status AS form_status,f.questions,f.attempts,
+                      f.created_at AS form_created_at,f.form_url AS tried_form_url
                FROM market_jobs m LEFT JOIN form_runs f USING(job_id)
                WHERE m.matched=1 AND m.country_eligible=1
                  AND m.site='ats:greenhouse' AND m.action_priority>=?
                  AND m.description_complete=1 AND trim(m.description)!=''
-                 AND MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),
-                         julianday(m.first_seen_at))
-                     BETWEEN julianday(?) AND julianday(?)
+                 AND CASE WHEN f.job_id IS NULL THEN
+                       MIN(COALESCE(julianday(m.date_posted),julianday(m.first_seen_at)),
+                           julianday(m.first_seen_at))
+                       ELSE julianday(f.created_at) END
+                     BETWEEN julianday(CASE WHEN f.job_id IS NULL THEN ? ELSE ? END)
+                     AND julianday(?)
                  AND f.sent_at IS NULL
                  AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.job_id=m.job_id)
                  AND NOT EXISTS(SELECT 1 FROM application_packets p
@@ -539,7 +555,8 @@ def _due(
                  AND NOT EXISTS(SELECT 1 FROM seen_jobs s WHERE s.job_id=m.job_id
                                 AND s.is_active=0)
                ORDER BY m.action_priority DESC,m.first_seen_at DESC,m.job_id""",
-            (settings.get("minimum_priority", 50), cutoff, current.isoformat()),
+            (settings.get("minimum_priority", 50), cutoff, wait_cutoff,
+             current.isoformat()),
         ).fetchall()
         duplicates = connection.execute(
             """WITH decisions AS (
@@ -607,6 +624,9 @@ def _due(
         job = _answer_job(row)
         if job["job_id"] in visited:
             continue
+        # A better job found meanwhile must not push out the one being filled in.
+        if filling_job is not None and job["job_id"] != filling_job:
+            continue
         opening = _opening(job["company"], job["title"])
         if not opening:
             dropped[job["job_id"]] = _NEW, "Company or title is missing"
@@ -621,13 +641,27 @@ def _due(
             dropped[job["job_id"]] = repeated
             continue
         status = job.pop("form_status")
+        if waiting_for_answers and status != "skipped":
+            continue
         if status == "skipped":
             questions = _questions(job["questions"])
             if not questions or any(
                 form_answers.blocked(question)
-                or form_answers.answer(question, answers, job) is None
                 for question in questions
             ):
+                continue
+            unanswered = tuple(
+                question for question in questions
+                if form_answers.answer(question, answers, job) is None
+            )
+            if waiting_for_answers:
+                if not unanswered:
+                    continue
+                job["open_questions"] = {
+                    form_answers.question_id(question, job["country"])
+                    for question in unanswered
+                }
+            elif unanswered:
                 continue
         elif status is not None and not (
             status == "retry"
@@ -638,7 +672,9 @@ def _due(
             continue
         slugs = boards.get(opening[0], set())
         board = next(iter(slugs)) if len(slugs) == 1 else None
-        url = greenhouse_form.form_url(job["job_url"] or "", board)
+        url = job.pop("tried_form_url") or greenhouse_form.form_url(
+            job["job_url"] or "", board
+        )
         if not url:
             dropped[job["job_id"]] = _FORM, "The form's address is not recognised"
             continue
@@ -646,14 +682,93 @@ def _due(
             dropped[job["job_id"]] = repeated
             continue
         job["form_url"] = url
-        if len(result) < remaining:
+        if waiting_for_answers or len(result) < remaining:
             result.append(job)
-        if len(result) >= remaining and not explain:
+        if len(result) >= remaining and not explain and not waiting_for_answers:
             break
     return result
 
 
-def _notify(job, status: str, reason: str = "", questions: int = 0, *, stopped=False):
+def _answer_day(config, created_at):
+    deadline = datetime.fromisoformat(created_at) + timedelta(days=_wait_days(config))
+    zone = ZoneInfo(config.get("notifications", {}).get("timezone", "Asia/Kolkata"))
+    return deadline.astimezone(zone).strftime("%d %B")
+
+
+def _answer_place(config):
+    url = str(config.get("notifications", {}).get("ui_url", "http://127.0.0.1:8765"))
+    return f"Answer in Applications > Applied for you > Questions to answer: {url}"
+
+
+def _answer_now(config):
+    zone = ZoneInfo(config.get("notifications", {}).get("timezone", "Asia/Kolkata"))
+    return _now().astimezone(zone)
+
+
+def _remind_answers(config):
+    now = _answer_now(config)
+    today = now.date().isoformat()
+    # No message in the night: wait for the first digest hour.
+    if now.hour < market.digest_hours(config.get("notifications") or {})[0]:
+        return
+    if scrape_state.get_runtime_value(_ANSWER_REMINDER_DATE) == today:
+        return
+    jobs = _due(config, waiting_for_answers=True)
+    if not jobs:
+        return
+    noun = "application" if len(jobs) == 1 else "applications"
+    lines = [f"Answers needed: {len(jobs)} {noun} waiting.", _answer_place(config)]
+    for job in jobs:
+        count = len(job["open_questions"])
+        noun = "question" if count == 1 else "questions"
+        lines.append(
+            f"{job['company']} - {job['title']}: {count} open {noun}; "
+            f"last day {_answer_day(config, job['form_created_at'])}."
+        )
+    notifier.send_text("\n".join(lines))
+    _retry_write(lambda: scrape_state.set_runtime_value(_ANSWER_REMINDER_DATE, today))
+
+
+def _answer_message(config, job, unanswered):
+    from . import form_answers
+
+    if any(form_answers.blocked(question) for question in unanswered):
+        return None
+    answers = _answers(config)
+    open_questions = {}
+    for question in unanswered:
+        if form_answers.answer(question, answers, job) is None:
+            identity = form_answers.question_id(question, job["country"])
+            open_questions.setdefault(identity, question)
+    if not open_questions:
+        return None
+    created_at = _read_runs(
+        "SELECT created_at FROM form_runs WHERE job_id=?", (job["job_id"],)
+    )[0][0]
+    # Telegram cuts long messages at the end, so the questions come last.
+    lines = [
+        f"Answer needed: {job['company']} - {job['title']}",
+        _answer_place(config),
+        "The tool will then fill in this same form by itself.",
+        f"Last day to answer: {_answer_day(config, created_at)}.",
+        f"Or apply by hand and mark it as applied: {job['form_url']}",
+    ]
+    for number, question in enumerate(open_questions.values(), 1):
+        label = " ".join(question.label.split())
+        if len(label) > 150:
+            label = label[:149] + "…"
+        options = (
+            f" [{', '.join(question.options)}]"
+            if 0 < len(question.options) <= 6 else ""
+        )
+        lines.append(f"{number}. {label}{options}")
+    return "\n".join(lines)
+
+
+def _notify(
+    job, status: str, reason: str = "", questions: int = 0, *, stopped=False,
+    config=None, unanswered=(),
+):
     if status == "retry":
         return
     opening = f"{job['company']} - {job['title']}"
@@ -669,10 +784,23 @@ def _notify(job, status: str, reason: str = "", questions: int = 0, *, stopped=F
         if questions:
             noun = "question" if questions == 1 else "questions"
             detail += f" {questions} new {noun} on the dashboard."
+    answer_needed = False
+    if status == "skipped" and config is not None and unanswered:
+        try:
+            if message := _answer_message(config, job, unanswered):
+                detail = message
+                answer_needed = True
+        except Exception as exc:
+            logging.error("auto_apply_questions=failed error=%s", type(exc).__name__)
     if stopped:
         detail += " Auto apply switched off after two uncertain results."
     try:
+        today = _answer_now(config).date().isoformat() if answer_needed else ""
         notifier.send_text(detail)
+        if answer_needed:
+            _retry_write(
+                lambda: scrape_state.set_runtime_value(_ANSWER_REMINDER_DATE, today)
+            )
     except Exception as exc:
         logging.error("auto_apply_notification=failed error=%s", type(exc).__name__)
 
@@ -976,7 +1104,10 @@ def _run(config) -> int:
             for question in unanswered
         } - known
         stopped = _retry_write(lambda: _stop_if_unsure(config))
-        _notify(job, status, reason, len(new), stopped=stopped)
+        _notify(
+            job, status, reason, len(new), stopped=stopped,
+            config=config, unanswered=unanswered if sent_at is None else (),
+        )
         completed += 1
     return completed
 
@@ -1023,6 +1154,11 @@ def maybe_start(config) -> None:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                 )
+            # Last and apart, so a failed reminder never holds up an application.
+            try:
+                _remind_answers(config)
+            except Exception as exc:
+                logging.error("auto_apply_reminder=failed error=%s", type(exc).__name__)
         except AnswersError:
             _alert_answers()
         except ImportError:

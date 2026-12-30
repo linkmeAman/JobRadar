@@ -84,7 +84,7 @@ cover_letter
 _NUMBERS = set(
     """
 total_years notice_period_days current_ctc expected_ctc expected_usd office_days
-graduation_year
+graduation_year relevant_years
 """.split()
 )
 _BOOLS = {
@@ -95,6 +95,8 @@ _BOOLS = {
     "marketing",
     "over_18",
     "serving_notice_period",
+    "other_offers",
+    "military_service",
 }
 _LISTS = {
     "work_authorized_countries",
@@ -106,6 +108,9 @@ _LISTS = {
     "skills",
 }
 _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
+    "other_offers",
+    "military_service",
+    "relevant_years",
     "serving_notice_period",
     "last_working_day",
     "github",
@@ -445,6 +450,16 @@ def _letter_template(values: Mapping[str, Any], job: Mapping[str, Any]) -> str |
     return values.get("cover_letter")
 
 
+def _relevant_skills(values: Mapping[str, Any], job: dict[str, Any]) -> list[str]:
+    asked = set(find_terms(f"{job.get('title') or ''}\n{job.get('description') or ''}"))
+    named = dict.fromkeys(
+        display_name(term)
+        for name in values.get("skills") or ()
+        if (term := canonical_term(name)) in asked
+    )
+    return list(named)[:5]
+
+
 def cover_letter(answers: Answers, job: dict[str, Any]) -> str | None:
     from .application_packets import clean_title, join_names
 
@@ -455,12 +470,7 @@ def cover_letter(answers: Answers, job: dict[str, Any]) -> str | None:
     role = clean_title(job.get("title"), company)
     if ("{company}" in template and not company) or ("{role}" in template and not role):
         return None
-    asked = set(find_terms(f"{job.get('title') or ''}\n{job.get('description') or ''}"))
-    skills = [
-        display_name(term)
-        for name in answers.values.get("skills") or ()
-        if (term := canonical_term(name)) in asked
-    ][:5]
+    skills = _relevant_skills(answers.values, job)
     paragraphs = [
         part for part in template.split("\n\n") if skills or "{skills}" not in part
     ]
@@ -558,6 +568,20 @@ def _city(value: str) -> str:
     }.get(value, value)
 
 
+def _without_region(company: str) -> str:
+    return re.sub(
+        r"(?: (?:apac|emea|india|us|uk|europe|global))+$",
+        "",
+        normalize_company(company),
+    )
+
+
+def _same_employer(name: str, company: str) -> bool:
+    return bool(_without_region(name)) and (
+        _without_region(name) == _without_region(company)
+    )
+
+
 def _range(option: str, years: float) -> bool:
     option = option.casefold().strip().replace("–", "-").replace("—", "-")
     option = re.sub(r"\s+years?(?: of experience)?\b", "", option).strip()
@@ -649,6 +673,7 @@ def _format(question: Question, value: Any, source: str) -> Answer | None:
 def _salary(
     question: Question, label: str, values: Mapping[str, Any], job: dict[str, Any]
 ) -> tuple[Any, str] | None:
+    number_only = "only indicate number" in label
     label = re.sub(r"^please (?:share|disclose) (?:your )?", "", label)
     label = label.replace("last drawn current", "current")
     label = re.sub(r" please only indicate number in your answer$", "", label)
@@ -667,6 +692,17 @@ def _salary(
     if current == expected or (current and values.get("share_current_ctc") is not True):
         return None
     india = _country(job.get("country", "")) == "india"
+    bare_salary = (
+        india
+        and not number_only
+        and question.kind in {"text", "textarea"}
+        and label in {
+            "current salary", "expected salary",
+            "current compensation", "expected compensation",
+        }
+    )
+    if bare_salary:
+        label += " inr per year"
     if (
         india
         and question.options
@@ -697,7 +733,7 @@ def _salary(
         if currency == "usd" and expected
         else ""
     )
-    if not source or values.get(source) is None:
+    if not source or _empty(values.get(source)):
         return None
     value = values[source]
     if re.search(r"\b(lpa|lakhs?|lacs?)\b", label):
@@ -738,6 +774,9 @@ def _salary(
             if _range(numeric, option_value):
                 matches.append(option)
         return (matches[0], source) if len(matches) == 1 else None
+    if bare_salary:
+        amount = int(value) if value == int(value) else value
+        return f"INR {amount} per year", source
     return value, source
 
 
@@ -958,6 +997,8 @@ def _privacy(question: Question, label: str, values: Mapping[str, Any]) -> Any:
             rf"please confirm that you have read and agree to {name} s recruitment "
             r"privacy notice and privacy policy|"
             rf"review {name} recruitment privacy policy|"
+            rf"i hereby freely give {name} consent to use and process my personal "
+            r"data relating to my job application|"
             r"i read and understood the privacy policy)",
             label,
         )
@@ -1011,6 +1052,13 @@ def _rule(
         "",
         label,
     )
+    consent = re.fullmatch(
+        r"i hereby freely give (.+) consent to use and process my personal data "
+        r"relating to my job application",
+        label,
+    )
+    if consent and not _same_employer(consent[1], job.get("company", "")):
+        return None
     privacy = _privacy(question, raw_label, values)
     if privacy is not None:
         return privacy, "accept_privacy_notice"
@@ -1023,7 +1071,10 @@ def _rule(
     if label in _DIRECT:
         source = _DIRECT[label]
         return values.get(source), source
-    if label == "preferred last name" and question.kind == "text":
+    if label in {
+        "preferred last name",
+        "preferred last name if different from legal last name",
+    } and question.kind == "text":
         return values.get("legal_last_name"), "legal_last_name"
     if label in {"full name", "legal name", "full legal name"}:
         if values.get("legal_first_name") and values.get("legal_last_name"):
@@ -1034,7 +1085,7 @@ def _rule(
         return None
     if (
         re.fullmatch(
-            r"how did you (?:first )?hear about (?:us|(?:this|the) "
+            r"how did you (?:first )?(?:hear|learn) about (?:us|(?:this|the) "
             r"(?:job|position|opportunity|role))"
             r"(?: listed in alphabetical order)?",
             label,
@@ -1065,10 +1116,14 @@ def _rule(
         if not cities:
             return None
         if question.kind in {"select", "multiselect"}:
+            accepted = {_city(city) for city in cities}
+            india = _country(job.get("country", "")) == "india"
             choices = [
                 option
                 for option in question.options
-                if _city(option) in {_city(city) for city in cities}
+                if _city(option) in accepted
+                or india
+                and _city(re.sub(r",\s*india$", "", option, flags=re.I)) in accepted
             ]
             if not choices or question.kind == "select" and len(choices) != 1:
                 return None
@@ -1171,6 +1226,83 @@ def _rule(
                 whole, remainder = divmod(int(months), 12)
                 return f"{whole} Years & {remainder} Months", "total_years"
         return None
+    if label in {
+        "are you a u s citizen or national u s lawful permanent resident refugee "
+        "as defined under 8 u s c 1157 or asylee as defined under 8 u s c 1158",
+        "if no please identify your most recent country of citizenship or "
+        "permanent residency if yes select n a",
+    }:
+        countries = values.get("work_authorized_countries")
+        citizenship = _country(values.get("citizenship") or "")
+        if (
+            not countries
+            or any(_country(item) is None for item in countries)
+            or "united states" in {_country(item) for item in countries}
+            or citizenship in {None, "united states"}
+        ):
+            return None
+        if label.startswith("if no "):
+            # Work rights elsewhere can mean a more recent residency there.
+            if {_country(item) for item in countries} != {citizenship}:
+                return None
+            return values["citizenship"], "citizenship"
+        return False, "work_authorized_countries+citizenship"
+    if re.fullmatch(
+        r"in which language s are you fluent (?:written|spoken) other than english",
+        label,
+    ):
+        languages = [
+            item for item in values.get("languages") or ()
+            if _normalise(item) != "english"
+        ]
+        # "Hindi (basic)" or "English (UK)" says more than a language name.
+        if not languages or any(
+            re.search(r"[^\w\s-]|^english\b", item, re.I) for item in languages
+        ):
+            return None
+        if question.kind in {"text", "textarea"}:
+            return languages, "languages"
+        names = {_normalise(item) for item in languages}
+        matches = [
+            option for option in question.options if _normalise(option) in names
+        ]
+        other = [
+            option for option in question.options if _normalise(option) == "other"
+        ]
+        if question.kind == "select":
+            choices = matches or other
+            return (choices[0], "languages") if len(choices) == 1 else None
+        if question.kind == "multiselect":
+            if names - {_normalise(item) for item in matches}:
+                if len(other) != 1:
+                    return None
+                matches += other
+            return (matches, "languages") if matches else None
+        return None
+    support = re.fullmatch(
+        r"do you now or will you in the future require employer support to obtain "
+        r"or maintain the immigration and or work authorization required to work "
+        r"in (.+)",
+        label,
+    )
+    if support:
+        label = f"do you require sponsorship in {support[1]}"
+    group_employer = re.fullmatch(
+        r"have you previously been employed by (.+?) or a (.+?) group company",
+        label,
+    )
+    if group_employer:
+        if (
+            any(
+                re.search(r"\b(and|or|not|without|unless)\b", name)
+                for name in group_employer.groups()
+            )
+            or normalize_company(group_employer[1])
+            != normalize_company(group_employer[2])
+            or not _same_employer(group_employer[1], job.get("company", ""))
+        ):
+            return None
+        label = "have you previously been employed by us"
     unsafe = (
         r"\b(unable|cannot|can t|don t|not|never|neither|except|unless|"
         r"without|or|and)\b"
@@ -1217,7 +1349,7 @@ def _rule(
     sponsorship = re.fullmatch(
         r"(?:do you|will you|would you) (?:require|need) "
         r"(?:any )?(?:(?:visa|employer|employment|company|immigration) )?sponsorship"
-        r"(?: for (?:(?:an )?employment visa status(?: e g h 1b visa status)?|"
+        r"(?: for (?:(?:an )?employment visa status(?: e g h ?1b visa status)?|"
         r"employment|a work visa|continued work authorization))?"
         r"(?: to work legally for our company)?"
         r"(?: (?:in|to work in|to continue working in|where) (.+))?",
@@ -1304,6 +1436,24 @@ def _rule(
         label,
     ):
         return values.get("total_years"), "total_years"
+    relevant = re.fullmatch(r"(?:total )?relevant experience in (years|months)", label)
+    if relevant:
+        years = values.get("relevant_years")
+        if _empty(years):
+            return None
+        if relevant[1] == "months":
+            months = years * 12
+            return (
+                (math.floor(months), "relevant_years")
+                if math.isfinite(months) else None
+            )
+        return years, "relevant_years"
+    if label in {
+        "relevant skill related to the job",
+        "relevant skills for this job",
+        "relevant skills for this role",
+    } and question.kind == "text":
+        return _relevant_skills(values, job) or None, "skills"
     skill_match = re.fullmatch(
         r"(?:how many )?years (?:of )?experience (?:do you have )?"
         r"(?:working )?(?:with|in|using) "
@@ -1353,7 +1503,17 @@ def _rule(
         r"(?:onsite|from (?:the|our) office)",
         label,
     )
-    if office:
+    required_days = int(office[1]) if office else None
+    hybrid = re.fullmatch(
+        r"open to hybrid mode of work (\d) days office (\d) days wfh", label
+    )
+    if hybrid:
+        if int(hybrid[1]) + int(hybrid[2]) > 7:
+            return None
+        required_days = int(hybrid[1])
+    if label == "are you open to hybrid work":
+        required_days = 5
+    if required_days is not None:
         city = _job_city(job)
         if (
             not city
@@ -1361,7 +1521,7 @@ def _rule(
             or not values.get("accepted_cities")
         ):
             return None
-        if int(office[1]) <= values["office_days"] and city in {
+        if required_days <= values["office_days"] and city in {
             _city(item) for item in values["accepted_cities"]
         }:
             return True, "office_days"
@@ -1386,23 +1546,43 @@ def _rule(
         label,
     )
     relatives = re.fullmatch(
-        r"do you have (?:any )?(?:relatives|family members) "
+        r"do you have (?:any )?(?:first degree blood )?(?:relatives|family members) "
         r"(?:working at|employed by) (.+)",
         label,
     )
     employer = prior or relatives
     if employer is not None and not source:
-        if normalize_company(employer[1]) != normalize_company(job.get("company", "")):
+        if not _same_employer(employer[1], job.get("company", "")):
             return None
         source = "past_employers" if prior else "relatives_at"
     if source:
-        company = normalize_company(job.get("company", ""))
-        if not company or source not in values or values[source] is None:
+        company = job.get("company", "")
+        if not company or source not in values or values[source] in (None, ""):
             return None
         names = [*values[source]]
         if source == "past_employers" and values.get("current_company"):
             names.append(values["current_company"])
-        return company in {normalize_company(item) for item in names}, source
+        same = [item for item in names if _same_employer(item, company)]
+        # Two regional companies of one group: only the owner knows what counts.
+        if same and not any(
+            normalize_company(item) in {normalize_company(company), _without_region(item)}
+            or normalize_company(company) == _without_region(company)
+            for item in same
+        ):
+            return None
+        if same and relatives and "first degree blood" in label:
+            return None
+        return bool(same), source
+    if re.fullmatch(
+        r"have you (?:ever )?served in the (?:military|armed forces)", label
+    ):
+        return values.get("military_service"), "military_service"
+    if re.fullmatch(
+        r"(?:do you hold any other offers|do you have any other (?:job )?offers"
+        r"(?: in hand)?|are you holding any other offers)",
+        label,
+    ):
+        return values.get("other_offers"), "other_offers"
     if label in {
         "gender",
         "gender identity",

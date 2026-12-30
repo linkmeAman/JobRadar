@@ -144,7 +144,7 @@ CASES = [
     ("Expected annual salary (INR)", "text", (), "2400000"),
     ("What is your desired annual compensation in USD?", "text", (), "80000"),
     ("Expected salary in INR lakhs per annum", "text", (), "24"),
-    ("Expected salary", "text", (), None),
+    ("Expected salary", "text", (), "INR 2400000 per year"),
     ("Current annual salary", "text", (), None),
     ("Expected salary in INR", "text", (), None),
     ("Expected monthly salary in INR", "text", (), None),
@@ -1796,3 +1796,301 @@ def test_bare_start_date_is_not_answered_from_the_notice_period(paths, details):
     clear = forms.Question("id", "Earliest start date", "text", True)
     expected = (date.today() + timedelta(days=30)).isoformat()
     assert forms.answer(clear, answers, JOB).value == expected
+
+
+US_STATUS = (
+    "Are you a U.S. citizen or national, U.S. lawful permanent resident, refugee "
+    "(as defined under 8 U.S.C. § 1157), or asylee "
+    "(as defined under 8 U.S.C. § 1158)?"
+)
+US_FOLLOWUP = (
+    "If no, please identify your most recent country of citizenship or permanent "
+    "residency. If yes, select 'N/A'."
+)
+IMMIGRATION_SUPPORT = (
+    "Do you now or will you in the future require employer support to obtain or "
+    "maintain the immigration and/or work authorization required to work in India?"
+)
+GROUP_EMPLOYER = (
+    "Have you previously been employed by CoreWeave or a CoreWeave group company?"
+)
+APPLICATION_CONSENT = (
+    "I hereby freely give CoreWeave consent to use and process my personal data "
+    "relating to my job application."
+)
+HYBRID = "Open to hybrid mode of work? (2 days office, 3 days WFH)"
+LANGUAGE = "In which language(s) are you fluent (written) other than English?"
+YES_NO = ("Yes", "No")
+
+
+@pytest.mark.parametrize(
+    "label,kind,options,changes,job_changes,expected",
+    [
+        ("Preferred Last Name (if different from legal last name)",
+         "text", (), {}, {}, "Example"),
+        ("Preferred Last Name (if different from legal last name)",
+         "text", (), {"legal_last_name": None}, {}, None),
+        (IMMIGRATION_SUPPORT, "select", YES_NO, {}, {}, "No"),
+        (IMMIGRATION_SUPPORT, "select", YES_NO,
+         {"work_authorized_countries": ["Canada"]}, {}, "Yes"),
+        (IMMIGRATION_SUPPORT, "select", YES_NO,
+         {}, {"country": "United States"}, "No"),
+        (IMMIGRATION_SUPPORT, "select", YES_NO,
+         {"work_authorized_countries": None}, {}, None),
+        ("Will you now or in the future require sponsorship for employment visa "
+         "status (e.g. H1B visa status)?", "select", YES_NO, {}, {}, "No"),
+        ("Will you now or in the future require sponsorship for employment visa "
+         "status (e.g. H-1B visa status)?", "select", YES_NO, {}, {}, "No"),
+        (GROUP_EMPLOYER, "select", YES_NO,
+         {"past_employers": ["CoreWeave"]}, {"company": "CoreWeave APAC"}, "Yes"),
+        (GROUP_EMPLOYER, "select", YES_NO,
+         {"past_employers": []}, {"company": "CoreWeave APAC"}, "No"),
+        (GROUP_EMPLOYER, "select", YES_NO,
+         {"past_employers": None}, {"company": "CoreWeave APAC"}, None),
+        (GROUP_EMPLOYER, "select", YES_NO,
+         {"past_employers": ["CoreWeave India"]}, {"company": "CoreWeave"}, "Yes"),
+        (GROUP_EMPLOYER, "select", YES_NO,
+         {"past_employers": ["CoreWeave India"]}, {"company": "CoreWeave APAC"}, None),
+        ("Have you worked here before?", "select", YES_NO,
+         {"current_company": "Example Labs India"}, {}, "Yes"),
+        ("Expected salary? Please only indicate number in your answer.",
+         "text", (), {}, {}, None),
+        ("Relevant skills for this job", "text", (),
+         {"skills": ["Postgres", "PostgreSQL", "Python"]}, {}, "PostgreSQL, Python"),
+        (GROUP_EMPLOYER, "select", YES_NO, {}, {}, None),
+        (GROUP_EMPLOYER.replace("a CoreWeave", "a Example Labs"),
+         "select", YES_NO, {}, {"company": "CoreWeave APAC"}, None),
+        (GROUP_EMPLOYER.replace("a CoreWeave", "a CoreWeave India"),
+         "select", YES_NO, {}, {"company": "CoreWeave APAC"}, None),
+        ("Have you previously worked at Example Labs?", "checkbox", (),
+         {"past_employers": ["Example Labs"]}, {"company": "Example Labs EMEA"}, True),
+        ("Have you worked here before?", "checkbox", (),
+         {"past_employers": ["Example Labs APAC"]},
+         {"company": "Example Labs APAC"}, True),
+        ("Have you worked here before?", "checkbox", (),
+         {"past_employers": ["Research and Design"]},
+         {"company": "Research and Design"}, True),
+        ("Have you previously worked at Example Labs?", "checkbox", (),
+         {"past_employers": ["Example Labs"]},
+         {"company": "Example Labs EMEA, Inc."}, True),
+        ("Have you worked here before?", "checkbox", (),
+         {"past_employers": ""}, {}, None),
+        ("Do you have any first degree/blood relatives working at NICE?",
+         "select", YES_NO, {"relatives_at": ["NICE"]}, {"company": "NICE India"},
+         None),
+        ("Do you have any first degree/blood relatives working at NICE?",
+         "select", YES_NO, {"relatives_at": []}, {"company": "NICE India"}, "No"),
+        ("Do you have any first degree/blood relatives working at NICE?",
+         "select", YES_NO, {"relatives_at": None}, {"company": "NICE India"}, None),
+        ("Do you know any current or former employee or consultant of Example Labs "
+         "or any of its affiliates?", "select", YES_NO, {}, {}, None),
+        ("Have you previously applied to work at Example Labs?",
+         "select", YES_NO, {}, {}, None),
+        (APPLICATION_CONSENT, "select", YES_NO, {}, {"company": "CoreWeave APAC"}, "Yes"),
+        (APPLICATION_CONSENT, "checkbox", (), {}, {"company": "CoreWeave APAC"}, True),
+        (APPLICATION_CONSENT, "checkbox", (),
+         {"accept_privacy_notice": False}, {"company": "CoreWeave APAC"}, False),
+        (APPLICATION_CONSENT, "checkbox", (),
+         {"accept_privacy_notice": None}, {"company": "CoreWeave APAC"}, None),
+        (APPLICATION_CONSENT, "checkbox", (), {}, {}, None),
+        (APPLICATION_CONSENT.replace("CoreWeave", "any third party"),
+         "checkbox", (), {}, {"company": "CoreWeave APAC"}, None),
+        (APPLICATION_CONSENT.replace("CoreWeave", "Example Labs or Example Co"),
+         "checkbox", (), {}, {}, None),
+        (APPLICATION_CONSENT.replace("job application", "job application and marketing"),
+         "checkbox", (), {}, {}, None),
+        ("Privacy", "checkbox", (), {}, {}, None),
+        (US_STATUS, "select", YES_NO, {}, {}, "No"),
+        (US_STATUS, "checkbox", (), {}, {}, False),
+        (US_FOLLOWUP, "text", (),
+         {"work_authorized_countries": ["India"]}, {}, "India"),
+        (US_FOLLOWUP, "select", ("India", "N/A"),
+         {"work_authorized_countries": ["India"]}, {}, "India"),
+        (US_FOLLOWUP, "text", (), {}, {}, None),
+        (US_STATUS, "select", YES_NO, {"citizenship": "United States"}, {}, None),
+        (US_STATUS, "select", YES_NO,
+         {"work_authorized_countries": ["United States"]}, {}, None),
+        (US_STATUS, "select", YES_NO, {"work_authorized_countries": []}, {}, None),
+        (US_STATUS, "select", YES_NO, {"citizenship": None}, {}, None),
+        (US_STATUS, "select", YES_NO, {"citizenship": "Unknown"}, {}, None),
+        (US_FOLLOWUP, "text", (), {"citizenship": "United States"}, {}, None),
+        (US_FOLLOWUP, "text", (),
+         {"work_authorized_countries": ["United States"]}, {}, None),
+        (US_FOLLOWUP, "text", (), {"work_authorized_countries": None}, {}, None),
+        (US_STATUS.replace("Are you a", "Are you not a"),
+         "select", YES_NO, {}, {}, None),
+        *[(label, "select", YES_NO, {}, {}, "Yes") for label in (
+            "Have you served in the military?",
+            "Have you ever served in the military?",
+            "Have you served in the armed forces?",
+            "Have you ever served in the armed forces?",
+        )],
+        ("Have you served in the military?", "checkbox", (),
+         {"military_service": False}, {}, False),
+        ("Have you served in the military?", "checkbox", (),
+         {"military_service": None}, {}, None),
+        ("Veteran status", "select", ("Yes", "No", "Prefer not to say"),
+         {}, {}, "Prefer not to say"),
+        *[(label, "select", YES_NO, {}, {}, "No") for label in (
+            "Do you hold any other offers?",
+            "Do you have any other offers?",
+            "Do you have any other job offers?",
+            "Do you have any other offers in hand?",
+            "Do you have any other job offers in hand?",
+            "Are you holding any other offers?",
+        )],
+        ("Do you hold any other offers?", "checkbox", (),
+         {"other_offers": True}, {}, True),
+        ("Do you hold any other offers?", "checkbox", (),
+         {"other_offers": None}, {}, None),
+        *[(label, kind, (), {"current_ctc": 500000, "expected_ctc": 500000}, {},
+           "INR 500000 per year")
+          for label in (
+              "Current Salary", "Current Compensation", "Expected Compensation"
+          )
+          for kind in ("text", "textarea")],
+        ("Current Compensation", "text", (),
+         {"share_current_ctc": False}, {}, None),
+        ("Expected Compensation", "text", (), {"expected_ctc": None}, {}, None),
+        ("Expected Compensation", "text", (), {"expected_ctc": ""}, {}, None),
+        ("Expected Compensation", "text", (), {}, {"country": "Canada"}, None),
+        ("Expected Compensation", "select", ("500000", "2400000"), {}, {}, None),
+        ("Current CTC", "text", (), {}, {}, "1200000"),
+        ("Expected CTC", "text", (), {}, {}, "2400000"),
+        *[(label, "text", (), {}, {}, None) for label in (
+            "Current Compensation per month",
+            "Expected monthly salary in INR",
+            "Expected salary per month",
+            "Expected Compensation in EUR",
+            "Expected Compensation in USD",
+            "Expected salary in INR",
+        )],
+        ("Total relevant experience (in Months)", "text", (), {}, {}, "29"),
+        ("Total relevant experience (in Years)", "text", (), {}, {}, "2.49"),
+        ("Relevant experience in years", "text", (), {}, {}, "2.49"),
+        ("Relevant experience in months", "text", (), {}, {}, "29"),
+        ("Relevant experience in years", "select", ("1", "2.49", "4"),
+         {}, {}, "2.49"),
+        ("Relevant experience in months", "select", ("29 years",), {}, {}, None),
+        ("Relevant experience in months", "select", ("29", "30"), {}, {}, "29"),
+        ("Relevant experience in months", "text", (), {"relevant_years": 0}, {}, "0"),
+        ("Relevant experience in years", "text", (),
+         {"relevant_years": None}, {}, None),
+        ("Relevant experience in months", "text", (),
+         {"relevant_years": ""}, {}, None),
+        ("Relevant experience in months", "text", (),
+         {"relevant_years": 1e308}, {}, None),
+        *[(label, "text", (), {}, {}, "Python, Go, PostgreSQL, RAG, Docker")
+          for label in (
+              "Relevant Skill related to the Job?",
+              "Relevant skills (for this job)",
+              "Relevant skills (for this role)",
+          )],
+        ("Relevant Skill related to the Job?", "text", (), {"skills": []}, {}, None),
+        ("Relevant Skill related to the Job?", "text", (), {},
+         {"description": "Ready to go live."}, None),
+        ("Relevant Skill related to the Job?", "textarea", (), {}, {}, None),
+        (HYBRID, "checkbox", (), {}, {}, True),
+        (HYBRID, "checkbox", (), {"office_days": 1}, {}, None),
+        (HYBRID, "checkbox", (), {"office_days": None}, {}, None),
+        (HYBRID, "checkbox", (), {"accepted_cities": []}, {}, None),
+        (HYBRID, "checkbox", (), {}, {"city": "Pune or Bengaluru"}, None),
+        (HYBRID, "checkbox", (), {}, {"city": "Mumbai"}, None),
+        ("Are you open to hybrid work?", "checkbox", (), {}, {}, None),
+        ("Are you open to hybrid work?", "checkbox", (), {"office_days": 5}, {}, True),
+        ("Are you open to hybrid work?", "checkbox", (), {"office_days": 4}, {}, None),
+        *[(f"How did you learn about this {noun}", "select",
+           ("Company Website", "Referral"), {}, {}, "Company Website")
+          for noun in ("position", "job", "role", "opportunity")],
+        ("What is your preferred work location?", "select",
+         ("New York", "Bengaluru, India", "Open to All"), {}, {}, "Bengaluru, India"),
+        ("What is your preferred work location?", "select",
+         ("Pune, India", "Bengaluru, India", "Open to All"), {}, {}, None),
+        ("What is your preferred work location?", "select",
+         ("Bengaluru, Canada", "Open to All"), {}, {}, None),
+        ("What is your preferred work location?", "select",
+         ("Bengaluru, India", "Open to All"), {"accepted_cities": []}, {}, None),
+        ("What is your preferred work location?", "select",
+         ("Bengaluru, India", "Portland"), {}, {"country": "United States"}, None),
+        ("What is your preferred work location?", "select",
+         ("Bengaluru, India", "Mumbai, India"),
+         {"accepted_cities": ["Bengaluru, India"]}, {}, "Bengaluru, India"),
+        (LANGUAGE, "text", (), {}, {}, "Hindi, French"),
+        (LANGUAGE.replace("written", "spoken"), "text", (), {}, {}, "Hindi, French"),
+        (LANGUAGE, "select", ("English", "Hindi", "Other"), {}, {}, "Hindi"),
+        (LANGUAGE, "select", ("English", "Hindustani", "Other"), {}, {}, "Other"),
+        (LANGUAGE, "select", ("Hindi", "French", "Other"), {}, {}, None),
+        (LANGUAGE, "select", ("English", "Other"), {}, {}, "Other"),
+        (LANGUAGE, "select", ("English", "Hindustani"), {}, {}, None),
+        (LANGUAGE, "multiselect", ("English", "Hindi", "Other"),
+         {}, {}, ("Hindi", "Other")),
+        (LANGUAGE, "multiselect", ("English", "Hindi", "French", "Other"),
+         {}, {}, ("Hindi", "French")),
+        (LANGUAGE, "multiselect", ("English", "Hindi"), {}, {}, None),
+        (LANGUAGE, "multiselect", ("Other",), {}, {}, ("Other",)),
+        (LANGUAGE, "text", (), {"languages": ["English"]}, {}, None),
+        *[(LANGUAGE, "select", ("English", "Hindi", "Other"),
+           {"languages": saved}, {}, None)
+          for saved in (["English (UK)"], ["English", "Hindi (basic)"])],
+        (LANGUAGE, "text", (), {"languages": None}, {}, None),
+        *[(label, "text", (), {}, {}, None) for label in (
+            "Have you not served in the military?",
+            "Have you served in the military or police?",
+            "Do you not hold any other offers?",
+            "Do you hold any other offers and accept this one?",
+            "Relevant experience in years with Python",
+            "Relevant skills for this role and other interests",
+            "Are you not open to hybrid work?",
+            "Open to hybrid mode of work? (2 days office, 3 days WFH) and travel?",
+            "In which language(s) are you not fluent (written) other than English?",
+            "How did you learn about this role and why did you apply?",
+            "Preferred Last Name (if different from legal last name) and pronouns",
+            "Have you previously worked at Example Labs or Example Co?",
+            "Do you have any relatives working at Example Co?",
+        )],
+    ],
+)
+def test_additional_form_rules(details, label, kind, options, changes, job_changes,
+                               expected):
+    values = {
+        **details,
+        "military_service": True,
+        "other_offers": False,
+        "relevant_years": 2.49,
+        "languages": ["English", "Hindi", "French"],
+        "skills": ["Python", "Go", "PostgreSQL", "RAG", "Docker", "Rust"],
+        "demographic": "decline",
+        **changes,
+    }
+    job = {**JOB, "description": "Python, golang, Postgres, RAG, Docker, Rust.",
+           **job_changes}
+    question = forms.Question("id", label, kind, True, options)
+    result = forms.answer(question, forms.Answers(values, {}), job)
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "key,value,valid",
+    [
+        ("other_offers", True, True),
+        ("other_offers", False, True),
+        ("other_offers", "yes", False),
+        ("military_service", True, True),
+        ("military_service", 1, False),
+        ("relevant_years", 0, True),
+        ("relevant_years", 2.49, True),
+        ("relevant_years", -1, False),
+        ("relevant_years", float("inf"), False),
+        ("relevant_years", True, False),
+        *[(key, value, True)
+          for key in ("other_offers", "military_service", "relevant_years")
+          for value in (None, "")],
+    ],
+)
+def test_new_profile_keys_are_optional_and_validated(paths, details, key, value, valid):
+    details[key] = value
+    if valid:
+        assert forms.problems(write_answers(paths, details)) == []
+    else:
+        with pytest.raises(forms.AnswersError, match=key.replace("_", " ")):
+            write_answers(paths, details)

@@ -29,7 +29,7 @@ Source: [group rules](../../tools/form_questions.py), 30 December 2026.
 | Salary: current or expected | 46 | 46.5% | 42 | `current_ctc`, `share_current_ctc`, `expected_ctc`, `expected_usd` |
 | Location, relocation and office work | 87 | 87.9% | 86 | `city`, `state`, `country`, `address_line`, `postal_code`, `accepted_cities`, `relocate`, `office_days` |
 | Experience with a skill | 27 | 27.3% | 26 | `skill_years` |
-| General experience | 43 | 43.4% | 41 | `total_years` for supported total-experience questions |
+| General experience | 43 | 43.4% | 41 | `total_years` for total experience; `relevant_years` for relevant experience |
 | How did you hear about the job? | 28 | 28.3% | 23 | `heard_from` |
 | Consent and declarations | 24 | 24.2% | 23 | `accept_privacy_notice`, `marketing` for supported consent wording only |
 | Voluntary and demographic questions | 26 | 26.3% | 5 | `demographic` for a supported decline option only |
@@ -40,8 +40,8 @@ Source: [group rules](../../tools/form_questions.py), 30 December 2026.
 All table counts use the saved file and [script](../../tools/form_questions.py),
 30 December 2026. Key mappings describe possible rules, not coverage of every
 label. See [answer rules](../../job_radar/form_answers.py). With the blank example
-file, rules resolve only 17 question objects through `heard_from` and 40 through
-`demographic`. They do not resolve a whole application. A “voluntary” group name
+file, rules can only use defaults such as `heard_from` and `demographic`.
+They do not resolve a whole application. A “voluntary” group name
 does not mean every question is optional.
 
 The rules always stop on sensitive identity or bank account details, passwords,
@@ -65,6 +65,58 @@ For the software contract, read [sources](../sources.md),
 [automatic applications](../auto-apply.md), [market research](../market-research.md)
 and [developer notes](../developer-notes.md). For a new study, follow the
 [research method](method.md).
+
+The answer rules also recognise these specific questions. A blank value stays
+unknown. Similar wording with an extra condition may need a saved answer.
+
+- A preferred last name, including “if different from legal last name”, uses
+  `legal_last_name` for a text field.
+- Employer support for immigration or work permission uses
+  `work_authorized_countries`, just like visa sponsorship. A country named in
+  the question takes priority over the job country. Both H1B and H-1B examples
+  are supported.
+- Previous employment and relatives at the employer use `past_employers` and
+  `relatives_at`. The job company may end with APAC, EMEA, India, US, UK, Europe
+  or Global. A company and its named group company must be the same employer.
+  Two different regional companies of one group stay unknown, and so does a
+  blood-relative question when any relative works there. Knowing an employee or
+  having applied before stays unknown.
+- Consent to use personal data for this job application uses
+  `accept_privacy_notice`. A bare “Privacy” label or consent that bundles extra
+  uses stays unknown.
+- The combined US citizen, national, permanent resident, refugee or asylee
+  question can only receive “No”: work permission must be filled, exclude the
+  United States, and citizenship must be known and outside the United States.
+  Otherwise it stays unknown. The specific follow-up asking for citizenship
+  or permanent residency uses `citizenship` only under those same conditions,
+  and only when no other country is listed in `work_authorized_countries`.
+- Military or armed-forces service uses optional `military_service`. Veteran
+  status still uses the voluntary `demographic` preference. Other job offers
+  use optional `other_offers`. Neither is inferred from other information.
+- Relevant experience in years or months uses optional `relevant_years`, the
+  years in your own kind of role. Months round down: an invented 2.49 years
+  becomes 29 whole months. Total experience still uses `total_years`.
+- Bare current or expected salary or compensation in an India job uses
+  annual INR text, such as the invented “INR 500000 per year”. Current pay still
+  needs `share_current_ctc`. A select without units stays unknown. Existing
+  numeric CTC answers keep their values; named currencies and periods keep
+  their existing checks.
+- Relevant skills for this job use up to five saved `skills` named in its title
+  or description, in the same order and spelling used by the cover letter.
+  No matching skills means no answer. This rule supports text fields.
+- Hybrid work with a stated office-day count requires enough `office_days`
+  and exactly one job city in `accepted_cities`. Without a count, at least five
+  office days must be acceptable. Otherwise the answer stays unknown.
+- “How did you learn about this position”, job, role or opportunity uses the
+  same `heard_from` rule as “hear about”.
+- Preferred-location choices can include a city followed by “, India”. A
+  single-choice field needs exactly one accepted choice; “Open to All” is
+  never inferred.
+- Written or spoken fluency “other than English” uses `languages` without
+  English. Text joins the names. A single-choice field needs one matching
+  language, or one “Other” choice when none match. Multiple-choice fields
+  include all matches and “Other” for unlisted languages; if that needed choice
+  is missing, the answer stays unknown. Hindi and Hindustani are different.
 
 To repeat this study, run commands from the repo root after setup. Live mode
 uses the shipped Greenhouse boards in list order and takes the first matching

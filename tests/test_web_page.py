@@ -227,7 +227,7 @@ class DashboardPageTests(unittest.TestCase):
                 {"question_id": "q2", "label": "Website", "kind": "text",
                  "options": [], "value": None},
             ],
-            "flow": {"days": 3, "steps": [
+            "flow": {"days": 3, "answer_wait_days": 14, "steps": [
                 {"key": "found", "name": "New jobs found", "help": "", "count": 13,
                  "stopped": []},
                 {"key": "form", "name": "On a form the tool can fill", "count": 0,
@@ -237,6 +237,10 @@ class DashboardPageTests(unittest.TestCase):
         }
         page.set_viewport_size({"width": 390, "height": 800})
         page.goto(f"{ORIGIN}/#applications?tab=auto")
+        page.get_by_text(
+            "New jobs from the last 3 days, plus jobs tried within 14 days.",
+            exact=False,
+        ).wait_for()
         page.locator("#flow-form summary").click()
         page.get_by_text("Showing the best 2 of 13.").wait_for()
         self.assertEqual(page.locator(".flow a").evaluate_all(
