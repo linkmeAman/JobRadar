@@ -3,6 +3,14 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Public employer board directory
+
+- Documented the [employer board directory sweep](sources.md#employer-boards),
+  StoreSignal attribution and licence, country-wide hiring checks, resumable
+  progress, shared request limits, and 30-day rounds.
+- Added `directory_batch_size` (150 by default, 0 to disable) to the
+  [configuration reference](configuration.md#external_sources).
+
 ## 2026-12-30 - Access code box
 
 - The dashboard asks for `JOB_RADAR_UI_TOKEN` in a box on the page, because

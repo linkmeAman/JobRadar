@@ -18,6 +18,7 @@ import requests
 
 from job_radar import form_answers, greenhouse_form
 from job_radar.form_answers import Question
+from job_radar.form_questions import questions
 from job_radar.skills import find_terms
 from job_radar.sources.ats_apis import BOARDS_PATH, fetch_greenhouse
 from job_radar.sources.common import bounded_json, validate_slug
@@ -57,13 +58,6 @@ GROUPS = {
     "free text": None,
     "attachments": r"\b(resume|cv|cover letter|upload|attachment)\b",
     "other": None,
-}
-KINDS = {
-    "input_text": "text",
-    "textarea": "textarea",
-    "multi_value_single_select": "select",
-    "multi_value_multi_select": "multiselect",
-    "input_file": "file",
 }
 
 
@@ -144,48 +138,6 @@ def collect(place: re.Pattern, title: re.Pattern, limit: int) -> tuple[list, Cou
             if len(rows) >= limit:
                 break
     return rows, counts
-
-
-def questions(row: dict):
-    """Yield visible question objects once, including compliance sections."""
-    if not isinstance(row, dict) or not isinstance(row.get("questions"), list):
-        raise ValueError("Each form needs a questions list.")
-    sections = [(False, row["questions"]), (False, row.get("location_questions"))]
-    compliance = row.get("compliance") or []
-    demographic = row.get("demographic_questions") or {}
-    if not isinstance(compliance, list) or not isinstance(demographic, dict):
-        raise ValueError("Invalid compliance or demographic section.")
-    sections.extend((True, block["questions"]) for block in compliance)
-    sections.append((True, demographic.get("questions")))
-    for voluntary, items in sections:
-        if items is None:
-            continue
-        if not isinstance(items, list):
-            raise ValueError("Question sections must be lists.")
-        for item in items:
-            if (not isinstance(item, dict) or not isinstance(item.get("label"), str)
-                    or not item["label"].strip()
-                    or type(item.get("required")) is not bool):
-                raise ValueError("Invalid question label or required flag.")
-            fields = item.get("fields")
-            if fields is None:
-                fields = [{"name": str(item["id"]), "type": item["type"],
-                           "values": item.get("answer_options")}]
-            if not isinstance(fields, list) or not fields:
-                raise ValueError("Each question needs fields.")
-            visible = []
-            for field in fields:
-                if field["type"] == "input_hidden":
-                    continue
-                options = tuple(option["label"] for option in field.get("values") or [])
-                if not all(isinstance(option, str) for option in options):
-                    raise ValueError("Option labels must be text.")
-                visible.append(Question(
-                    str(field["name"]), item["label"],
-                    KINDS.get(field["type"], "unknown"), item["required"], options,
-                ))
-            if visible:
-                yield voluntary, visible
 
 
 def groups(voluntary: bool, fields: list[Question]) -> set[str]:

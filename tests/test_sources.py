@@ -12,8 +12,9 @@ from unittest.mock import Mock, call, patch
 import pandas as pd
 import requests
 
-from job_radar import scrape_state
+from job_radar import dedupe, market, matcher, scrape_state
 from job_radar.sources import (
+    ats_apis,
     cutshort,
     feeds,
     hacker_news,
@@ -73,6 +74,32 @@ class SourceAdapterTests(unittest.TestCase):
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_greenhouse_board_survives_matching_and_market_storage(self) -> None:
+        session = RoutingSession({
+            "/boards/example-labs/jobs": FakeResponse(payload={"jobs": [{
+                "id": 123,
+                "title": "Backend Engineer",
+                "absolute_url": "https://careers.example.test/job?gh_jid=123",
+                "content": "Python backend services. " * 5,
+                "location": {"name": "Remote"},
+            }]}),
+        })
+        rows = ats_apis.fetch_greenhouse("Example-Labs", session)
+        jobs = matcher.evaluate_jobs(frame(rows), {}, minimum_score=0)
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            dedupe, "DATABASE_PATH", Path(folder) / "jobs.db"
+        ):
+            self.assertEqual(market.persist_evaluated(jobs, run_id=1), 1)
+            connection = market._connection(read_only=True)
+            try:
+                payload = json.loads(connection.execute(
+                    "SELECT raw_payload FROM market_jobs"
+                ).fetchone()[0])
+            finally:
+                connection.close()
+        self.assertEqual(payload["greenhouse_board"], "example-labs")
+        self.assertEqual(payload["job_url"], rows[0]["job_url"])
 
     def test_hacker_news_maps_company_post_and_remote_restriction(self) -> None:
         session = RoutingSession(

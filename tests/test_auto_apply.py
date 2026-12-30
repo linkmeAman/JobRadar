@@ -13,18 +13,16 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 import job_radar
-from job_radar import auto_apply, dedupe, scrape_state
+from job_radar import auto_apply, dedupe, form_questions, scrape_state
 from job_radar import form_answers as real_answers
 from job_radar.form_answers import Answer, Answers, Question
-from job_radar.greenhouse_form import _job_id, form_url
+from job_radar.form_questions import required_questions
+from job_radar.greenhouse_form import Skip, _fits, _job_id, form_url
 
 NOW = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
-
-
-class Skip(Exception):
-    pass
 
 
 @pytest.fixture
@@ -56,6 +54,7 @@ def lane(tmp_path, monkeypatch):
     form.Skip = Skip
     form.BrowserUnavailable = type("BrowserUnavailable", (RuntimeError,), {})
     form._job_id = _job_id
+    form._fits = _fits
     form.form_url = Mock(
         side_effect=lambda url, board: (
             url
@@ -70,6 +69,10 @@ def lane(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, form.__name__, form)
     monkeypatch.setattr(job_radar, "form_answers", answers)
     monkeypatch.setattr(job_radar, "greenhouse_form", form, raising=False)
+    monkeypatch.setattr(form_questions, "required_questions", Mock(return_value=None))
+    monkeypatch.setattr(
+        requests.Session, "request", Mock(side_effect=AssertionError("No network"))
+    )
     notify = Mock()
     monkeypatch.setattr(auto_apply.notifier, "send_text", notify)
     monkeypatch.setattr(auto_apply, "_child", None)
@@ -696,6 +699,224 @@ def test_skipped_job_does_not_hold_up_next_job(lane):
     lane.form.apply.return_value = result("retry")
     assert auto_apply.run(lane.config) == 2
     assert lane.form.apply.call_count == 2
+
+
+def api_question(label="Why this role?", *, required=True, kind="textarea", key="q"):
+    return {"label": label, "required": required,
+            "fields": [{"name": key, "type": kind}]}
+
+
+def public_questions(monkeypatch, data, *, status=200):
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(data).encode()
+    get = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.setattr(form_questions, "required_questions", required_questions)
+    return get
+
+
+def test_public_unanswered_saves_alerts_and_retries_after_answer(lane, monkeypatch):
+    job(job_url="https://boards.greenhouse.io/example/jobs/123")
+    public_questions(monkeypatch, {"questions": [api_question()]})
+    notify = Mock(wraps=auto_apply._notify)
+    monkeypatch.setattr(auto_apply, "_notify", notify)
+    auto_apply.turn(lane.config, True)
+    assert auto_apply.run(lane.config) == 1
+    lane.form.apply.assert_not_called()
+    assert query("SELECT status,reason,sent_at FROM form_runs") == [
+        ("skipped", "required questions have no answer", None)
+    ]
+    stored = json.loads(auto_apply._asked_path(lane.config, "aaaaaa").read_text())
+    assert stored == [asdict(Question("q", "Why this role?", "textarea", True))
+                      | {"options": []}]
+    assert "Why this role?" in lane.notify.call_args.args[0]
+    assert notify.call_args.args[3] == 1
+    lane.answers.answer.return_value = Answer("I build invented systems.", "saved")
+
+    def apply(*_, before_submit, **__):
+        before_submit()
+        return result()
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    lane.form.apply.assert_called_once()
+    assert query("SELECT status FROM form_runs") == [("confirmed",)]
+
+
+def test_early_check_keeps_questions_an_earlier_form_showed(lane, monkeypatch):
+    waiting = job(job_url="https://boards.greenhouse.io/example/jobs/123")
+    shown = Question("optional", "Anything else?", "textarea", False)
+    stale = Question("q", "Older wording", "textarea", True)
+    auto_apply._write_private(
+        auto_apply._asked_path(lane.config, waiting), [asdict(shown), asdict(stale)]
+    )
+    public_questions(monkeypatch, {"questions": [api_question()]})
+    auto_apply.turn(lane.config, True)
+    assert auto_apply.run(lane.config) == 1
+    lane.form.apply.assert_not_called()
+    assert [item.label for item in auto_apply._asked(lane.config, waiting)] == [
+        "Why this role?", "Anything else?",
+    ]
+
+
+def test_public_question_already_known_is_not_counted_new(lane, monkeypatch):
+    old = job("old", title="Different role")
+    question = Question("previous", "Why this role?", "textarea", True)
+    form_run(old, "skipped", questions=(question,))
+    job(job_url="https://boards.greenhouse.io/example/jobs/123")
+    public_questions(monkeypatch, {"questions": [api_question()]})
+    notify = Mock(wraps=auto_apply._notify)
+    monkeypatch.setattr(auto_apply, "_notify", notify)
+    auto_apply.turn(lane.config, True)
+    assert auto_apply.run(lane.config) == 1
+    assert notify.call_args.args[3] == 0
+    lane.form.apply.assert_not_called()
+
+
+def test_public_blocked_question_skips_chrome(lane, monkeypatch):
+    job(job_url="https://boards.greenhouse.io/example/jobs/123")
+    public_questions(monkeypatch, {"questions": [api_question("Passport number")]})
+    lane.answers.blocked.side_effect = real_answers.blocked
+    auto_apply.turn(lane.config, True)
+    assert auto_apply.run(lane.config) == 1
+    lane.form.apply.assert_not_called()
+    assert query("SELECT status,reason FROM form_runs") == [
+        ("skipped", "The form requests sensitive identity or financial details.")
+    ]
+    assert auto_apply._asked_path(lane.config, "aaaaaa").exists()
+    assert "sensitive identity" in lane.notify.call_args.args[0]
+
+
+@pytest.mark.parametrize("failure", [
+    "answered", "error", "404", "bad json", "odd json", "foreign host",
+    "redirect", "optional", "voluntary", "two fields", "resolution error",
+])
+def test_public_check_falls_through_to_chrome(lane, monkeypatch, failure):
+    url = "https://boards.greenhouse.io/example/jobs/123"
+    if failure == "foreign host":
+        url = "https://foreign.example/example/jobs/123"
+    job(job_url=url)
+    # Test the fetch boundary even though the old lane fixture accepts any form URL.
+    lane.form.form_url.side_effect = lambda *_: url
+    item = api_question()
+    row = {"questions": [item]}
+    if failure == "optional":
+        item["required"] = False
+    elif failure == "voluntary":
+        row = {"questions": [], "compliance": [{"questions": [item]}]}
+    elif failure == "two fields":
+        item["fields"].append({"name": "other", "type": "input_text"})
+    elif failure == "odd json":
+        row = {"questions": [item, {"required": "yes"}]}
+    get = public_questions(monkeypatch, row, status=404 if failure == "404" else 200)
+    if failure == "error":
+        get.side_effect = requests.Timeout("invented timeout")
+    elif failure == "bad json":
+        get.return_value._content = b"not JSON"
+    elif failure == "redirect":
+        get.return_value.status_code = 302
+        get.return_value.headers["Location"] = "https://foreign.example/form"
+    elif failure == "answered":
+        lane.answers.answer.return_value = Answer("Invented reason.", "saved")
+    elif failure == "resolution error":
+        lane.answers.answer.side_effect = ValueError("Invented resolution error")
+    lane.form.apply.return_value = result("skipped")
+    auto_apply.turn(lane.config, True)
+    assert auto_apply.run(lane.config) == 1
+    lane.form.apply.assert_called_once()
+    if failure == "foreign host":
+        get.assert_not_called()
+
+
+@pytest.mark.parametrize("kept,boards,expected", [
+    ("specific", {"first", "second"}, "specific"),
+    ("bad/board", {"first", "second"}, None),
+    (123, {"first", "second"}, None),
+    (None, {"first", "second"}, None),
+    (None, {"first"}, "first"),
+    ("bad/board", {"first"}, "first"),
+])
+def test_due_prefers_kept_board_then_old_company_rule(
+    lane, monkeypatch, kept, boards, expected,
+):
+    job(job_url="https://careers.example.com/job?gh_jid=123",
+        raw_payload=json.dumps({"greenhouse_board": kept}))
+    monkeypatch.setattr(auto_apply, "_boards", lambda _: {"example labs": boards})
+    lane.form.form_url.side_effect = form_url
+    found = auto_apply.due(lane.config)
+    assert bool(found) is bool(expected)
+    if expected:
+        assert found[0]["form_url"] == (
+            "https://job-boards.greenhouse.io/embed/job_app?"
+            f"for={expected}&token=123"
+        )
+
+
+@pytest.mark.parametrize("history,days,limit,expected", [
+    ("applications", 0, 2, False),
+    ("forms", 0, 2, False),
+    ("unsure", 0, 2, False),
+    ("planned", 0, 2, True),
+    ("applications", 31, 2, True),
+    ("forms", 31, 2, True),
+    ("applications", 30, 2, False),
+    ("both", 0, 3, True),
+    ("applications", 0, 0, True),
+])
+def test_company_cap_counts_distinct_recent_sent_jobs(
+    lane, history, days, limit, expected,
+):
+    job()
+    lane.config["auto_apply"]["max_per_company_30d"] = limit
+    at = NOW - timedelta(days=days)
+    for identity in ("bbbbbb", "cccccc"):
+        job(identity, title=f"Other {identity}", company="Example Labs Inc.")
+        if history in {"applications", "both", "planned"}:
+            auto_apply.application_tracker.mark_applied(identity, now=at)
+            if history == "planned":
+                query("UPDATE applications SET status='planned' WHERE job_id=?",
+                      (identity,))
+        if history in {"forms", "both", "unsure"}:
+            form_run(identity, "unsure" if history == "unsure" else "confirmed", at=at)
+            if history == "unsure":
+                query("UPDATE form_runs SET sent_at=NULL WHERE job_id=?", (identity,))
+        query("UPDATE form_runs SET form_url=? WHERE job_id=?",
+              (f"https://boards.greenhouse.io/example/jobs/{identity}", identity))
+    assert bool(auto_apply.due(lane.config)) is expected
+    if not expected:
+        reasons = [group["reason"] for step in auto_apply.flow(lane.config)["steps"]
+                   for group in step["stopped"]]
+        assert f"Already applied to {limit} jobs at this company in the last 30 days" in reasons
+
+
+def test_company_cap_default_and_submit_recheck(lane):
+    job()
+    first = job("bbbbbb", title="Different prior job")
+    auto_apply.application_tracker.mark_applied(first, now=NOW)
+    auto_apply.turn(lane.config, True)
+    clicked = []
+
+    def apply(*_, before_submit, **__):
+        second = job("cccccc", title="Different arriving job")
+        auto_apply.application_tracker.mark_applied(second, now=NOW)
+        before_submit()
+        clicked.append(True)
+        return result()
+
+    lane.form.apply.side_effect = apply
+    assert auto_apply.run(lane.config) == 1
+    assert not clicked
+    assert query("SELECT status,sent_at FROM form_runs WHERE job_id='aaaaaa'") == [
+        ("skipped", None)
+    ]
+
+
+def test_company_cap_ignores_job_being_filled(lane):
+    job()
+    form_run("aaaaaa", "filling")
+    lane.config["auto_apply"]["max_per_company_30d"] = 1
+    assert auto_apply._due(lane.config, filling_job="aaaaaa")
 
 
 def test_limit_is_rechecked_between_confirmed_sends(lane):
