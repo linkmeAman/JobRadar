@@ -1,4 +1,4 @@
-"""Find employers' public ATS boards from already eligible market listings."""
+"""Find public ATS boards from eligible market listings and a public directory."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from itertools import batched, product
+from datetime import UTC, date, datetime
+from itertools import batched, product, repeat
+from pathlib import Path
 from threading import Event
 from typing import Any
 
@@ -23,6 +25,8 @@ from .common import bounded_json, bounded_text, frame, remote_restriction, valid
 
 logger = logging.getLogger(__name__)
 CHECKED_KEY = "employer_boards_checked"
+DIRECTORY_KEY = "employer_boards_directory"
+DIRECTORY_PATH = Path(__file__).with_name("ats_directory.json")
 # An unreachable board is tried again on later runs, but not for ever.
 MAX_TRIES = 3
 # Slow sites must not delay the other sources of the same run.
@@ -121,9 +125,22 @@ def scrape(
     """Cache verified boards; the following ATS adapter reads their jobs."""
     checked = json.loads(scrape_state.get_runtime_value(CHECKED_KEY) or "{}")
     employers = _employers(checked)[: max(1, int(settings.get("batch_size", 100)))]
+    directory_size = max(0, int(settings.get("directory_batch_size", 150)))
+    directory = (
+        json.loads(DIRECTORY_PATH.read_text(encoding="utf-8")) if directory_size else []
+    )
+    today = datetime.now(UTC).date()
+    progress = json.loads(scrape_state.get_runtime_value(DIRECTORY_KEY) or "null")
+    if progress is None or (
+        progress["position"] >= len(directory)
+        and (today - date.fromisoformat(progress["started"])).days >= 30
+    ):
+        progress = {"position": 0, "started": today.isoformat()}
+    start = progress["position"]
+    pending = directory[start : start + directory_size]
     result = frame([])
     result.attrs.update(checked=max(1, len(employers)))
-    if not employers:
+    if not employers and not pending:
         return result
 
     companies = settings.get("ats_companies", settings.get("companies", [])) or []
@@ -146,11 +163,15 @@ def scrape(
     def expired() -> bool:
         return stopped.is_set() or time.monotonic() > deadline
 
-    def probe(pair: tuple[str, str], company: str) -> bool | Exception | None:
+    def probe(
+        pair: tuple[str, str], company: str, given: bool = False
+    ) -> str | bool | Exception | None:
         provider, slug = pair
         if expired():
             return None
         try:
+            if given and _UNSAFE_NAME.search(company):
+                return False
             response = session.get(_BOARD_URLS[provider].format(slug), timeout=timeout)
             if response.status_code == 404:
                 return False
@@ -160,8 +181,12 @@ def scrape(
             else:
                 title = BeautifulSoup(bounded_text(response), "html.parser").title
                 name = title.get_text(" ", strip=True) if title else ""
-            if not _name_matches(company, name):
+            if _UNSAFE_NAME.search(name) or (
+                not given and not _name_matches(company, name)
+            ):
                 return False
+            if given and provider == "greenhouse":
+                company = name
             if expired():
                 return None
             rows = ats_apis.FETCHERS[provider](
@@ -172,7 +197,15 @@ def scrape(
                 max_age_days=36500,
                 company_name=company,
             )
-            return any(_suitable(row, countries) for row in rows)
+            suitable = any(
+                _suitable(row, countries)
+                or (
+                    given
+                    and _country_matches(str(row.get("location") or ""), countries)
+                )
+                for row in rows
+            )
+            return company if suitable else False
         except Exception as exc:
             cause = exc.__cause__ or exc
             if _limited(cause):
@@ -184,7 +217,20 @@ def scrape(
             return cause
 
     succeeded = 0
+    directory_checked = 0
     errors: list[Exception] = []
+
+    def record(outcomes: dict[tuple[str, str], str | bool | Exception | None]) -> None:
+        nonlocal succeeded
+        for pair, outcome in outcomes.items():
+            if isinstance(outcome, Exception):
+                errors.append(outcome)
+            elif outcome is not None:
+                succeeded += 1
+                if isinstance(outcome, str) and persist:
+                    scrape_state.save_discovered_company(*pair, outcome)
+                    known.add(pair)
+
     # Probes must neither reuse nor commit versions whose jobs were never stored.
     etags = ats_apis._etags.copy()
     ats_apis._etags.clear()
@@ -198,14 +244,7 @@ def scrape(
                             # Two employers can share a slug; the first one keeps it.
                             pairs.setdefault(pair, company)
                 outcomes = dict(zip(pairs, executor.map(probe, pairs, pairs.values())))
-                for pair, outcome in outcomes.items():
-                    if isinstance(outcome, Exception):
-                        errors.append(outcome)
-                    elif outcome is not None:
-                        succeeded += 1
-                        if outcome and persist:
-                            scrape_state.save_discovered_company(*pair, pairs[pair])
-                            known.add(pair)
+                record(outcomes)
                 for name, company in group:
                     mine = [
                         outcomes[pair] if pairs[pair] == company else None
@@ -219,12 +258,39 @@ def scrape(
                     checked[name] = checked.get(name, 0) + 1 if failed else MAX_TRIES
                 if expired():
                     break
+            save_checked = succeeded or not errors
+            for group in batched(enumerate(pending, start), 10):
+                if expired():
+                    break
+                pairs = {
+                    (provider, validate_slug(slug)): name
+                    for _, (provider, slug, name) in group
+                    if (provider, validate_slug(slug)) not in known
+                }
+                outcomes = dict(
+                    zip(pairs, executor.map(probe, pairs, pairs.values(), repeat(True)))
+                )
+                record(outcomes)
+                directory_checked += sum(
+                    outcome is not None for outcome in outcomes.values()
+                )
+                for index, (provider, slug, _name) in group:
+                    outcome = outcomes.get((provider, validate_slug(slug)), False)
+                    if outcome is None or _limited(outcome):
+                        break
+                    progress["position"] = index + 1
+                if progress["position"] < group[-1][0] + 1:
+                    break
     finally:
         ats_apis._etags.clear()
         ats_apis._etags.update(etags)
 
-    if persist and (succeeded or not errors):
+    if persist and save_checked:
         scrape_state.set_runtime_value(CHECKED_KEY, json.dumps(checked))
+    # When every request failed we are probably offline: keep the place in the list.
+    if persist and directory and (succeeded or not errors):
+        scrape_state.set_runtime_value(DIRECTORY_KEY, json.dumps(progress))
+    result.attrs["checked"] = max(1, len(employers) + directory_checked)
     if stopped.is_set():
         raise next(filter(_limited, errors))
     if errors and not succeeded:

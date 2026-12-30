@@ -242,11 +242,12 @@ external_sources:
         - name: ai_ml
           page_url: "https://www.hirist.tech/c/ai-ml-jobs"
 
-    # Find employers' own boards from eligible jobs before reading ATS jobs.
+    # Find employers' boards from eligible jobs and the public ATS directory.
     employer_boards:
       enabled: true
       interval_hours: 0.4
       batch_size: 100
+      directory_batch_size: 150
       countries: [india]
 
     # Company career pages: the boards in sources/ats_boards.json plus

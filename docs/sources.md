@@ -206,17 +206,39 @@ role without a foreign restriction, including the matcher's worldwide, global,
 anywhere, APAC, and Asia terms (also in mixed regions such as US or Worldwide).
 It keeps the employer's most common stored
 display spelling so board and LinkedIn copies share the same company identity.
+
+Each run then checks the next `directory_batch_size` boards (default 150;
+`0` disables this step) from `job_radar/sources/ats_directory.json`. Its 8,972
+Greenhouse, Ashby, and Lever boards come from the
+[StoreSignal ATS job boards directory](https://github.com/storesignalhq/ats-job-boards)
+(CC BY 4.0, verified 2026-12-05), excluding boards in `ats_boards.json`.
+Known boards are skipped. These supplied boards need no employer-name match,
+but unsafe names are still refused. A board is saved if any open job is in
+`countries`, regardless of title, or passes the engineering and remote checks
+above. It keeps the directory's company name, except Greenhouse uses its safe
+board API name. This lets the ATS reader notice future engineering openings
+at employers currently hiring for other roles.
+
+`runtime_state.employer_boards_directory` holds only the list `position` and
+the round's `started` date. A completed round restarts once 30 days have passed
+since it began. Unreachable boards are retried next
+round; if every request fails, the position does not move. HTTP 429 and the time
+limit leave the cursor at the first unchecked board; successful in-flight
+checks can still save boards beyond that position.
+
 Validation reads never commit ETags: the ATS adapter still reads the new jobs.
 Both sources have the same interval, so new boards are normally read in the
 same run.
 
-At most eight requests run together, for ten employers at a time.
-A run stops after about two minutes and goes on next time. Other failures are
-logged; if every request fails, the source fails and no try is counted. HTTP 429
+Both steps share eight workers, a ten-second maximum request timeout, and a
+two-minute time limit, processing ten employers or directory boards at a time.
+A run goes on next time after reaching that limit. Other failures are
+logged; if every request fails, the source fails and no employer try is counted. HTTP 429
 stops further probes, keeps boards already found, leaves unfinished employers for
 later, and raises for the runner's cooldown. Already running requests may finish. Empty or idle runs
 report positive `checked` health, rather than triggering the empty-result
-breaker. Dry runs save neither boards nor checked employers.
+breaker; the count includes both discovery steps. Dry runs save neither boards,
+checked employers, nor directory progress (`persist_state: false`).
 
 ## ATS APIs
 
