@@ -448,7 +448,7 @@ def _command_reply(text: str) -> str | None:
             config = load_config()
             if len(parts) == 2:
                 auto_apply.turn(config, parts[1] == "on")
-            state = auto_apply.overview(config)
+            state = auto_apply.overview(config, suggestions=False)
             return "\n".join([
                 f"Auto apply: {'on' if state['on'] else 'off'}",
                 f"{len(state['runs'])} runs; {len(state['questions'])} questions",

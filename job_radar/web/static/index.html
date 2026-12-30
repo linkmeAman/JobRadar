@@ -172,6 +172,7 @@
     .auto-apply { overflow-wrap:anywhere; }
     .auto-apply form { margin-bottom:16px; }
     .auto-apply fieldset { min-width:0; margin:0; }
+    .auto-apply .auto-suggestion { margin-bottom:16px; }
     .auto-apply input:not([type=checkbox]), .auto-apply textarea, .auto-apply select { display:block; width:100%; margin:8px 0; }
     .auto-apply .checks p { white-space:pre-wrap; }
     .flow { list-style:none; margin:0 0 28px; padding:0; }
@@ -1264,6 +1265,7 @@
     }
     function autoQuestionHtml(question) {
       const id = `auto-answer-${esc(encodeURIComponent(question.question_id))}`, value = autoDrafts.has(question.question_id) ? autoDrafts.get(question.question_id) : question.value, options = question.options || [];
+      const suggestion = question.suggestion, suggested = suggestion ? `<div class="auto-suggestion"><p id="${id}-suggestion">Looks like: ${esc(suggestion.type)}. Suggested answer: ${esc(Array.isArray(suggestion.value) ? suggestion.value.join(', ') : suggestion.value)}</p><button id="${id}-suggest" type="button" data-action="auto-suggestion" data-id="${esc(question.question_id)}" data-value="${esc(JSON.stringify(suggestion.value))}" aria-describedby="${id}-label ${id}-suggestion">Yes, use this</button></div>` : '';
       const common = `id="${id}" name="answer" aria-describedby="${id}-jobs"`;
       let input;
       if (question.kind === 'checkbox') input = `<input ${common} type="checkbox" ${value === true ? 'checked' : ''}>`;
@@ -1272,7 +1274,7 @@
       else if (question.kind === 'text') input = `<input ${common} type="text" value="${esc(value || '')}" required>`;
       else return `<p>${esc(question.label)}: this question cannot be saved here.</p>`;
       const count = Array.isArray(question.jobs) ? question.jobs.length : Number(question.jobs) || 0;
-      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}><label for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${'jobs' in question ? `${count} ${count === 1 ? 'job needs' : 'jobs need'} this answer.` : 'Used on every form that asks this same question.'}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
+      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}>${suggested}<label id="${id}-label" for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${'jobs' in question ? `${count} ${count === 1 ? 'job needs' : 'jobs need'} this answer.` : 'Used on every form that asks this same question.'}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
     }
     function flowHtml(flow) {
       if (!flow?.steps?.length) return '';
@@ -1842,6 +1844,7 @@
       back:() => { if (history.state?.reading) history.back(); else { state.job = null; writeAddress('replaceState'); setReading(false); } },
       refresh:() => refresh(),
       'auto-toggle':() => saveAutoApply('/api/auto-apply', { on:!state.autoApply.on }, 'toggle'),
+      'auto-suggestion':({ id, value }) => saveAutoApply('/api/auto-apply/answers', { question_id:id, value:JSON.parse(value) }, id),
       details:({ id }) => openPanel({ job:id }),
       tab:({ tab }) => setTab(tab),
       part:({ tab }) => setPart(tab),

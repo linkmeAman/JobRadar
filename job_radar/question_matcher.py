@@ -1,0 +1,162 @@
+"""Local question classification; only fixed rules and saved facts supply values."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic
+
+from .skills import canonical_term, find_terms
+
+_ROOT = Path(__file__).resolve().parent.parent
+_PYTHON = _ROOT / "data/question-matcher/venv/bin/python"
+_PREDICT = _ROOT / "tools/question_matcher/predict.py"
+_MODEL = _ROOT / "data/question-matcher/model"
+try:
+    _TYPES = json.loads(
+        (_ROOT / "tools/question_matcher/types.json").read_text(encoding="utf-8")
+    )
+except OSError, ValueError:
+    _TYPES = {}
+
+_TIMEOUT = 20
+# A place named in the question; the rules would answer for the job's country.
+_PLACE = re.compile(
+    r"\b(?:[Ii]n|[Ww]ithin) (?:the )?([A-Z][\w.]*(?: [A-Z][\w.]*)*)|"
+    r"\b(U\.?S\.?A?|UK|UAE|EU)\b"
+)
+_CACHE_SIZE = 256
+_cache: dict[str, tuple[str, ...]] = {}
+_lock = threading.Lock()
+_retry_after = 0.0
+_logged = False
+
+
+def installed() -> bool:
+    """Inspect installation paths without starting the model."""
+    return bool(
+        _TYPES and _PYTHON.is_file() and _PREDICT.is_file() and _MODEL.is_dir()
+    )
+
+
+def kinds(labels) -> dict[str, tuple[str, ...]]:
+    """Classify uncached labels in one serialized, isolated child process."""
+    global _retry_after, _logged
+
+    labels = list(dict.fromkeys(labels))
+    with _lock:
+        found = {label: _cache[label] for label in labels if label in _cache}
+        missing = [label for label in labels if label not in found]
+        if not missing or monotonic() < _retry_after:
+            return found
+        try:
+            if not installed():
+                raise FileNotFoundError
+            result = subprocess.run(
+                [
+                    "/usr/bin/nice", "-n", "10", str(_PYTHON), "-I",
+                    str(_PREDICT), str(_MODEL),
+                ],
+                input=json.dumps(missing),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                env={
+                    key: os.environ[key] for key in ("PATH", "HOME", "LANG")
+                    if key in os.environ
+                },
+                cwd=_ROOT,
+                timeout=_TIMEOUT,
+                check=True,
+            )
+            predictions = json.loads(result.stdout)
+            if not isinstance(predictions, list) or len(predictions) != len(missing):
+                raise ValueError
+            for candidates in predictions:
+                if not isinstance(candidates, list) or len(candidates) > 3:
+                    raise ValueError
+                for candidate in candidates:
+                    if (
+                        not isinstance(candidate, list)
+                        or len(candidate) != 2
+                        or not isinstance(candidate[0], str)
+                        or candidate[0] not in _TYPES
+                        or type(candidate[1]) not in (int, float)
+                        or not 0 <= candidate[1] <= 1
+                    ):
+                        raise ValueError
+            found.update(
+                (label, tuple(candidate[0] for candidate in candidates))
+                for label, candidates in zip(missing, predictions)
+            )
+            _cache.update(found)
+            while len(_cache) > _CACHE_SIZE:
+                del _cache[next(iter(_cache))]
+        except OSError, ValueError, RecursionError, subprocess.SubprocessError:
+            _retry_after = monotonic() + 600
+            if not _logged:
+                logging.getLogger(__name__).info("Question suggestions unavailable")
+                _logged = True
+        return found
+
+
+def suggest(question, types, answers, job, saved):
+    """Use only the first predicted type, and validate against the original field."""
+    from . import form_answers
+
+    candidates = types.get(question.label, ())
+    if not candidates or candidates[0] not in _TYPES:
+        return None
+    if not form_answers._valid_question(question) or form_answers.blocked(question):
+        return None
+    kind = candidates[0]
+    if kind in {"work_permission", "needs_sponsorship"} and any(
+        form_answers._country(first or second)
+        != form_answers._country(job.get("country") or "")
+        for first, second in _PLACE.findall(question.label)
+    ):
+        return None
+    definition = _TYPES[kind]
+    result = None
+    if ask := definition["ask"]:
+        if "{country}" in ask:
+            if not job.get("country"):
+                return None
+            ask = ask.replace("{country}", job["country"])
+        if "{skill}" in ask:
+            terms = find_terms(question.label)
+            if len(terms) != 1:
+                return None
+            ask = ask.replace("{skill}", terms[0])
+        result = form_answers.answer(replace(question, label=ask), answers, job)
+    elif kind == "has_skill":
+        terms = find_terms(question.label)
+        if len(terms) != 1 or not any(
+            (canonical_term(name) or name.casefold()) == terms[0] and years > 0
+            for name, years in answers.values.get("skill_years", {}).items()
+        ):
+            return None
+        result = form_answers._format(question, True, "skill_years")
+    elif kind == "citizenship" and answers.values.get("citizenship"):
+        result = form_answers._format(
+            question, answers.values["citizenship"], "citizenship"
+        )
+    elif kind in {"citizenship", "english_level", "languages", "work_hours", "travel"}:
+        values = [
+            record["value"] for record in saved.values()
+            if record["kind"] == question.kind
+            and types.get(record["label"], ())[:1] == (kind,)
+        ]
+        if not values or any(value != values[0] for value in values[1:]):
+            return None
+        result = form_answers.Answer(values[0], "saved")
+    if result is None or not form_answers._valid_value(question, result.value):
+        return None
+    return {"type": definition["name"], "value": result.value}

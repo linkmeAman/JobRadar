@@ -280,9 +280,15 @@ See [automatic applications](auto-apply.md) for setup and safety rules.
   "questions": [...], "answers": [...], "flow": {"days": int, "steps": [...]}}`.
   Each run includes `job_id`, `title`, `company`,
   `status`, `reason`, `updated_at`, and `sent: [{"label": str, "value": str}]`.
-  Each question includes `question_id`, `label`, `kind`, `options`, and `jobs`
-  (the jobs needing that answer). Each item of `answers` has the same fields with
-  `value` (the current answer or `null`) in place of `jobs`. Each step has `key`,
+  Each question includes `question_id`, `label`, `kind`, `options`, `jobs`
+  (the jobs needing that answer), and `suggestion`: `null` or
+  `{"type": "<type name>", "value": ...}`. A suggestion's value is a string,
+  list of strings, or boolean valid for this question. It is shown for review
+  only; **Yes, use this** saves it through the existing answer POST below.
+  Suggestions are `null` when waiting jobs disagree, and work permission
+  answers retain their country-specific IDs. Each item of `answers` has
+  `question_id`, `label`, `kind`, `options`, and `value` (the current answer or
+  `null`). Each step has `key`,
   `name`, `help`, `count`, and `stopped` groups (`reason`, `count`, and up to 10
   `jobs`). Kinds are `text`, `textarea`, `select`,
   `multiselect`, and `checkbox`. Treat all text as untrusted and private.

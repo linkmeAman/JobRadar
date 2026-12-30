@@ -16,7 +16,7 @@ import pytest
 import requests
 
 import job_radar
-from job_radar import auto_apply, dedupe, form_questions, scrape_state
+from job_radar import auto_apply, dedupe, form_questions, question_matcher, scrape_state
 from job_radar import form_answers as real_answers
 from job_radar.form_answers import Answer, Answers, Question
 from job_radar.form_questions import required_questions
@@ -273,6 +273,7 @@ def test_question_overview_save_and_reconsider(lane):
             "kind": "text",
             "options": [],
             "jobs": 1,
+            "suggestion": None,
         }
     ]
     auto_apply.save_answer(lane.config, "notice period", "30 days")
@@ -2481,3 +2482,132 @@ def test_an_answered_form_gets_two_fresh_tries(lane):
         seen.append(tuple(query("SELECT status,attempts FROM form_runs")[0]))
     assert seen == [("retry", 1), ("skipped", 2), ("skipped", 2)]
     assert lane.form.apply.call_count == 2
+
+
+def test_suggestions_batch_saved_labels_and_use_newest_job_with_history(
+    lane, monkeypatch,
+):
+    question = Question("q", "Any earlier dealings?", "text", True)
+    saved = {"saved-id": {
+        "label": "Other phrasing", "kind": "text", "options": [], "value": "Yes",
+    }}
+    lane.answers.load.return_value = Answers({"applied_before_at": ()}, saved)
+    for identity, company, minutes in (
+        ("older1", "Older Labs", 2), ("newer1", "Newer Labs", 1),
+    ):
+        job(identity, company=company)
+        form_run(identity, "skipped", questions=(question,),
+                 at=NOW - timedelta(minutes=minutes))
+    job("prior1", company="Applied Labs")
+    form_run("prior1", "confirmed", at=NOW - timedelta(days=1))
+    classify = Mock(return_value={question.label: ("applied_before",)})
+    monkeypatch.setattr(question_matcher, "kinds", classify)
+    contexts = []
+
+    def suggest(asked, types, answers, current_job, previous):
+        assert asked == question
+        assert types == classify.return_value
+        assert previous == saved
+        contexts.append((current_job["company"], answers.values["applied_before_at"]))
+        return {"type": current_job["company"], "value": "No"}
+
+    monkeypatch.setattr(question_matcher, "suggest", suggest)
+    shown = auto_apply.overview(lane.config)["questions"]
+    assert shown[0]["suggestion"] == {"type": "Newer Labs", "value": "No"}
+    assert shown[0]["jobs"] == 2
+    assert contexts == [
+        ("Newer Labs", ("Applied Labs",)), ("Older Labs", ("Applied Labs",)),
+    ]
+    classify.assert_called_once()
+    assert set(classify.call_args.args[0]) == {question.label, "Other phrasing"}
+
+
+@pytest.mark.parametrize("older_value", ["No", None])
+def test_suggestions_disappear_when_another_waiting_job_disagrees(
+    lane, monkeypatch, older_value,
+):
+    question = Question("q", "Any previous employment here?", "text", True)
+    for identity, minutes in (("older1", 2), ("newer1", 1)):
+        job(identity)
+        form_run(identity, "skipped", questions=(question,),
+                 at=NOW - timedelta(minutes=minutes))
+    monkeypatch.setattr(question_matcher, "kinds",
+                        lambda labels: {question.label: ("worked_here_before",)})
+
+    def suggest(_q, _types, _answers, current_job, _saved):
+        value = "Yes" if current_job["job_id"] == "newer1" else older_value
+        return {"type": "Worked here before", "value": value} if value else None
+
+    monkeypatch.setattr(question_matcher, "suggest", suggest)
+    assert auto_apply.overview(lane.config)["questions"][0]["suggestion"] is None
+
+
+def test_worker_and_telegram_never_start_the_question_matcher(lane, monkeypatch):
+    from job_radar import main as entrypoint
+
+    question = Question("q", "A question needing review", "text", True)
+    job("waiter", company="Waiting Labs")
+    form_run("waiter", "skipped", questions=(question,))
+    job()
+    auto_apply.turn(lane.config, True)
+    lane.form.apply.return_value = result("skipped", unanswered=(question,))
+    classify = Mock(side_effect=AssertionError("Only the dashboard may classify"))
+    monkeypatch.setattr(question_matcher, "kinds", classify)
+    assert auto_apply._run(lane.config) == 1
+    monkeypatch.setattr(entrypoint, "load_config", lambda: lane.config)
+    assert "1 questions" in auto_apply.application_tracker._command_reply("/autoapply")
+    classify.assert_not_called()
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_suggestion_check_only_inspects_installation_files(lane, monkeypatch, ready):
+    python = lane.tmp / "matcher-python"
+    predict = lane.tmp / "predict.py"
+    model = lane.tmp / "model"
+    monkeypatch.setattr(question_matcher, "_PYTHON", python)
+    monkeypatch.setattr(question_matcher, "_PREDICT", predict)
+    monkeypatch.setattr(question_matcher, "_MODEL", model)
+    if ready:
+        python.touch()
+        predict.touch()
+        model.mkdir()
+    monkeypatch.setattr(auto_apply, "_chrome_starts", lambda: False)
+    monkeypatch.setattr(auto_apply, "_mail_codes_work", lambda config: "")
+    classify = Mock(side_effect=AssertionError("Checking must not run the model"))
+    monkeypatch.setattr(question_matcher, "kinds", classify)
+    status = "ready" if ready else "not installed"
+    assert (True, f"Question suggestions: {status}") in auto_apply.check(lane.config)
+    classify.assert_not_called()
+
+
+def test_permission_suggestion_requires_save_and_stays_country_bound(lane, monkeypatch):
+    for name in ("_valid_question", "_valid_value", "_format"):
+        monkeypatch.setattr(lane.answers, name, getattr(real_answers, name), raising=False)
+    lane.answers.answer.side_effect = real_answers.answer
+    lane.answers.question_id = real_answers.question_id
+    lane.answers.remember = real_answers.remember
+    values = {"work_authorized_countries": ("India",)}
+    lane.answers.load.return_value = Answers(values, {})
+    question = Question("q", "Is your work authorization sorted?", "select", True,
+                        ("Yes", "No"))
+    for identity, country in (("india1", "India"), ("canada", "Canada")):
+        job(identity, company=f"{country} Labs", country=country)
+        form_run(identity, "skipped", questions=(question,))
+    monkeypatch.setattr(question_matcher, "kinds",
+                        lambda labels: {question.label: ("work_permission",)})
+    shown = auto_apply.overview(lane.config)["questions"]
+    india_id = real_answers.question_id(question, "India")
+    canada_id = real_answers.question_id(question, "Canada")
+    assert {item["question_id"]: item["suggestion"]["value"] for item in shown} == {
+        india_id: "Yes", canada_id: "No",
+    }
+    assert not auto_apply.due(lane.config)
+    auto_apply.save_answer(lane.config, india_id, "Yes")
+    saved = json.loads(Path(lane.config["auto_apply"]["saved_answers_path"]).read_text())
+    assert saved[india_id]["country"] == "india"
+    assert canada_id not in saved
+    lane.answers.load.return_value = Answers(values, saved)
+    assert [item["question_id"] for item in auto_apply.overview(lane.config)["questions"]] == [
+        canada_id,
+    ]
+    assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["india1"]
