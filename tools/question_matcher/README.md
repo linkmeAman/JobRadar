@@ -61,7 +61,23 @@ because they are saved like any other answer.
 
 ## Results
 
-@@RESULTS@@
+Measured on `test.tsv`: 367 questions from 99 real forms, none of them in the
+training data. 260 have a known type, 107 do not.
+
+| | Questions |
+|---|---|
+| Right type first, of 260 | 233 |
+| Right type among the first three, of 260 | 258 |
+| Wrong type first, of 260 | 5 |
+| A type given where there is none, of 107 | 17 |
+
+With the 60% limit that Job Radar uses, 201 questions got a type and 5 of those
+were wrong. That is why every suggestion waits for your confirmation.
+
+The setup took about 7 minutes on a MacBook with an M1 chip and 8 GB of memory.
+It keeps about 340 MB on disk; `base` (130 MB) is only needed to train again.
+Model SHA-256 on that Mac, the same in two separate runs:
+`1007a5cd6119e14b9e58c6d818329eefe2f8368e4e591a7717e4faf46c7cd516`
 
 ## Teach it something new
 
