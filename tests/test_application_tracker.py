@@ -400,6 +400,63 @@ class ApplicationTrackerTests(unittest.TestCase):
         commands.assert_not_called()
         reminder.assert_called_once_with(settings)
 
+    def test_update_details_without_notes_succeeds(self) -> None:
+        application_tracker.mark_applied(self.job_id)
+
+        change = application_tracker.update_details(
+            self.job_id[:12],
+            channel="referral",
+            interview_at="2026-07-10T10:00:00+00:00",
+        )
+
+        self.assertEqual(change.job_id, self.job_id)
+        self.assertEqual(change.status, "submitted")
+        connection = sqlite3.connect(application_tracker.DATABASE_PATH)
+        try:
+            application = connection.execute(
+                "SELECT channel, interview_at, notes FROM applications"
+                " WHERE job_id = ?",
+                (self.job_id,),
+            ).fetchone()
+            event = connection.execute(
+                """
+                SELECT note FROM application_events
+                WHERE job_id = ? AND event_type = 'details_updated'
+                """,
+                (self.job_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(
+            application, ("referral", "2026-07-10T10:00:00+00:00", "")
+        )
+        self.assertEqual(event, (None,))
+
+    def test_failed_long_text_job_import_does_not_advance_offset(self) -> None:
+        updates = [
+            {
+                "update_id": 80,
+                "message": {
+                    "chat": {"id": 111},
+                    "text": "Backend Engineer at Acme in Pune. " * 10,
+                },
+            }
+        ]
+        with patch(
+            "job_radar.application_tracker.notifier.get_credentials",
+            return_value=("123:token", "111"),
+        ), patch(
+            "job_radar.application_tracker.notifier.fetch_updates",
+            return_value=updates,
+        ), patch(
+            "job_radar.job_import.queue_telegram",
+            side_effect=RuntimeError("db busy"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "db busy"):
+                application_tracker.process_telegram_commands()
+
+        self.assertIsNone(application_tracker.update_offset())
+
 
 class PrepareTests(unittest.TestCase):
     """The Prepare button, with invented data and no network."""

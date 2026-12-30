@@ -67,6 +67,21 @@ def _greenhouse(session: requests.Session, url: str) -> tuple[str, str | None]:
     return BeautifulSoup(html, "lxml").get_text("\n", strip=True), None
 
 
+def _smartrecruiters(session: requests.Session, url: str) -> tuple[str, str | None]:
+    response = session.get(url, timeout=15)
+    response.raise_for_status()
+    job_ad = bounded_json(response).get("jobAd") or {}
+    sections = job_ad.get("sections") or {}
+    parts: list[str] = []
+    for key in ("jobDescription", "qualifications", "additionalInformation"):
+        section = sections.get(key) or {}
+        html = str(section.get("text") or "")
+        text = BeautifulSoup(html, "lxml").get_text("\n", strip=True)
+        if text:
+            parts.append(text)
+    return "\n".join(parts), None
+
+
 def _stored_descriptions(job_ids: list[str]) -> dict[str, str]:
     if not job_ids or not dedupe.DATABASE_PATH.exists():
         return {}
@@ -120,7 +135,7 @@ def undescribed_urls(jobs: pd.DataFrame) -> list[str]:
 
 def new_budget() -> dict[str, int]:
     """Requests one run may spend, shared by its own and by stored candidates."""
-    return {"linkedin": 4, "ats:greenhouse": 100}
+    return {"linkedin": 4, "ats:greenhouse": 100, "ats:smartrecruiters": 60}
 
 
 def _failures() -> dict[str, int]:
@@ -157,9 +172,11 @@ def _fetch(
             time.sleep(random.uniform(3, 6))
             if persist_state:
                 scrape_state.record_success(LINKEDIN_STATE, 1)
+        elif site == "ats:smartrecruiters":
+            text, _ = _smartrecruiters(session, url)
         else:
             text, _ = _greenhouse(session, url)
-    except (requests.RequestException, ValueError) as exc:
+    except (requests.RequestException, ValueError, AttributeError) as exc:
         logger.warning("description_failed site=%s error=%s", site, exc)
         response = getattr(exc, "response", None)
         status = getattr(response, "status_code", None)
@@ -225,6 +242,8 @@ def add_descriptions(
         ):
             continue
         url = row.get("job_url" if site == "linkedin" else "detail_url")
+        if site != "linkedin" and not (isinstance(url, str) and url):
+            continue
         text, applicants = _fetch(
             session, job_id, site, str(url), budget, persist_state
         )

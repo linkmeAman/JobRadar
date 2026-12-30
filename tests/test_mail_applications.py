@@ -407,6 +407,43 @@ class MailApplicationsTests(unittest.TestCase):
         providers = {*mail_alerts._DOMAINS.values(), *mail_alerts._HIRING_DOMAINS.values()}
         self.assertLessEqual(providers, application_tracker.VALID_CHANNELS)
 
+    def test_progress_email_does_not_match_wrong_company_via_footer_link(self) -> None:
+        acme_id = self._job(1)
+        application_tracker.mark_applied(acme_id, now=NOW - timedelta(days=5))
+        html = (
+            "<p>Unfortunately, we will not be moving forward with your application"
+            " to Globex.</p>"
+            "<h2>Similar jobs</h2>"
+            '<a href="https://boards.greenhouse.io/acme/jobs/1">Backend Engineer</a>'
+        )
+        mail = _mail(
+            "Update from Globex",
+            html,
+            sender="Globex <no-reply@us.greenhouse-mail.io>",
+        )
+
+        self.assertEqual(self._process(mail), [])
+        (reply_text,) = mail_alerts.format_replies()
+        self.assertIn("Update from Globex", reply_text)
+
+    def test_progress_email_ignores_planned_applications(self) -> None:
+        submitted_id = self._job(1, title="Backend Engineer")
+        planned_id = self._job(2, title="Platform Engineer")
+        application_tracker.mark_applied(submitted_id, now=NOW - timedelta(days=5))
+        application_tracker.mark_applied(planned_id, now=NOW - timedelta(days=5))
+        application_tracker.set_status(
+            planned_id, "planned", now=NOW - timedelta(days=5)
+        )
+
+        (text,) = self._process(_mail(THANKS, REJECTION))
+
+        self.assertIn("Backend Engineer — Acme", text)
+        keyboard = self.send_text.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        ((button,),) = keyboard
+        self.assertEqual(
+            button["callback_data"], f"jr:stage_rejected:{submitted_id[:12]}"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

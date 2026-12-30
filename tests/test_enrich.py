@@ -110,6 +110,125 @@ class EnrichTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertEqual(result.iloc[0]["description"], "saved text")
 
+    def test_smartrecruiters_text_joins_sections_without_company(self) -> None:
+        payload = {
+            "jobAd": {
+                "sections": {
+                    "companyDescription": {
+                        "title": "About us",
+                        "text": "<p>We sell cloud software.</p>",
+                    },
+                    "jobDescription": {
+                        "title": "Role",
+                        "text": "<p>Build Python services.</p>",
+                    },
+                    "qualifications": {
+                        "title": "Qualifications",
+                        "text": "<ul><li>Five years experience</li></ul>",
+                    },
+                    "additionalInformation": {
+                        "title": "More",
+                        "text": "<p>Remote friendly</p>",
+                    },
+                }
+            }
+        }
+        session = Mock()
+        session.get.return_value = Mock(json=Mock(return_value=payload))
+        text, applicants = enrich._smartrecruiters(
+            session,
+            "https://api.smartrecruiters.com/v1/companies/acme/postings/sr-1",
+        )
+        self.assertEqual(
+            text,
+            "Build Python services.\nFive years experience\nRemote friendly",
+        )
+        self.assertNotIn("cloud software", text)
+        self.assertIsNone(applicants)
+
+    def test_smartrecruiters_missing_or_null_section_is_ignored(self) -> None:
+        payload = {
+            "jobAd": {
+                "sections": {
+                    "jobDescription": {"text": "<p>Build APIs</p>"},
+                    "qualifications": None,
+                }
+            }
+        }
+        session = Mock()
+        session.get.return_value = Mock(json=Mock(return_value=payload))
+        text, _ = enrich._smartrecruiters(session, "https://example.test/sr-2")
+        self.assertEqual(text, "Build APIs")
+
+    def test_smartrecruiters_refusal_stops_only_that_site(self) -> None:
+        response = requests.Response()
+        response.status_code = 429
+        error = requests.HTTPError("429", response=response)
+        rows = [
+            {
+                "title": "Platform Engineer",
+                "site": "ats:smartrecruiters",
+                "job_url": "https://jobs.smartrecruiters.com/acme/sr-1",
+                "detail_url": (
+                    "https://api.smartrecruiters.com/v1/companies/acme/"
+                    "postings/sr-1"
+                ),
+                "description": None,
+                "match_score": 8,
+                "exclusion_reason": None,
+            },
+            {
+                "title": "Backend Engineer",
+                "site": "ats:smartrecruiters",
+                "job_url": "https://jobs.smartrecruiters.com/acme/sr-2",
+                "detail_url": (
+                    "https://api.smartrecruiters.com/v1/companies/acme/"
+                    "postings/sr-2"
+                ),
+                "description": None,
+                "match_score": 7,
+                "exclusion_reason": None,
+            },
+            {
+                "title": "Software Engineer",
+                "site": "ats:greenhouse",
+                "job_url": "https://boards.greenhouse.io/acme/jobs/1",
+                "detail_url": "https://boards-api.greenhouse.io/v1/boards/acme/jobs/1",
+                "description": None,
+                "match_score": 5,
+                "exclusion_reason": None,
+            },
+        ]
+        with patch.object(
+            enrich, "_smartrecruiters", side_effect=error
+        ) as smartrecruiters, patch.object(
+            enrich, "_greenhouse", return_value=("Greenhouse text", None)
+        ) as greenhouse:
+            enrich.add_descriptions(pd.DataFrame(rows))
+        self.assertEqual(smartrecruiters.call_count, 1)
+        self.assertEqual(greenhouse.call_count, 1)
+
+    def test_bad_detail_answers_and_missing_links_do_not_stop_the_run(self) -> None:
+        base = {"site": "ats:smartrecruiters", "description": None,
+                "exclusion_reason": None, "job_url": "https://example.test/job"}
+        frame = pd.DataFrame([
+            {**base, "title": "Backend Engineer", "match_score": 9, "detail_url": None},
+            {**base, "title": "API Engineer", "match_score": 8, "detail_url": "https://x.test/1"},
+        ])
+        for payload in ([], {"jobAd": "bad"}, {"jobAd": {"sections": []}}):
+            session = Mock()
+            session.get.return_value = Mock(json=Mock(return_value=payload))
+            with patch.object(enrich.requests, "Session", return_value=session):
+                jobs = enrich.add_descriptions(frame)
+            self.assertIsNone(jobs.iloc[1]["description"])
+        with patch.object(
+            enrich, "_smartrecruiters", return_value=("Python services. " * 9, None)
+        ) as read:
+            jobs = enrich.add_descriptions(frame)
+        read.assert_called_once()
+        self.assertIsNone(jobs.iloc[0]["description"])
+        self.assertIn("Python", jobs.iloc[1]["description"])
+
 
 DESCRIPTION = "Python and FastAPI services for an invented lender. " * 4
 OPTIONS = main._matching_options(

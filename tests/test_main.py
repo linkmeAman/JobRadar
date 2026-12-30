@@ -362,7 +362,10 @@ class MainTests(unittest.TestCase):
         order = []
 
         def add(jobs, *, budget, persist_state):
-            self.assertEqual(budget, {"linkedin": 0, "ats:greenhouse": 100})
+            self.assertEqual(
+                budget,
+                {"linkedin": 0, "ats:greenhouse": 100, "ats:smartrecruiters": 60},
+            )
             self.assertTrue(persist_state)
             return jobs
 
@@ -403,7 +406,10 @@ class MainTests(unittest.TestCase):
             "load_config": config, "enrich.add_descriptions": add,
             "_describe_stored": None, "notifier.send_all": 0,
         })
-        self.assertEqual(budgets, [{"linkedin": 4, "ats:greenhouse": 100}])
+        self.assertEqual(
+            budgets,
+            [{"linkedin": 4, "ats:greenhouse": 100, "ats:smartrecruiters": 60}],
+        )
 
     def test_realtime_delivery_excludes_automatically_hidden_jobs(self) -> None:
         jobs = pd.DataFrame([

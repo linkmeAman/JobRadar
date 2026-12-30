@@ -66,7 +66,8 @@ def commit_etags(unfinished_urls: Sequence[str] = ()) -> None:
     from .. import scrape_state
 
     for url in list(_etags):
-        if any(job_url.startswith(f"{url}/") for job_url in unfinished_urls):
+        board = url.partition("?")[0]
+        if any(job_url.startswith(f"{board}/") for job_url in unfinished_urls):
             del _etags[url]
     scrape_state.set_runtime_value(ETAG_KEY, json.dumps(_etags))
     scrape_state.set_runtime_value(UNREAD_KEY, json.dumps(_unread))
@@ -326,16 +327,36 @@ def fetch_smartrecruiters(
         return []
     normalized_slug = validate_slug(slug)
     url = f"https://api.smartrecruiters.com/v1/companies/{normalized_slug}/postings"
+    items: list[Any] = []
     try:
-        data = _get_board(url, session, timeout)
-        if data is None:
-            return []
+        offset = 0
+        for _ in range(10):
+            page_url = url if offset == 0 else f"{url}?offset={offset}"
+            data = _get_board(page_url, session, timeout)
+            if data is None:
+                break
+            if not isinstance(data, dict):
+                break
+            content = data.get("content") or []
+            if not isinstance(content, list):
+                break
+            page_offset = data.get("offset")
+            if offset and isinstance(page_offset, int) and page_offset != offset:
+                break
+            items.extend(content)
+            if not content:
+                break
+            offset += len(content)
+            total = data.get("totalFound")
+            if not isinstance(total, int) or offset >= total:
+                break
     except Exception as exc:
+        # No job of this company is kept, so the next run must read page 1 again.
+        _etags.pop(url, None)
         raise RuntimeError(
             f"SmartRecruiters fetch failed for slug={normalized_slug}: {exc}"
         ) from exc
 
-    items = data.get("content") or []
     company = company_name or normalized_slug.capitalize()
     rows: list[dict[str, Any]] = []
 
@@ -348,15 +369,21 @@ def fetch_smartrecruiters(
         if not title:
             continue
 
-        job_id = str(item.get("id", "")).strip()
+        job_id = str(item.get("id") or "").strip()
         job_url = (
             f"https://jobs.smartrecruiters.com/{normalized_slug}/{job_id}"
             if job_id
             else ""
         )
+        detail_url = f"{url}/{job_id}" if job_id else None
         location_obj = item.get("location") or {}
         city = (
             location_obj.get("city")
+            if isinstance(location_obj, dict)
+            else None
+        )
+        state = (
+            location_obj.get("region")
             if isinstance(location_obj, dict)
             else None
         )
@@ -374,7 +401,7 @@ def fetch_smartrecruiters(
             is_remote_flag or re.search(r"\bremote\b", title, re.IGNORECASE)
         )
         location_text = ", ".join(
-            str(value) for value in (city, country) if value
+            str(value) for value in (city, state, country) if value
         )
         if is_remote:
             location_text = f"Remote, {location_text}" if location_text else "Remote"
@@ -385,10 +412,11 @@ def fetch_smartrecruiters(
                 "company": company,
                 "city": city,
                 "location": location_text or None,
-                "state": None,
+                "state": state,
                 "country": country,
                 "job_url": job_url,
-                "description": f"{title} at {company}",
+                "detail_url": detail_url,
+                "description": None,
                 "is_remote": is_remote,
                 "remote_restriction": remote_restriction(location_text),
                 "site": "ats:smartrecruiters",
