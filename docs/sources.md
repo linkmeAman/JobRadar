@@ -207,7 +207,7 @@ anywhere, APAC, and Asia terms (also in mixed regions such as US or Worldwide).
 It keeps the employer's most common stored
 display spelling so board and LinkedIn copies share the same company identity.
 
-Each run then checks the next `directory_batch_size` boards (default 150;
+Each run then checks the next `directory_batch_size` boards (default 40;
 `0` disables this step) from `job_radar/sources/ats_directory.json`. Its 8,972
 Greenhouse, Ashby, and Lever boards come from the
 [StoreSignal ATS job boards directory](https://github.com/storesignalhq/ats-job-boards)
@@ -283,6 +283,8 @@ provider API URLs.
 
 Unknown providers are logged and skipped. Individual companies are isolated;
 a missing board or failed company request does not stop the remaining targets.
+After an HTTP 429 the rest of that provider's boards wait: `runtime_state.ats_unread_boards`
+keeps them, and the next run reads them first.
 Results older than `max_posting_age_days` are filtered where the provider
 supplies a parseable date.
 

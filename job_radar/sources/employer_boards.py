@@ -125,7 +125,7 @@ def scrape(
     """Cache verified boards; the following ATS adapter reads their jobs."""
     checked = json.loads(scrape_state.get_runtime_value(CHECKED_KEY) or "{}")
     employers = _employers(checked)[: max(1, int(settings.get("batch_size", 100)))]
-    directory_size = max(0, int(settings.get("directory_batch_size", 150)))
+    directory_size = max(0, int(settings.get("directory_batch_size", 40)))
     directory = (
         json.loads(DIRECTORY_PATH.read_text(encoding="utf-8")) if directory_size else []
     )

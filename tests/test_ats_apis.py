@@ -284,6 +284,42 @@ class AtsApisTests(unittest.TestCase):
                 ats_apis.scrape({}, session, 10)
         self.assertEqual(session.get.call_count, 1)
 
+    def test_boards_missed_by_a_rate_limit_are_read_first_next_time(self) -> None:
+        asked: list[str] = []
+        limit = [2]
+
+        class LimitedSession:
+            def get(self, url: str, **_kwargs):
+                asked.append(url.split("/")[-2])
+                if len(asked) > limit[0]:
+                    refused = requests.Response()
+                    refused.status_code = 429
+                    return refused
+                return FakeResponse(payload={"jobs": []})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+        ), patch.object(ats_apis, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.map = map
+            boards = Path(directory) / "boards.json"
+            boards.write_text(
+                json.dumps([["greenhouse", slug, slug] for slug in "edcba"]),
+                encoding="utf-8",
+            )
+            with patch.object(ats_apis, "BOARDS_PATH", boards):
+                scrape_state.set_runtime_value("other", "1")
+                ats_apis.scrape({}, LimitedSession(), 10)
+                ats_apis.commit_etags()
+                self.assertEqual(asked, ["a", "b", "c"])
+                asked.clear()
+                limit[0] = 9
+                ats_apis.scrape({}, LimitedSession(), 10)
+                ats_apis.commit_etags()
+                self.assertEqual(asked, ["e", "d", "c", "a", "b"])
+                self.assertEqual(
+                    scrape_state.get_runtime_value(ats_apis.UNREAD_KEY), "[]"
+                )
+
     def test_shipped_board_list_is_valid(self) -> None:
         boards = json.loads(ats_apis.BOARDS_PATH.read_text(encoding="utf-8"))
         self.assertGreater(len(boards), 400)
