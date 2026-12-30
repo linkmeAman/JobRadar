@@ -148,6 +148,10 @@ answer value. SQLite `form_runs`, browser evidence under
 
 ## Stops and outcomes
 
+A text field that a person cannot see (transparent, off the page, zero size) is a
+trap for bots: it stays empty. When it is required, the form gets three seconds to
+show it, then the attempt ends as `retry`.
+
 Missing or invalid details, unavailable attachments, unknown required answers,
 blocked questions, unsupported forms, verification that cannot be completed,
 or a closed job prevent completion. The worker skips and reports a job it

@@ -37,6 +37,7 @@ _HOSTS = {
     "boards.eu.greenhouse.io",
 }
 _STEP_SECONDS = 30
+_HIDDEN_WAIT_SECONDS = 3
 _UPLOAD_SECONDS = 60
 _RESULT_SECONDS = 120
 _CLOSED = re.compile(
@@ -49,7 +50,25 @@ _PUZZLE = (
     'iframe[src*="/bframe"]:visible, iframe[src*="hcaptcha.com"]:visible, '
     'iframe[src*="recaptcha"][src*="size=normal"]:visible'
 )
-_READ_FIELDS = r"""form => {
+_HIDDEN_TEXT = r"""input => {
+  if (!input.checkVisibility({opacityProperty: true, visibilityProperty: true}))
+    return true;
+  const rect = input.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0
+      || rect.right + window.scrollX <= 0
+      || rect.bottom + window.scrollY <= 0) return true;
+  for (let el = input.parentElement; el && el !== document.documentElement;
+       el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (style.display === 'contents') continue;
+    const box = el.getBoundingClientRect();
+    if ((box.width <= 0 && style.overflowX !== 'visible')
+        || (box.height <= 0 && style.overflowY !== 'visible')) return true;
+  }
+  return false;
+}"""
+_READ_FIELDS = (
+    r"""form => {
   const flat = text => text.replace(/\s+/g, ' ').trim();
   const label = element => {
     if (!element) return '';
@@ -58,6 +77,9 @@ _READ_FIELDS = r"""form => {
     return flat(copy.textContent).replace(/[\s*]+$/, '');
   };
   const starred = element => !!element && /\*\s*$/.test(element.textContent);
+  const hiddenText = """
+    + _HIDDEN_TEXT
+    + r""";
   const texts = (root, css) => [...root.querySelectorAll(css)]
     .map(x => flat(x.textContent));
   const fields = new Map();
@@ -128,10 +150,17 @@ _READ_FIELDS = r"""form => {
     else if (['text', 'tel', 'email', 'number', 'url'].includes(input.type)
         && input.tagName === 'INPUT') field.kind = 'text';
     else Object.assign(field, {kind: 'unknown', value: ''});
+    if (input.getAttribute('role') !== 'combobox'
+        && (field.kind === 'text' || field.kind === 'textarea')
+        && hiddenText(input)) {
+      if (!field.required) continue;
+      Object.assign(field, {kind: 'unknown', value: '', hidden: true});
+    }
     fields.set(input.id, field);
   }
   return [...fields.values()];
 }"""
+)
 _READ_ERRORS = r"""(form, fields) => {
   const keys = [...form.querySelectorAll('.helper-text--error')]
     .filter(error => error.id !== 'submit-error' && error.checkVisibility())
@@ -351,6 +380,18 @@ def _open(page: Page, url: str, title: str, company: str) -> None:
         raise _Retry("the form did not finish loading") from None
 
 
+def _read_new_fields(page: Page, asked: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Fields not seen before; a form may fade in, so wait for its required ones."""
+    deadline = time.monotonic() + _HIDDEN_WAIT_SECONDS
+    while True:
+        new = [field for field in _fields(page) if field["key"] not in asked]
+        if not any(field["required"] and field.get("hidden") for field in new):
+            return new
+        if time.monotonic() >= deadline:
+            raise _Retry("a required field is hidden")
+        page.wait_for_timeout(100)
+
+
 def _fill_form(
     page: Page,
     resolve: Callable[[Question], Answer | None],
@@ -362,7 +403,7 @@ def _fill_form(
     asked: dict[str, dict[str, Any]] = {}
     expected: dict[str, Any] = {}
     # An answer can reveal more questions, so read until nothing new appears.
-    while new := [field for field in _fields(page) if field["key"] not in asked]:
+    while new := _read_new_fields(page, asked):
         asked.update({field["key"]: field for field in new})
         for field in new:
             _check_supported(field, cover_letter)
@@ -498,6 +539,8 @@ def _enter(page: Page, field: Mapping[str, Any], value: Any) -> Any:
         return value.rsplit(" ", 1)[-1] if key == "country" else value
     if key == "phone":
         page.locator(".iti #phone").wait_for()
+    if _input(page, key).evaluate(_HIDDEN_TEXT):
+        raise Skip("the form changed while it was filled")
     _input(page, key).fill(value.strip())
     return value.strip()
 
@@ -565,7 +608,11 @@ def _check_entries(
 ) -> None:
     """Compare the whole form with what was entered, also the fields left empty."""
     fields = {field["key"]: field for field in _fields(page)}
-    if fields.keys() - asked.keys() or expected.keys() - fields.keys():
+    if (
+        fields.keys() - asked.keys()
+        or expected.keys() - fields.keys()
+        or any(field.get("hidden") for field in fields.values())
+    ):
         raise Skip("the form changed while it was filled")
     for key, field in fields.items():
         shown = field["value"]

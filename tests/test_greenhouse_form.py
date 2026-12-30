@@ -744,6 +744,235 @@ class ApplyTests(unittest.TestCase):
                 if missing is not None:
                     self.assertEqual([q.label for q in result.unanswered], missing)
 
+    def test_hidden_text_fields_and_real_controls(self) -> None:
+        self.answers["Website"] = "https://example.com/asha"
+        self.answers["Below fold"] = "visible"
+        trap = (
+            '<label for="trap_website">Website</label>'
+            '<input id="trap_website" type="text"{attrs}>'
+        )
+        req_trap = (
+            '<label for="trap_req">Hidden trap*</label>'
+            '<input id="trap_req" type="text" required{attrs}>'
+        )
+        cases: list[tuple[str, str, str, str, str | None]] = [
+            # (name, snippet, expected status, expected reason, expected trap value)
+            (
+                "input opacity",
+                trap.format(attrs=' style="opacity:0"'),
+                "confirmed", "", "",
+            ),
+            (
+                "wrapper opacity",
+                f'<div style="opacity:0">{trap.format(attrs="")}</div>',
+                "confirmed", "", "",
+            ),
+            (
+                "input visibility",
+                trap.format(attrs=' style="visibility:hidden"'),
+                "confirmed", "", "",
+            ),
+            (
+                "wrapper visibility",
+                f'<div style="visibility:hidden">{trap.format(attrs="")}</div>',
+                "confirmed", "", "",
+            ),
+            (
+                "input zero size",
+                trap.format(
+                    attrs=' style="width:0;height:0;padding:0;border:0;overflow:hidden"'
+                ),
+                "confirmed", "", "",
+            ),
+            (
+                "wrapper zero size overflow hidden",
+                '<div style="width:0;height:0;overflow:hidden">'
+                f'{trap.format(attrs="")}</div>',
+                "confirmed", "", "",
+            ),
+            (
+                "input offscreen",
+                trap.format(
+                    attrs=' style="position:absolute;left:-9999px;top:-9999px"'
+                ),
+                "confirmed", "", "",
+            ),
+            (
+                "wrapper offscreen",
+                '<div style="position:absolute;left:-9999px;top:-9999px">'
+                f'{trap.format(attrs="")}</div>',
+                "confirmed", "", "",
+            ),
+            (
+                "textarea opacity",
+                '<label for="trap_website">Website</label>'
+                '<textarea id="trap_website" style="opacity:0"></textarea>',
+                "confirmed", "", "",
+            ),
+            (
+                "wrapper visibility textarea",
+                '<div style="visibility:hidden">'
+                '<label for="trap_website">Website</label>'
+                '<textarea id="trap_website"></textarea></div>',
+                "confirmed", "", "",
+            ),
+            (
+                "required opacity",
+                req_trap.format(attrs=' style="opacity:0"'),
+                "retry", "a required field is hidden", None,
+            ),
+            (
+                "required wrapper opacity",
+                f'<div style="opacity:0">{req_trap.format(attrs="")}</div>',
+                "retry", "a required field is hidden", None,
+            ),
+            (
+                "required visibility",
+                req_trap.format(attrs=' style="visibility:hidden"'),
+                "retry", "a required field is hidden", None,
+            ),
+            (
+                "required zero size",
+                req_trap.format(
+                    attrs=' style="width:0;height:0;padding:0;border:0;overflow:hidden"'
+                ),
+                "retry", "a required field is hidden", None,
+            ),
+            (
+                "required wrapper zero size",
+                '<div style="width:0;height:0;overflow:hidden">'
+                f'{req_trap.format(attrs="")}</div>',
+                "retry", "a required field is hidden", None,
+            ),
+            (
+                "required offscreen",
+                req_trap.format(
+                    attrs=' style="position:absolute;left:-9999px;top:-9999px"'
+                ),
+                "retry", "a required field is hidden", None,
+            ),
+            (
+                "optional hidden after fill",
+                "<script>byId('question_4').onblur = () =>"
+                " { byId('question_4').style.opacity = '0'; };</script>",
+                "skipped", "the form changed while it was filled", None,
+            ),
+            (
+                "required hidden after fill",
+                "<script>byId('question_4').onblur = () =>"
+                " { byId('first_name').style.visibility = 'hidden'; };</script>",
+                "skipped", "the form changed while it was filled", None,
+            ),
+            (
+                "below fold and 2px transparent combobox",
+                '<div style="margin-top:3000px">'
+                '<label for="trap_website">Below fold</label>'
+                '<input id="trap_website" type="text"></div>'
+                "<script>const cb = byId('question_2');"
+                " cb.style.width = '2px'; cb.style.opacity = '0';"
+                " window.scrollTo(0, 500);</script>",
+                "confirmed", "", "visible",
+            ),
+        ]
+        for name, snippet, status, reason, trap_value in cases:
+            with self.subTest(name):
+                self.posts.clear()
+                self.calls.clear()
+                self.replies = [(200, {})]
+                html, sep, script = snippet.partition("<script>")
+                self.page = PAGE.replace('<div id="code">', html + '<div id="code">')
+                if sep:
+                    self.page += sep + script
+                result = self.apply()
+                if status == "skipped":
+                    self.assert_not_sent(result, reason)
+                elif status == "retry":
+                    self.assertEqual((result.status, result.reason), (status, reason))
+                    self.assertEqual((self.posts, self.calls, result.sent), ([], [], ()))
+                else:
+                    self.assertEqual((result.status, result.reason), (status, reason))
+                    self.assertEqual(len(self.posts), 1)
+                    self.assertEqual(
+                        self.posts[0]["question_4"], "https://example.com/asha"
+                    )
+                    self.assertEqual(self.posts[0]["trap_website"], trap_value)
+
+    def test_field_hidden_on_first_input_gets_no_input_event(self) -> None:
+        self.answers["Website"] = "https://example.com/asha"
+        self.answers["Notes"] = "Should not be typed"
+        cases = [
+            ("text", "", "question_4"),
+            (
+                "textarea",
+                '<label for="notes">Notes</label><textarea id="notes"></textarea>',
+                "notes",
+            ),
+        ]
+        for name, extra, target in cases:
+            with self.subTest(name):
+                self.posts.clear()
+                self.calls.clear()
+                self.page = (
+                    PAGE.replace('<div id="code">', extra + '<div id="code">')
+                    + "<script>"
+                    "window.__trapEvents = [];"
+                    f"const target = byId('{target}');"
+                    "target.addEventListener('input', () =>"
+                    " window.__trapEvents.push('input'));"
+                    "byId('first_name').addEventListener('input', () => {"
+                    " target.style.opacity = '0'; });"
+                    "</script>"
+                )
+                captured: dict[str, Any] = {}
+                launch = greenhouse_form._launch
+
+                def spy_launch(*args: Any) -> BrowserContext:
+                    context = launch(*args)
+                    close = context.close
+
+                    def spy_close() -> None:
+                        page = context.pages[0]
+                        captured["events"] = page.evaluate("() => window.__trapEvents")
+                        captured["value"] = page.evaluate(
+                            f"() => document.getElementById('{target}').value"
+                        )
+                        close()
+
+                    context.close = spy_close  # type: ignore[method-assign]
+                    return context
+
+                with mock.patch.object(greenhouse_form, "_launch", spy_launch):
+                    result = self.apply()
+                self.assert_not_sent(result, "the form changed while it was filled")
+                self.assertEqual(captured, {"events": [], "value": ""})
+
+    def test_fading_in_form_fills_required_and_optional_fields(self) -> None:
+        self.answers["Website"] = "https://example.com/asha"
+        self.answers["Later"] = "arrived"
+        self.page = (
+            PAGE.replace(
+                '<form id="application-form" novalidate>',
+                '<form id="application-form" novalidate style="opacity:0">',
+            ).replace(
+                '<div id="code">',
+                '<label for="later_opt">Later</label>'
+                '<input id="later_opt" type="text" style="opacity:0">'
+                '<div id="code">',
+            )
+            + "<script>"
+            "setTimeout(() => { form.style.opacity = '1'; }, 700);"
+            "byId('first_name').addEventListener('input', () => {"
+            " byId('later_opt').style.opacity = '1'; });"
+            "</script>"
+        )
+        result = self.apply()
+        self.assertEqual((result.status, result.reason), ("confirmed", ""))
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0]["first_name"], "Asha")
+        self.assertEqual(self.posts[0]["email"], "asha@example.com")
+        self.assertEqual(self.posts[0]["question_4"], "https://example.com/asha")
+        self.assertEqual(self.posts[0]["later_opt"], "arrived")
+
 
 if __name__ == "__main__":
     unittest.main()
