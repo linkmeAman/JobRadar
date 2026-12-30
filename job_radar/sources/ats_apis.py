@@ -36,7 +36,10 @@ _unread: list[str] = []
 
 
 def _get_board(
-    url: str, session: requests.Session, timeout: int
+    url: str,
+    session: requests.Session,
+    timeout: int,
+    expected: type[Any] = dict,
 ) -> Any:
     """Return a board's JSON, or None when it is missing or unchanged."""
     headers = {"If-None-Match": _etags[url]} if url in _etags else {}
@@ -50,7 +53,7 @@ def _get_board(
     data = bounded_json(response, max_bytes=MAX_BOARD_BYTES)
     # Remember the version only after it parsed, or a bad read would be skipped.
     etag = getattr(response, "headers", {}).get("ETag")
-    if etag:
+    if etag and isinstance(data, expected):
         _etags[url] = etag
     return data or {}
 
@@ -65,8 +68,7 @@ def commit_etags(unfinished_urls: Sequence[str] = ()) -> None:
     for url in list(_etags):
         if any(job_url.startswith(f"{url}/") for job_url in unfinished_urls):
             del _etags[url]
-    if _etags:
-        scrape_state.set_runtime_value(ETAG_KEY, json.dumps(_etags))
+    scrape_state.set_runtime_value(ETAG_KEY, json.dumps(_etags))
     scrape_state.set_runtime_value(UNREAD_KEY, json.dumps(_unread))
 
 
@@ -156,7 +158,7 @@ def fetch_lever(
     normalized_slug = validate_slug(slug)
     url = f"https://api.lever.co/v0/postings/{normalized_slug}?mode=json"
     try:
-        data = _get_board(url, session, timeout)
+        data = _get_board(url, session, timeout, expected=list)
         if data is None:
             return []
         if not isinstance(data, list):
@@ -435,7 +437,10 @@ def scrape(
     except Exception as exc:
         logger.warning("Could not load saved ATS state: %s", exc)
     unique = {
-        (str(item.get("provider", "")).lower(), str(item.get("slug", "")).lower()): item
+        (
+            str(item.get("provider", "")).strip().lower(),
+            str(item.get("slug", "")).strip().lower(),
+        ): item
         for item in reversed(companies)
     }
 
@@ -446,6 +451,7 @@ def scrape(
     )
     _unread.clear()
     limited: set[str] = set()
+    refused: set[str] = set()
 
     def fetch(item: tuple[tuple[str, str], dict[str, Any]]) -> Any:
         (provider, slug), company = item
@@ -466,11 +472,15 @@ def scrape(
             response = getattr(exc.__cause__ or exc, "response", None)
             if getattr(response, "status_code", None) == 429:
                 limited.add(provider)
+                refused.add(f"{provider}/{slug}")
                 _unread.append(f"{provider}/{slug}")
             return f"{provider}/{slug}: {type(exc).__name__}: {exc}"
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         results = list(executor.map(fetch, boards))
+    # Keep boards still waiting from earlier runs ahead of ones already read,
+    # and refused boards behind skipped ones so repeated 429s cannot starve any.
+    _unread.sort(key=lambda board: (board not in waiting, board in refused))
     errors = [result for result in results if isinstance(result, str)]
     if errors and len(errors) == len(results):
         raise RuntimeError("; ".join(errors)[:500])

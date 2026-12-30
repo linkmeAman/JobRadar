@@ -247,6 +247,61 @@ class DashboardPageTests(unittest.TestCase):
         page.get_by_role("switch").wait_for()
         self.assertEqual(page.evaluate("location.hash"), "#applications?tab=auto")
 
+    def test_auto_apply_suggestion_saves_only_when_accepted(self) -> None:
+        page = self.page
+        unsafe = '<img src=x onerror=boom()> & "answer"'
+        values = [unsafe, [unsafe, "Another option"], True]
+        self.answers["/api/auto-apply"] = {
+            "on": False, "problems": [], "runs": [], "questions": [
+                {"question_id": f"q{i}", "label": f"Question {i}", "kind": kind,
+                 "options": [unsafe, "Another option"], "jobs": 1,
+                 "suggestion": {"type": unsafe, "value": value}}
+                for i, (kind, value) in enumerate(zip(
+                    ["text", "multiselect", "checkbox"], values
+                ))
+            ] + [{"question_id": "q3", "label": "Unknown", "kind": "text",
+                  "options": [], "jobs": 1, "suggestion": None}],
+        }
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.goto(f"{ORIGIN}/#applications?tab=auto")
+        buttons = page.get_by_role("button", name="Yes, use this", exact=True)
+        expect(buttons).to_have_count(3)
+        self.assertEqual(page.input_value("#auto-answer-q0"), "")
+        self.assertEqual(page.locator("#auto-answer-q1 option:checked").count(), 0)
+        self.assertFalse(page.is_checked("#auto-answer-q2"))
+        self.assertFalse(any(method == "POST" for method, *_ in self.requests))
+        expect(page.locator("#auto-answer-q1-suggestion")).to_have_text(
+            f"Looks like: {unsafe}. Suggested answer: {unsafe}, Another option"
+        )
+        self.assertEqual(page.locator(".auto-apply img").count(), 0)
+        for i, value in enumerate(values):
+            button = page.locator(f"#auto-answer-q{i}-suggest")
+            expect(button).to_have_attribute(
+                "aria-describedby",
+                f"auto-answer-q{i}-label auto-answer-q{i}-suggestion",
+            )
+            button.focus()
+            before = page.locator(f"#auto-answer-q{i}").bounding_box()
+            self.hold.add("/api/auto-apply/answers")
+            page.keyboard.press("Enter")
+            self.wait_held("/api/auto-apply/answers")
+            expect(button).to_be_disabled()
+            self.assertEqual(page.locator(f"#auto-answer-q{i}").bounding_box(), before)
+            self.release()
+            page.wait_for_function("() => !autoSaving.size && !loading")
+            self.assertEqual(self.sent("POST", "/api/auto-apply/answers"), {
+                "question_id": f"q{i}", "value": value,
+            })
+        page.fill("#auto-answer-q0", "My own answer")
+        page.click("#auto-answer-q0-save")
+        page.wait_for_function("() => !autoSaving.size && !loading")
+        self.assertEqual(self.sent("POST", "/api/auto-apply/answers"), {
+            "question_id": "q0", "value": "My own answer",
+        })
+        self.assertTrue(page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        ))
+
     def test_auto_apply_flow_opens_and_a_used_answer_can_be_corrected(self) -> None:
         page = self.page
         unsafe = "<img src=x onerror=boom()>"

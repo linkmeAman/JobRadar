@@ -1,0 +1,212 @@
+{
+ "work_permission": {
+  "name": "Permission to work",
+  "meaning": "may legally work in the job's country (or a named country), WITHOUT mentioning sponsorship",
+  "ask": "Are you legally authorized to work in {country}?"
+ },
+ "work_without_sponsorship": {
+  "name": "Can work without sponsorship",
+  "meaning": "can work there WITHOUT needing sponsorship (a yes means no sponsorship is needed)",
+  "ask": null
+ },
+ "needs_sponsorship": {
+  "name": "Needs visa sponsorship",
+  "meaning": "needs visa sponsorship or a work permit, now or later (a yes means it is needed)",
+  "ask": "Do you require sponsorship?"
+ },
+ "citizenship": {
+  "name": "Citizenship",
+  "meaning": "country of citizenship or nationality",
+  "ask": null
+ },
+ "notice_period": {
+  "name": "Notice period",
+  "meaning": "length of the notice period, or how soon they can join",
+  "ask": "What is your notice period?"
+ },
+ "start_date": {
+  "name": "Start date",
+  "meaning": "a date from which they can start",
+  "ask": "Earliest start date"
+ },
+ "current_salary": {
+  "name": "Current salary",
+  "meaning": "pay in the current or last job",
+  "ask": "Current CTC"
+ },
+ "expected_salary": {
+  "name": "Expected salary",
+  "meaning": "pay they want for this job",
+  "ask": "Expected CTC"
+ },
+ "worked_here_before": {
+  "name": "Worked at this company before",
+  "meaning": "was or is an employee or contractor of THIS company",
+  "ask": "Have you worked here before?"
+ },
+ "relatives_here": {
+  "name": "Relatives at this company",
+  "meaning": "has family or close relationships with people working at THIS company",
+  "ask": "Do you have relatives working here?"
+ },
+ "knows_someone_here": {
+  "name": "Knows someone at this company",
+  "meaning": "knows, or was referred by, someone at THIS company (yes or no)",
+  "ask": "Do you know anyone who works here?"
+ },
+ "applied_before": {
+  "name": "Applied to this company before",
+  "meaning": "applied to or interviewed with THIS company before",
+  "ask": "Have you applied here before?"
+ },
+ "heard_from": {
+  "name": "How you heard about the job",
+  "meaning": "where they heard about the job or company",
+  "ask": "How did you hear about this job?"
+ },
+ "privacy_notice": {
+  "name": "Privacy notice",
+  "meaning": "has read or accepts the privacy notice, or agrees to data processing for THIS application",
+  "ask": null
+ },
+ "total_years": {
+  "name": "Total years of experience",
+  "meaning": "total years of professional work",
+  "ask": "Total years of experience"
+ },
+ "relevant_years": {
+  "name": "Relevant years of experience",
+  "meaning": "years of experience relevant to this job, WITHOUT naming any skill, field or role",
+  "ask": "Relevant experience in years"
+ },
+ "skill_years": {
+  "name": "Years with a skill or field",
+  "meaning": "HOW MANY years with one named skill, tool, field or role",
+  "ask": "How many years of experience do you have with {skill}?"
+ },
+ "has_skill": {
+  "name": "Has used a skill",
+  "meaning": "YES or NO: has experience with one named skill, tool or language, with no minimum number of years",
+  "ask": null
+ },
+ "current_title": {
+  "name": "Current job title",
+  "meaning": "current or most recent job title",
+  "ask": "Current title"
+ },
+ "current_company": {
+  "name": "Current employer",
+  "meaning": "current or most recent employer",
+  "ask": "Current company"
+ },
+ "legal_name": {
+  "name": "Full legal name",
+  "meaning": "full legal name in one box",
+  "ask": "Full legal name"
+ },
+ "home_address": {
+  "name": "Home address",
+  "meaning": "full postal address",
+  "ask": "Current residence address"
+ },
+ "current_city": {
+  "name": "City you live in",
+  "meaning": "the city or place where they live now, open question",
+  "ask": "Current city"
+ },
+ "current_country": {
+  "name": "Country you live in",
+  "meaning": "the country where they live now",
+  "ask": "Country"
+ },
+ "github": {
+  "name": "GitHub link",
+  "meaning": "GitHub or GitLab profile",
+  "ask": "GitHub"
+ },
+ "linkedin": {
+  "name": "LinkedIn link",
+  "meaning": "LinkedIn profile",
+  "ask": "LinkedIn"
+ },
+ "portfolio": {
+  "name": "Portfolio or website",
+  "meaning": "personal website or portfolio",
+  "ask": "Portfolio"
+ },
+ "other_offers": {
+  "name": "Other job offers",
+  "meaning": "has other offers or is far along with other companies",
+  "ask": "Do you have any other job offers?"
+ },
+ "over_18": {
+  "name": "At least 18 years old",
+  "meaning": "is at least 18",
+  "ask": "Are you at least 18 years old?"
+ },
+ "english_level": {
+  "name": "English level",
+  "meaning": "how good their English is, or whether they are fluent",
+  "ask": null
+ },
+ "languages": {
+  "name": "Languages you speak",
+  "meaning": "which human languages they speak",
+  "ask": null
+ },
+ "relocate": {
+  "name": "Willing to relocate",
+  "meaning": "would move to the job's city, without asking about office days",
+  "ask": "Are you willing to relocate?"
+ },
+ "office_days": {
+  "name": "Office or hybrid work",
+  "meaning": "can work from the office or hybrid on given days, or commute",
+  "ask": "Are you open to hybrid work?"
+ },
+ "work_hours": {
+  "name": "Working hours or shifts",
+  "meaning": "can work given hours, shifts, time zones, weekends or on call",
+  "ask": null
+ },
+ "travel": {
+  "name": "Willing to travel",
+  "meaning": "can travel for work",
+  "ask": null
+ },
+ "education_level": {
+  "name": "Highest education",
+  "meaning": "highest degree or whether they hold a degree",
+  "ask": "Degree"
+ },
+ "college": {
+  "name": "College or university",
+  "meaning": "name of the school or university",
+  "ask": "College"
+ },
+ "graduation_year": {
+  "name": "Graduation year",
+  "meaning": "year or date of graduation",
+  "ask": "Graduation year"
+ },
+ "non_compete": {
+  "name": "Non-compete agreement",
+  "meaning": "is bound by a non-compete or other agreement that limits working here",
+  "ask": null
+ },
+ "background_check": {
+  "name": "Background check",
+  "meaning": "agrees to a background, reference or drug check",
+  "ask": null
+ },
+ "demographic": {
+  "name": "Personal background",
+  "meaning": "gender, race, disability, veteran status, pronouns, sexual orientation",
+  "ask": null
+ },
+ "none": {
+  "name": "Something else",
+  "meaning": "anything else: essays, two facts in one question, a named city or place they must live in, a minimum number of years, ratings of a skill, legal statements, follow-ups such as 'if yes, explain', messages about marketing or recording",
+  "ask": null
+ }
+}

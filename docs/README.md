@@ -25,6 +25,8 @@ overview; these documents explain the contracts behind it.
   and rate limits.
 - [Automatic applications](auto-apply.md): Greenhouse submission, saved answers,
   the on/off switch, limits, confirmation, and stop conditions.
+- [Question matcher](../tools/question_matcher/README.md): the optional small
+  local model behind answer suggestions, and how to install or retrain it.
 - [Operations](operations.md): installation, scheduling, monitoring, backup,
   recovery, and troubleshooting runbook.
 - [macOS services](macos-services.md): quick reference for restarting,

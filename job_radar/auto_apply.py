@@ -259,12 +259,12 @@ def _asked(config, job_id: str):
         return ()
 
 
-def overview(config) -> dict:
-    from . import form_answers
+def overview(config, *, suggestions=True) -> dict:
+    from . import form_answers, question_matcher
 
     problems = _problems(config)
     answers = None if problems else _load_answers(config)
-    runs, questions, register = [], {}, {}
+    runs, questions, register, contexts = [], {}, {}, {}
     current = _now()
     cutoff = current - timedelta(days=_wait_days(config))
     rows = _read_runs(
@@ -331,9 +331,39 @@ def overview(config) -> dict:
                     "kind": question.kind,
                     "options": list(question.options),
                     "jobs": 0,
+                    "suggestion": None,
                 },
             )
             item["jobs"] += 1
+            if suggestions and job_answers is not None:
+                contexts.setdefault(identity, []).append((question, job_answers, job))
+    if contexts:
+        types = question_matcher.kinds([
+            *(question.label for waiting in contexts.values()
+              for question, _, _ in waiting),
+            *(record["label"] for record in answers.saved.values()),
+        ])
+        for identity, waiting in contexts.items():
+            proposed = [
+                question_matcher.suggest(question, types, job_answers, job, answers.saved)
+                for question, job_answers, job in waiting
+            ]
+            first = proposed[0]
+            if (
+                first is not None
+                and all(
+                    item is not None and item["value"] == first["value"]
+                    for item in proposed[1:]
+                )
+                and not any(
+                    types.get(question.label, ())[:1]
+                    in {("work_permission",), ("needs_sponsorship",)}
+                    and form_answers.question_id(question, "India")
+                    == form_answers.question_id(question, "Canada")
+                    for question, _, _ in waiting
+                )
+            ):
+                questions[identity]["suggestion"] = first
     return {
         "on": _on(),
         "problems": problems,
@@ -618,8 +648,8 @@ def _due(
                    FROM seen_jobs s LEFT JOIN market_jobs m USING(job_id)
                    WHERE s.is_active=0
                )
-               SELECT COALESCE(m.company,s.company) AS company,
-                      COALESCE(m.title,s.title) AS title,d.job_id
+               SELECT COALESCE(NULLIF(trim(m.company),''),s.company) AS company,
+                      COALESCE(NULLIF(trim(m.title),''),s.title) AS title,d.job_id
                FROM decisions d LEFT JOIN market_jobs m USING(job_id)
                LEFT JOIN seen_jobs s USING(job_id)
                WHERE julianday(d.at)>=julianday(?)""",
@@ -723,18 +753,22 @@ def _due(
                 for question in questions
             ):
                 continue
-            unanswered = tuple(
-                question for question in questions
-                if form_answers.answer(question, answers, job) is None
-            )
+            unanswered = []
+            unfit = False
+            for question in questions:
+                found = form_answers.answer(question, answers, job)
+                if found is None:
+                    unanswered.append(question)
+                elif not greenhouse_form._fits(question, found.value, -1):
+                    unfit = True
             if waiting_for_answers:
-                if not unanswered:
+                if not unanswered or unfit:
                     continue
                 job["open_questions"] = {
                     form_answers.question_id(question, job["country"])
                     for question in unanswered
                 }
-            elif unanswered:
+            elif unanswered or unfit:
                 continue
         elif status is not None and not (
             status == "retry"
@@ -952,8 +986,8 @@ def _recover(config) -> None:
             "WHERE f.status='retry' AND f.attempts>=2"
         ).fetchall()
         connection.execute(
-            "UPDATE form_runs SET status='skipped',reason=?,updated_at=? "
-            "WHERE status='retry' AND attempts>=2",
+            "UPDATE form_runs SET status='skipped',reason=?,questions='[]',"
+            "updated_at=? WHERE status='retry' AND attempts>=2",
             (_RETRIES_EXHAUSTED, _now().isoformat()),
         )
         confirmed = connection.execute(
@@ -1066,13 +1100,17 @@ def _run(config) -> int:
         faulthandler.dump_traceback_later(_JOB_SECONDS, exit=True, file=sys.__stderr__)
         answers = _answers(config)
         timestamp = _now().isoformat()
-        known = {item["question_id"] for item in overview(config)["questions"]}
+        known = {
+            item["question_id"]
+            for item in overview(config, suggestions=False)["questions"]
+        }
         with closing(_connect()) as connection, connection:
             connection.execute(
                 """INSERT INTO form_runs(job_id,system,form_url,status,attempts,
                                          created_at,updated_at)
                    VALUES(?,'greenhouse',?,'filling',1,?,?)
                    ON CONFLICT(job_id) DO UPDATE SET status='filling',reason='',
+                     questions='[]',
                      attempts=CASE WHEN form_runs.status='skipped' THEN 1
                        ELSE form_runs.attempts+1 END,updated_at=excluded.updated_at""",
                 (job_id, job["form_url"], timestamp, timestamp),
@@ -1314,9 +1352,13 @@ def _mail_codes_work(config) -> str:
 
 def check(config) -> list[tuple[bool, str]]:
     """Read-only health report without personal answers: (is fine, sentence)."""
+    from . import question_matcher
     from .main import worker_heartbeat_path
 
     report = [(True, f"Switch is {'on' if _on() else 'off'}")]
+    report.append((True, "Question suggestions: " + (
+        "ready" if question_matcher.installed() else "not installed"
+    )))
     problems = _problems(config)
     report += [(False, problem) for problem in problems] or [
         (True, "Answers file is complete")

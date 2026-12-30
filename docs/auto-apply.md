@@ -1,8 +1,8 @@
 # Automatic applications (Greenhouse first)
 
 Job Radar can apply without the owner present. This replaces the old policy
-that the owner always presses Submit. It uses rules and saved answers, with no
-AI model, and starts switched off. Manual preparation and **I applied** remain
+that the owner always presses Submit. It uses rules and saved answers and
+starts switched off. Manual preparation and **I applied** remain
 available for jobs you send yourself.
 
 ## Set up and control
@@ -56,6 +56,23 @@ Missing history tables or a missing database add nothing; they do not fill an
 unknown answer. The overview excludes a job's own history when resolving its
 previous-application answer, so its first application does not count itself.
 
+### Question suggestions
+
+When the optional local [question matcher](../tools/question_matcher/README.md) is
+installed (one command: `bash tools/question_matcher/setup.sh`), the dashboard can show
+**Looks like** and a suggested answer above an unanswered question. The model
+only classifies question labels; fixed rules produce the value from checked
+answers, or reuse an unambiguous answer you already saved. It never receives
+answers or writes them. Review the value and choose **Yes, use this** to save it
+for that exact question, or enter another answer in the normal field. A
+suggestion cannot fill a form until you save it. Work permission answers remain
+specific to the job's country.
+
+Suggestions are hidden when waiting jobs would need different values, a
+question is blocked, or the matcher is unavailable or fails. Only the dashboard
+starts the matcher; the worker and Telegram do not. Its timeout is 20 seconds,
+and failures pause attempts for ten minutes.
+
 ### Health check
 
 ```bash
@@ -63,8 +80,11 @@ previous-application answer, so its first application does not count itself.
 ```
 
 It prints one line per check (switch, answers, resume, Chrome, mailbox, worker, last 7
-days, stuck or uncertain jobs) and exits with 1 when something needs attention. It
-changes nothing, applies to nothing and prints no personal answers. It works on its
+days, stuck or uncertain jobs) and exits with 1 when something needs attention. The
+optional matcher reports `Question suggestions: ready` or
+`Question suggestions: not installed`; this checks files only, and either state
+is fine. It changes nothing, applies to nothing and prints no personal answers.
+It works on its
 own; a person or any other tool can read the output.
 
 ## What is sent and kept
@@ -162,10 +182,14 @@ and Chrome profile paths.
 
 `auto_apply.overview(config)` returns `on`, plain-English `problems`, `runs`
 (`job_id`, `title`, `company`, `status`, `reason`, `updated_at`, `sent` label/value
-pairs), `questions` (`question_id`, `label`, `kind`, `options`, `jobs`), and
-`answers`: every other question the forms asked, with the `value` the tool would
+pairs), `questions` (`question_id`, `label`, `kind`, `options`, `jobs`,
+`suggestion`), and `answers`: every other question the forms asked, with the
+`value` the tool would
 enter now (`null` when it is left empty). The questions come from
 `questions.json` beside the sent answers, so all of them can be corrected.
+Each `suggestion` is `null` or `{"type": "<type name>", "value": ...}`; its
+value is a valid answer for the question. `overview(config, suggestions=False)`
+returns question IDs and the other overview data without starting the matcher.
 `flow(config)` returns `days` and `steps`: for each step from found to sent, how
 many recent jobs reached it, and the ones that `stopped` before it by reason.
 It uses the same `_due` selection as the worker.

@@ -2306,3 +2306,71 @@ def test_bare_privacy_is_only_a_box_without_a_link(details, label, kind, options
         forms.Question("id", label, kind, True, options), forms.Answers(details, {}), JOB
     )
     assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize("kind", ["select", "multiselect"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("A$60000-100000", "A$100000-150000"),
+        ("A$ 60000 - 100000", "A$ 100000 - 150000"),
+        ("A$60000 - A$100000", "A$100000 - A$150000"),
+    ],
+)
+def test_salary_options_reject_aud_dollar_symbol_for_usd(details, kind, options):
+    answers = forms.Answers({**details, "expected_usd": 80000}, {})
+    question = forms.Question(
+        "id", "Expected annual salary in USD", kind, True, options
+    )
+    assert forms.answer(question, answers, {**JOB, "country": "United States"}) is None
+
+
+@pytest.mark.parametrize(
+    "saved,company,asked,expected",
+    [
+        (["CoreWeave APAC"], "CoreWeave APAC", "CoreWeave India", None),
+        (["CoreWeave India"], "CoreWeave APAC", "CoreWeave", None),
+        (["CoreWeave"], "CoreWeave APAC", "CoreWeave", "Yes"),
+    ],
+)
+def test_group_employer_keeps_regional_entity_check(
+    details, saved, company, asked, expected
+):
+    label = f"Have you previously been employed by {asked} or a {asked} group company?"
+    answers = forms.Answers({**details, "past_employers": saved}, {})
+    question = forms.Question("id", label, "select", True, YES_NO)
+    result = forms.answer(question, answers, {**JOB, "company": company})
+    assert (result.value if result else None) == expected
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Are you willing to relocate to Bengaluru, no remote?",
+        "Are you willing to relocate to Bengaluru, no sponsorship?",
+        "Are you willing to relocate to Bengaluru, no assistance?",
+    ],
+)
+def test_relocate_no_rejects_no_condition_tail(details, label):
+    answers = forms.Answers({**details, "relocate": False}, {})
+    question = forms.Question("id", label, "select", True, YES_NO)
+    assert forms.answer(question, answers, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "entity,expected",
+    [
+        ("Other Co", None),
+        ("any third party", None),
+        ("Example Labs", True),
+    ],
+)
+def test_data_processing_consent_with_url_checks_employer(details, entity, expected):
+    label = (
+        f"I hereby freely give {entity} consent to use and process my personal data "
+        "relating to my job application. https://otherco.example/privacy"
+    )
+    answers = forms.Answers({**details, "accept_privacy_notice": True}, {})
+    question = forms.Question("id", label, "checkbox", True)
+    result = forms.answer(question, answers, JOB)
+    assert (result.value if result else None) == expected

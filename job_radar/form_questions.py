@@ -119,6 +119,7 @@ def required_questions(url: str) -> tuple[Question, ...] | None:
             if not voluntary and len(fields) == 1
             and (field := fields[0]).required
             and field.kind in {"text", "textarea", "select", "multiselect"}
+            and (field.kind not in {"select", "multiselect"} or bool(field.options))
             and field not in location
             and not re.search(r"\b(location|city)\b", field.label, re.I)
             and not re.fullmatch(

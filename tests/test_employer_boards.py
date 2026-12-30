@@ -1006,3 +1006,20 @@ def test_shipped_directory_is_valid_unique_and_excludes_shipped_boards():
         pairs.append((provider, slug))
     assert len(pairs) == len(set(pairs))
     assert not set(pairs) & {(provider, slug) for provider, slug, _name in shipped}
+
+
+def test_known_boards_strip_provider_and_slug_whitespace():
+    add_employer("acme")
+    session = RoutingSession()
+    employer_boards.scrape(
+        {
+            "ats_companies": [
+                {"provider": " greenhouse ", "slug": " acme ", "name": "Acme"}
+            ]
+        },
+        session,
+        10,
+    )
+    called_urls = [url for url, _ in session.calls]
+    assert GREENHOUSE + "acme" not in called_urls
+    assert len(called_urls) == 2

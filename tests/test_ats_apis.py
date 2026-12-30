@@ -326,3 +326,102 @@ class AtsApisTests(unittest.TestCase):
         for provider, slug, _name in boards:
             self.assertIn(provider, ats_apis.FETCHERS)
             self.assertEqual(ats_apis.validate_slug(slug), slug)
+
+    def test_repeated_rate_limits_read_every_board_without_starving_middle(
+        self,
+    ) -> None:
+        read: set[str] = set()
+
+        class LimitedSession:
+            def __init__(self) -> None:
+                self.count = 0
+
+            def get(self, url: str, **_kwargs):
+                slug = url.split("/")[-2]
+                self.count += 1
+                if self.count > 2:
+                    refused = requests.Response()
+                    refused.status_code = 429
+                    return refused
+                read.add(slug)
+                return FakeResponse(payload={"jobs": []})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+        ), patch.object(ats_apis, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.map = map
+            boards = Path(directory) / "boards.json"
+            boards.write_text(
+                json.dumps([["greenhouse", slug, slug] for slug in "fedcba"]),
+                encoding="utf-8",
+            )
+            with patch.object(ats_apis, "BOARDS_PATH", boards):
+                scrape_state.set_runtime_value("other", "1")
+                for _ in range(3):
+                    ats_apis.scrape({}, LimitedSession(), 10)
+                    ats_apis.commit_etags()
+
+        self.assertEqual(read, set("abcdef"))
+
+    def test_commit_etags_clears_stored_etags_when_all_boards_are_unfinished(
+        self,
+    ) -> None:
+        board_url = "https://boards-api.greenhouse.io/v1/boards/acme/jobs"
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+        ), patch.object(ats_apis, "_etags", {board_url: "v2"}):
+            scrape_state.set_runtime_value(
+                ats_apis.ETAG_KEY, json.dumps({board_url: "v1"})
+            )
+            ats_apis.commit_etags([f"{board_url}/1"])
+            self.assertEqual(ats_apis._etags, {})
+            self.assertEqual(scrape_state.get_runtime_value(ats_apis.ETAG_KEY), "{}")
+
+    def test_scrape_strips_provider_and_slug_before_deduplicating(self) -> None:
+        urls: list[str] = []
+
+        class CaptureSession:
+            def get(self, url: str, **_kwargs) -> FakeResponse:
+                urls.append(url)
+                return FakeResponse(payload={"jobs": []})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scrape_state, "DATABASE_PATH", Path(directory) / "jobs.db"
+        ):
+            boards = Path(directory) / "boards.json"
+            boards.write_text('[["greenhouse", "acme", "Acme"]]', encoding="utf-8")
+            with patch.object(ats_apis, "BOARDS_PATH", boards):
+                result = ats_apis.scrape(
+                    {
+                        "ats_companies": [
+                            {
+                                "provider": " greenhouse ",
+                                "slug": " acme ",
+                                "name": "Acme",
+                            }
+                        ]
+                    },
+                    CaptureSession(),
+                    10,
+                )
+
+        self.assertEqual(len(urls), 1)
+        self.assertEqual(result.attrs["checked"], 1)
+
+    def test_get_board_does_not_store_etag_for_unexpected_json_shape(self) -> None:
+        session = RoutingSession(
+            {
+                "api.lever.co": FakeResponse(
+                    payload={"error": "rate limit"}, headers={"ETag": "bad1"}
+                ),
+                "boards-api.greenhouse.io": FakeResponse(
+                    payload=[1], headers={"ETag": "bad2"}
+                ),
+            }
+        )
+        with patch.object(ats_apis, "_etags", {}):
+            self.assertEqual(ats_apis.fetch_lever("acme", session, timeout=10), [])
+            self.assertEqual(ats_apis._etags, {})
+            with self.assertRaises(AttributeError):
+                ats_apis.fetch_greenhouse("acme", session, timeout=10)
+            self.assertEqual(ats_apis._etags, {})

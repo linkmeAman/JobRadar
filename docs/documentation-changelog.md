@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Question suggestions
+
+- Added the [question matcher guide](../tools/question_matcher/README.md):
+  what the small local model does, setup, removal, results and retraining.
+- Documented [suggestions](auto-apply.md#question-suggestions) and the
+  `suggestion` field in the [web API](web-api.md).
+
 ## 2026-12-30 - Public employer board directory
 
 - Documented the [employer board directory sweep](sources.md#employer-boards),
