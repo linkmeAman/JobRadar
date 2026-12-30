@@ -16,13 +16,14 @@ current_company:
 current_title:
 current_start: # YYYY-MM-DD
 total_years:
+relevant_years: # Optional years in your own kind of role; months round down.
 # "How soon can you join" (text) uses these days, unless you are already serving notice.
 notice_period_days: # Bands need units; exact weeks only; months need a saved answer.
 shorten_notice: # yes or no
 # Optional yes or no; never inferred. Explicit no permits today + notice days.
 serving_notice_period:
 last_working_day: # YYYY-MM-DD; start date is the next day, overriding notice days.
-current_ctc: # INR per year, a number (not lakhs); unqualified salary is unknown.
+current_ctc: # INR per year, a number (not lakhs); bare India text states units.
 share_current_ctc: # yes or no; no prevents sharing even saved salary answers.
 expected_ctc: # INR per year, a number (not lakhs); unlabelled small bands are unknown.
 expected_usd: # USD per year, a number; conflicting option currencies are unknown.
@@ -31,6 +32,8 @@ work_authorized_countries: [] # Countries needing no sponsorship, now or later.
 accepted_cities: [] # City aliases match; Delhi/NCR is not the same as Delhi.
 relocate: # yes or no; yes also requires the job city to be in accepted_cities.
 over_18: # Required yes or no; age eligibility is never inferred.
+other_offers: # Optional yes or no; blank means unknown.
+military_service: # Optional yes or no; separate from voluntary veteran status.
 office_days: # Maximum days per week, 0 to 7.
 degree:
 college:
