@@ -208,6 +208,27 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual(smartrecruiters.call_count, 1)
         self.assertEqual(greenhouse.call_count, 1)
 
+    def test_bad_detail_answers_and_missing_links_do_not_stop_the_run(self) -> None:
+        base = {"site": "ats:smartrecruiters", "description": None,
+                "exclusion_reason": None, "job_url": "https://example.test/job"}
+        frame = pd.DataFrame([
+            {**base, "title": "Backend Engineer", "match_score": 9, "detail_url": None},
+            {**base, "title": "API Engineer", "match_score": 8, "detail_url": "https://x.test/1"},
+        ])
+        for payload in ([], {"jobAd": "bad"}, {"jobAd": {"sections": []}}):
+            session = Mock()
+            session.get.return_value = Mock(json=Mock(return_value=payload))
+            with patch.object(enrich.requests, "Session", return_value=session):
+                jobs = enrich.add_descriptions(frame)
+            self.assertIsNone(jobs.iloc[1]["description"])
+        with patch.object(
+            enrich, "_smartrecruiters", return_value=("Python services. " * 9, None)
+        ) as read:
+            jobs = enrich.add_descriptions(frame)
+        read.assert_called_once()
+        self.assertIsNone(jobs.iloc[0]["description"])
+        self.assertIn("Python", jobs.iloc[1]["description"])
+
 
 DESCRIPTION = "Python and FastAPI services for an invented lender. " * 4
 OPTIONS = main._matching_options(

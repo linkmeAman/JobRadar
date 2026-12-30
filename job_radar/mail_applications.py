@@ -171,12 +171,17 @@ def _progress(connection: sqlite3.Connection, event: dict[str, Any]) -> Decision
     """Find the one recorded application a rejection or interview is about."""
     rows = connection.execute(
         """SELECT a.job_id, a.status, a.applied_at, s.title, s.company
-           FROM applications a JOIN seen_jobs s ON s.job_id = a.job_id"""
+           FROM applications a JOIN seen_jobs s ON s.job_id = a.job_id
+           WHERE a.status != 'planned'"""
     ).fetchall()
+    stated = dedupe.normalize_company(event["company"])
     linked = {row["job_id"] for row in _linked(connection, event["links"])}
-    hits = [row for row in rows if row["job_id"] in linked]
+    hits = [
+        row for row in rows
+        if row["job_id"] in linked
+        and (not stated or dedupe.normalize_company(row["company"]) == stated)
+    ]
     if not hits:
-        stated = dedupe.normalize_company(event["company"])
         for row in rows:
             name = dedupe.normalize_company(row["company"])
             if name and (

@@ -351,6 +351,8 @@ def fetch_smartrecruiters(
             if not isinstance(total, int) or offset >= total:
                 break
     except Exception as exc:
+        # No job of this company is kept, so the next run must read page 1 again.
+        _etags.pop(url, None)
         raise RuntimeError(
             f"SmartRecruiters fetch failed for slug={normalized_slug}: {exc}"
         ) from exc

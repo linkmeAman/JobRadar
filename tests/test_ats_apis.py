@@ -517,6 +517,21 @@ class AtsApisTests(unittest.TestCase):
             self.assertEqual(ats_apis._etags, {})
             self.assertEqual(scrape_state.get_runtime_value(ats_apis.ETAG_KEY), "{}")
 
+    def test_failed_later_page_forgets_the_version_of_the_first(self) -> None:
+        board = "https://api.smartrecruiters.com/v1/companies/acme/postings"
+        first = FakeResponse(
+            payload={"offset": 0, "limit": 1, "totalFound": 2, "content": [{"id": "1"}]},
+            headers={"ETag": "v2"},
+        )
+        session = RoutingSession({})
+        session.get = lambda url, **_: (
+            FakeResponse(status_code=500) if "offset" in url else first
+        )
+        with patch.object(ats_apis, "_etags", {board: "v1"}):
+            with self.assertRaises(RuntimeError):
+                ats_apis.fetch_smartrecruiters("acme", session, timeout=10)
+            self.assertEqual(ats_apis._etags, {})
+
     def test_unfinished_job_on_a_later_page_reads_every_page_again(self) -> None:
         board = "https://api.smartrecruiters.com/v1/companies/acme/postings"
         versions = {board: "v1", f"{board}?offset=100": "v1", f"{board}x": "v1"}

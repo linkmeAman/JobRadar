@@ -176,7 +176,7 @@ def _fetch(
             text, _ = _smartrecruiters(session, url)
         else:
             text, _ = _greenhouse(session, url)
-    except (requests.RequestException, ValueError) as exc:
+    except (requests.RequestException, ValueError, AttributeError) as exc:
         logger.warning("description_failed site=%s error=%s", site, exc)
         response = getattr(exc, "response", None)
         status = getattr(response, "status_code", None)
@@ -242,6 +242,8 @@ def add_descriptions(
         ):
             continue
         url = row.get("job_url" if site == "linkedin" else "detail_url")
+        if site != "linkedin" and not (isinstance(url, str) and url):
+            continue
         text, applicants = _fetch(
             session, job_id, site, str(url), budget, persist_state
         )

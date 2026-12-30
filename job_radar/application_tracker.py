@@ -302,7 +302,11 @@ def update_details(
                     (job_id, event_type, note, occurred_at)
                 VALUES (?, 'details_updated', ?, ?)
                 """,
-                (job_id, notes, datetime.now(timezone.utc).isoformat()),
+                (
+                    job_id,
+                    None if notes is _UNSET else notes,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
             )
             status = connection.execute(
                 "SELECT status FROM applications WHERE job_id = ?", (job_id,)
@@ -675,8 +679,8 @@ def process_telegram_commands() -> int:
         text = message.get("text")
         if chat_id == configured_chat_id and isinstance(text, str):
             reply = _command_reply(text)
-            _record_update(update_id)
             if reply is not None:
+                _record_update(update_id)
                 notifier.send_text(reply)
                 processed += 1
         if chat_id == configured_chat_id and _is_job_message(message):
