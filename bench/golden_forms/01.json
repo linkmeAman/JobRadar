@@ -1,0 +1,97 @@
+{
+  "options": {
+    "question_35605654003": [
+      "Basic – I can enter data and do simple formatting",
+      "Intermediate – I know basic formulas like SUM and AVERAGE",
+      "Advanced – I regularly use VLOOKUP, SUMIF, Pivot Tables, and conditional formatting",
+      "Expert – I also use macros, array formulas, and complex data analysis (Ideal)"
+    ],
+    "question_35605655003": [
+      "I have theoretical knowledge but no practical experience",
+      "I have done it occasionally with supervision",
+      "I can independently prepare journal entries and maintain ledgers accurately",
+      "I have extensive experience including month-end adjustments, accruals, and reconciliations"
+    ],
+    "question_35605656003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605406003": [
+      "Immediate Joiner",
+      "15 days",
+      "30 days",
+      "45 days",
+      "60 days",
+      "90 days",
+      "90+ days"
+    ],
+    "question_35605410003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605411003": [
+      "Company Website",
+      "LinkedIn",
+      "Indeed",
+      "BuiltIn",
+      "Referred by current employee"
+    ],
+    "question_35605412003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605413003": [
+      "Yes",
+      "No"
+    ],
+    "question_35605416003": [
+      "United States",
+      "Hyderabad, Telangana, India",
+      "Any other locations in India"
+    ],
+    "question_35605417003": [
+      "Yes",
+      "No"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_35605406003",
+    "question_35605407003",
+    "question_35605410003",
+    "question_35605411003",
+    "question_35605412003",
+    "question_35605413003",
+    "question_35605414003",
+    "question_35605415003",
+    "question_35605416003",
+    "question_35605417003",
+    "question_35605418003",
+    "question_35605651003",
+    "question_35605652003",
+    "question_35605653003",
+    "question_35605654003",
+    "question_35605655003",
+    "question_35605656003",
+    "question_35605657003",
+    "resume"
+  ]
+}

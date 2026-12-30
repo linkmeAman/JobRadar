@@ -1,0 +1,159 @@
+{
+  "options": {
+    "question_69650149": [
+      "A personal contact at Acme/Acme told me about the opportunity",
+      "A personal contact at Acme told me about the opportunity",
+      "Academic Contact (professor recommendation, classmate, etc.)",
+      "Agency Recruiter Outreach",
+      "Acme's Internal Job Board (Grow)",
+      "Glassdoor",
+      "Handshake",
+      "Indeed",
+      "LinkedIn",
+      "Media (blog post, news article, etc.)",
+      "Social Media (Facebook, Twitter, etc.)",
+      "University Event (info session, tech talk, luncheon, etc.)",
+      "University Job Board",
+      "Acme Careers Page",
+      "Acme Industry Event (conference, career fair, etc.)",
+      "Acme Recruiter Outreach",
+      "Acme Advertising",
+      "Word of Mouth",
+      "Other"
+    ],
+    "question_69650150": [
+      "Yes",
+      "No",
+      "Unknown"
+    ],
+    "question_69650151": [
+      "CPT",
+      "OPT",
+      "TN (Applicable for citizens of Canada or Mexico)",
+      "J-1",
+      "Other",
+      "I don't know",
+      "Not applicable"
+    ],
+    "question_69650152": [
+      "Yes",
+      "No",
+      "I'm not sure"
+    ],
+    "question_69650153": [
+      "Current Acme Employee or Intern",
+      "Former Acme Employee or Intern",
+      "Current or Former member of Acme extended workforce",
+      "Never worked at Acme"
+    ],
+    "question_69650155": [
+      "I acknowledge that I have read and understood the terms of the Acme Applicant and Candidate Privacy Policy."
+    ],
+    "question_69650157": [
+      "I acknowledge the above policies"
+    ],
+    "75902": [
+      "Male",
+      "Female",
+      "Non-Binary",
+      "I don't wish to answer"
+    ],
+    "75903": [
+      "American Indian or Alaska Native",
+      "Asian",
+      "Black or African American",
+      "Hispanic or Latino",
+      "Middle Eastern or North African",
+      "Native Hawaiian or Other Pacific Islander",
+      "White (Not of Hispanic Origin)",
+      "I don't wish to answer"
+    ],
+    "75904": [
+      "Yes, I am a veteran or active member",
+      "No, I am not a veteran or active member",
+      "I don't wish to answer"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ],
+    "school--0": [
+      "Example University",
+      "National Institute of Technology",
+      "Indian Institute of Technology"
+    ],
+    "degree--0": [
+      "Bachelor's Degree",
+      "Master's Degree",
+      "Doctor of Philosophy (Ph.D.)"
+    ],
+    "discipline--0": [
+      "Computer Science",
+      "Software Engineering",
+      "Mathematics"
+    ],
+    "start-month--0": [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December"
+    ],
+    "end-month--0": [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December"
+    ]
+  },
+  "required": [
+    "75902",
+    "75903",
+    "75904",
+    "candidate-location",
+    "country",
+    "degree--0",
+    "discipline--0",
+    "email",
+    "end-month--0",
+    "end-year--0",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_69650150",
+    "question_69650151",
+    "question_69650152",
+    "question_69650153",
+    "question_69650155",
+    "question_69650156",
+    "question_69650157",
+    "resume",
+    "school--0",
+    "start-month--0",
+    "start-year--0"
+  ]
+}

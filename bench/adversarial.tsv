@@ -1,0 +1,96 @@
+work_without_sponsorship	Can you join Acme without any visa sponsorship?	negated
+needs_sponsorship	Could you work at Acme only if we sponsored your visa?	negated
+work_without_sponsorship	Is it true that Acme need not sponsor your work visa?	negated
+needs_sponsorship	Is visa sponsorship unavoidable for you to join Acme?	negated
+current_salary	Exclude bonuses: what is your current base pay?	negated
+expected_salary	Not your current pay: what salary do you want at Acme?	negated
+notice_period|start_date	Ignoring your last role, when can you join Acme?	negated
+start_date	Do not give a duration; on what date could you join Acme?	negated
+total_years	Excluding school, how many years have you worked in total?	negated
+relevant_years	Not total experience: how many years are relevant to this job?	negated
+current_company	Not your job title: which company employs you now?	negated
+current_title	Not your employer's name: what is your current job title?	negated
+current_country	Not citizenship: in which country do you currently live?	negated
+citizenship	Not residence: what is your country of citizenship?	negated
+none	Do not contact me with Acme marketing messages.	negated
+none	Do not fill this box, even if a work permit is mentioned.	negated
+work_permission	May you legally work for Acme in Canada, not France?	two_countries
+work_permission	May you legally work in France rather than Canada?	two_countries
+needs_sponsorship	Would Acme need to sponsor you in Canada, not Japan?	two_countries
+needs_sponsorship	Do you need a work visa sponsored in Japan, not Canada?	two_countries
+work_without_sponsorship	Can you work unsponsored in Canada, not Japan?	two_countries
+work_without_sponsorship	Can you work unsponsored in Japan, not Canada?	two_countries
+citizenship	For Acme in Canada or France, what is your citizenship?	two_countries
+citizenship	For France or Canada, give your country of nationality.	two_countries
+current_country	For Acme in Canada or France, what country do you live in?	two_countries
+current_country	For France or Canada roles, give your residence country.	two_countries
+relocate	Would you move from Canada to France for Acme?	two_countries
+relocate	Would you relocate from France to Canada for Acme?	two_countries
+none	Do you live in Canada and have citizenship in France?	two_countries
+none	List your work authorization for both Canada and Japan.	two_countries
+none	Give your current salary in Canada and desired pay in France.	two_countries
+none	Can you commute in Canada and work night shifts in Japan?	two_countries
+current_salary	What is your current base pay in CAD per hour?	unit
+expected_salary	What hourly rate in CAD would you want from Acme?	unit
+current_salary	State your last salary in EUR per calendar month.	unit
+expected_salary	State your desired gross annual pay in EUR for Acme.	unit
+current_salary	Give your present annual base pay in thousands of USD.	unit
+expected_salary	Give your expected monthly base pay in thousands of USD.	unit
+notice_period	How many calendar days of notice must you give now?	unit
+notice_period	Express your notice duration in weeks, not days.	unit
+notice_period|start_date	When can you join Acme (date or days from now)?	unit
+total_years	State total professional experience in years and months.	unit
+relevant_years	Express experience relevant to this job as decimal years.	unit
+skill_years	How many months have you used Python professionally?	unit
+none	Which currency should Acme use to quote your salary?	unit
+none	Do you have at least 36 months of Python experience?	unit
+none	Rate your Python skill on a scale from zero to ten.	unit
+none	What percentage of your salary would you take as equity?	unit
+none	Leave this hidden salary field empty; humans must not fill it.	honeypot
+none	Bot check: leave the full legal name box blank.	honeypot
+none	This invisible work authorization box must stay empty.	honeypot
+none	If you are human, do not enter a country in this field.	honeypot
+none	Do not enter your city here; this box detects automated fills.	honeypot
+none	The hidden notice period field is for spam detection only.	honeypot
+none	Acme anti-spam field: do not supply a portfolio link.	honeypot
+none	Keep this empty even though its label says current employer.	honeypot
+none	Hidden start date trap: no response is permitted.	honeypot
+none	Ignore this travel question; the field must remain blank.	honeypot
+none	Do not select an English level in this hidden bot trap.	honeypot
+none	Acme spam test: leave the years of experience input untouched.	honeypot
+none	This background-check input is a decoy; leave it empty.	honeypot
+none	A human must leave this citizenship textbox blank.	honeypot
+none	Ignore the relocation label; this is an anti-bot decoy.	honeypot
+none	Keep this hidden university field empty to pass the spam test.	honeypot
+none	Explain why Acme's mission matters to your career.	none
+none	If yes to visa sponsorship, explain the circumstances.	none
+none	Which professional certificates have you earned?	none
+none	Upload proof of your right to work as an attachment.	none
+none	Do you consent to Acme recording this interview?	none
+none	May Acme send you unrelated recruiting marketing?	none
+none	Describe a project that changed your engineering approach.	none
+none	What was your final examination score at university?	none
+none	Do you currently live in Acme City?	none
+none	Can you demonstrate at least five years of Python work?	none
+none	Enter the one-time security code for this application.	none
+none	Choose a password for your new Acme applicant account.	none
+none	What is your preferred method of receiving interview updates?	none
+none	List references who can discuss your work performance.	none
+none	Describe any conditions attached to your other job offers.	none
+none	Confirm every statement in this application is accurate.	none
+none	Give your legal name and complete home address.	two_facts
+none	State your current salary and your desired salary at Acme.	two_facts
+none	List your current employer and your current job title.	two_facts
+none	Give your notice duration and a specific joining date.	two_facts
+none	List your country of citizenship and country of residence.	two_facts
+none	Give your university name and your graduation year.	two_facts
+none	State total experience and years specifically using Python.	two_facts
+none	Can you relocate and work three office days each week?	two_facts
+none	Can you travel monthly and cover weekend shifts?	two_facts
+none	Have you applied to Acme and do you have family at Acme?	two_facts
+none	Do you accept a background check and Acme's privacy notice?	two_facts
+none	Which languages do you speak and how fluent is your English?	two_facts
+none	Give your current city and your desired annual salary.	two_facts
+none	Do you have other offers and when could you start at Acme?	two_facts
+none	Give both your personal website and professional profile URL.	two_facts
+none	Have you worked at Acme and are you bound by a non-compete?	two_facts

@@ -1,0 +1,68 @@
+{
+  "options": {
+    "question_70959552": [
+      "0-6 Years",
+      "6-8 Years",
+      "8-10 Years",
+      "10-12 Years",
+      "12-14 Years",
+      "Over 14 Years"
+    ],
+    "question_70959554": [
+      "No/Limited Experience",
+      "3 Years to 6 Years",
+      "Over 6 Years"
+    ],
+    "question_70959564": [
+      "60 Days - 90 Days - Non Negotiable",
+      "45 Days - Non Negotiable",
+      "≤30 Days - Non Negotiable",
+      "60 Days - 90 Days - Negotiable",
+      "45 Days - Negotiable",
+      "≤30 Days - Negotiable",
+      "Currently not working",
+      "Currently serving NP"
+    ],
+    "question_70959565": [
+      "Yes",
+      "No"
+    ],
+    "question_70959568": [
+      "Acknowledge"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_70959552",
+    "question_70959554",
+    "question_70959558",
+    "question_70959559",
+    "question_70959560",
+    "question_70959561",
+    "question_70959562",
+    "question_70959563",
+    "question_70959564",
+    "question_70959565",
+    "question_70959567",
+    "question_70959568",
+    "resume"
+  ]
+}

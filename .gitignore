@@ -26,6 +26,7 @@ resumes/
 
 # ── Generated outputs (resume renders, packets) ───────────────────────────────
 output/
+bench/reports/latest-*.json
 
 # ── Render scratch space (resume previews; never commit) ────────────────────
 tmp/

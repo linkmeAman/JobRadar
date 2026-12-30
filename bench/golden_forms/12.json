@@ -1,0 +1,25 @@
+{
+  "options": {
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone"
+  ]
+}

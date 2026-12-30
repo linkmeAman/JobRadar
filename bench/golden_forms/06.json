@@ -1,0 +1,87 @@
+{
+  "options": {
+    "question_70110848": [
+      "Yes",
+      "No"
+    ],
+    "question_70110849": [
+      "Yes",
+      "No"
+    ],
+    "question_70110850": [
+      "He/Him",
+      "She/Her",
+      "They/Them",
+      "Prefer not to answer"
+    ],
+    "question_70110852": [
+      "Yes",
+      "No"
+    ],
+    "question_70110855": [
+      "I understand and provide consent.",
+      "I do not consent to a recorded interview."
+    ],
+    "question_71709843": [
+      "I understand and provide consent.",
+      "I do not consent to this type of AI use."
+    ],
+    "question_70113260": [
+      "Yes",
+      "No"
+    ],
+    "question_70195786": [
+      "Yes",
+      "No"
+    ],
+    "question_70236306": [
+      "Yes",
+      "No"
+    ],
+    "veteran_status": [
+      "I don't wish to answer",
+      "I identify as one or more of the classifications of a protected veteran",
+      "I am not a protected veteran"
+    ],
+    "gender": [
+      "Decline To Self Identify",
+      "Female",
+      "Male"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ],
+    "hispanic_ethnicity": [
+      "Yes",
+      "No",
+      "Decline To Self Identify"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_70110848",
+    "question_70110849",
+    "question_70110852",
+    "question_70110853",
+    "question_70110855",
+    "question_70113260",
+    "question_70236306",
+    "question_71709843",
+    "resume"
+  ]
+}

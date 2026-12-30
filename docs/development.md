@@ -90,6 +90,13 @@ Matching changes can alter every downstream notification. Tests should cover:
 Use `--dry-run` to inspect real decisions before a normal run. Do not test a
 scoring change by lowering the production threshold first.
 
+## Measuring a change to forms or suggestions
+
+Run `make bench` before and after a change to `greenhouse_form.py`,
+`form_answers.py` or the question model, then `bench/compare.py` on the two
+reports. It works offline and takes about 90 seconds. What it measures and when a
+change may go in: [bench/README.md](../bench/README.md).
+
 ## Changing the database
 
 The executable migration source is `job_radar/storage.py`; files under

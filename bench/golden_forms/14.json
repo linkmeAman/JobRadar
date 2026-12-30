@@ -1,0 +1,100 @@
+{
+  "options": {
+    "question_5742658009": [
+      "Yes",
+      "No"
+    ],
+    "question_5742661009": [
+      "Yes",
+      "No"
+    ],
+    "question_5742662009": [
+      "Yes",
+      "No"
+    ],
+    "veteran_status": [
+      "I don't wish to answer",
+      "I identify as one or more of the classifications of a protected veteran",
+      "I am not a protected veteran"
+    ],
+    "gender": [
+      "Decline To Self Identify",
+      "Female",
+      "Male"
+    ],
+    "4005211009": [
+      "Man",
+      "Non-binary",
+      "Woman",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005212009": [
+      "Black or of African descent",
+      "East Asian",
+      "Hispanic, Latinx or of Spanish Origin",
+      "Indigenous, American Indian or Alaska Native",
+      "Middle Eastern or North African",
+      "Native Hawaiian or Pacific Islander",
+      "South Asian",
+      "Southeast Asian",
+      "White or European",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005213009": [
+      "Asexual",
+      "Bisexual and/or pansexual",
+      "Gay",
+      "Heterosexual",
+      "Lesbian",
+      "Queer",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005214009": [
+      "Yes",
+      "No",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005215009": [
+      "Yes",
+      "No",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "4005216009": [
+      "Yes, I am a veteran or active member",
+      "No, I am not a veteran or active member",
+      "I prefer to self-describe",
+      "I don't wish to answer"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "hispanic_ethnicity": [
+      "Yes",
+      "No",
+      "Decline To Self Identify"
+    ]
+  },
+  "required": [
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_5742657009",
+    "question_5742658009",
+    "question_5742659009",
+    "question_5742660009",
+    "question_5742661009",
+    "question_5742662009",
+    "resume"
+  ]
+}

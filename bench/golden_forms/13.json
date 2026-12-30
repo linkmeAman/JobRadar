@@ -1,0 +1,64 @@
+{
+  "options": {
+    "question_32409891003": [
+      "Yes",
+      "No"
+    ],
+    "question_32409892003": [
+      "Yes",
+      "No"
+    ],
+    "question_32409893003": [
+      "I acknowledge"
+    ],
+    "question_32409894003": [
+      "I acknowledge"
+    ],
+    "question_32409895003": [
+      "Yes",
+      "No"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ],
+    "school--0": [
+      "Example University",
+      "National Institute of Technology",
+      "Indian Institute of Technology"
+    ],
+    "degree--0": [
+      "Bachelor's Degree",
+      "Master's Degree",
+      "Doctor of Philosophy (Ph.D.)"
+    ],
+    "discipline--0": [
+      "Computer Science",
+      "Software Engineering",
+      "Mathematics"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_32409891003",
+    "question_32409892003",
+    "question_32409893003",
+    "question_32409894003",
+    "question_32409895003",
+    "resume"
+  ]
+}

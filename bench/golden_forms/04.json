@@ -1,0 +1,100 @@
+{
+  "options": {
+    "question_9803499101": [
+      "Award Announcement - Employer Recognition",
+      "Built In",
+      "Event",
+      "Facebook",
+      "Glassdoor",
+      "Handshake",
+      "I am a current employee/contractor",
+      "I am a former employee/contractor",
+      "I am connected to a former employee/contractor",
+      "I was referred by a current employee",
+      "Indeed",
+      "Instagram",
+      "Invited to apply by a Acme Recruiter",
+      "LinkedIn - I was messaged by a Acme recruiter",
+      "LinkedIn - Job posting",
+      "LinkedIn - I saw your content when scrolling",
+      "Acme Website",
+      "One of my LinkedIn connections posted about Acme",
+      "Other",
+      "Recruiting Agency",
+      "Search Engine (Google, etc.)",
+      "X (Twitter)"
+    ],
+    "question_9803501101": [
+      "Yes",
+      "No"
+    ],
+    "question_9803502101": [
+      "Yes",
+      "No"
+    ],
+    "question_9803503101": [
+      "0-2 years",
+      "2-4 years",
+      "4-6 years",
+      "6-8 years",
+      "8-10 years",
+      "10+ years"
+    ],
+    "question_9803504101": [
+      "0-2 years",
+      "2-4 years",
+      "4-6 years",
+      "6-8 years",
+      "8-10 years",
+      "10+ years"
+    ],
+    "question_9803506101": [
+      "Employed",
+      "Serving notice",
+      "Unemployed"
+    ],
+    "question_9803511101": [
+      "Acme Recruitment Notice"
+    ],
+    "4011754101": [
+      "Male",
+      "Female",
+      "Non-Binary",
+      "Prefer Not to Say",
+      "Prefer to Self Identify"
+    ],
+    "country": [
+      "United States +1",
+      "India +91",
+      "United Kingdom +44",
+      "Canada +1",
+      "Germany +49"
+    ],
+    "candidate-location": [
+      "Pune, Maharashtra, India",
+      "Punta Arenas, Chile",
+      "Pune, Limpopo, South Africa",
+      "Bengaluru, Karnataka, India"
+    ]
+  },
+  "required": [
+    "candidate-location",
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "question_9803499101",
+    "question_9803501101",
+    "question_9803502101",
+    "question_9803503101",
+    "question_9803504101",
+    "question_9803505101",
+    "question_9803506101",
+    "question_9803507101",
+    "question_9803508101",
+    "question_9803509101",
+    "question_9803511101",
+    "resume"
+  ]
+}
