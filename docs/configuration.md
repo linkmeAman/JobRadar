@@ -197,7 +197,7 @@ Supported source names are `hn_whos_hiring`, `cutshort`, `hirist`, `employer_boa
 `employer_boards` is enabled in the shipped configuration with a 0.4-hour
 interval, `batch_size: 100` employers from eligible listings, and
 `countries: [india]`. It then checks `directory_batch_size` supplied boards
-(default `150`; `0` disables the directory step), sharing the same two-minute
+(default `40`; `0` disables the directory step), sharing the same two-minute
 budget and eight workers. Directory boards are saved for any opening in
 `countries` or a suitable remote engineering job; known boards are skipped.
 A finished directory round restarts 30 days after its start. See

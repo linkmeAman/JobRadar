@@ -792,12 +792,12 @@ def test_directory_skips_all_known_board_sources():
     assert directory_progress()["position"] == 3
 
 
-def test_directory_default_batch_is_150():
-    directory([["greenhouse", f"company{number}", "Company"] for number in range(151)])
+def test_directory_default_batch_is_40():
+    directory([["greenhouse", f"company{number}", "Company"] for number in range(41)])
     session = RoutingSession()
     result = employer_boards.scrape({}, session, 10)
-    assert directory_progress()["position"] == 150
-    assert len(session.calls) == result.attrs["checked"] == 150
+    assert directory_progress()["position"] == 40
+    assert len(session.calls) == result.attrs["checked"] == 40
 
 
 def test_directory_zero_disables_reads_and_state_changes():
