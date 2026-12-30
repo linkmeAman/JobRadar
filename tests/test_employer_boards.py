@@ -718,14 +718,36 @@ def test_directory_missing_and_unreachable_boards_wait_until_next_round(caplog):
     assert len(session.calls) == 2
 
 
-def test_directory_keeps_its_place_when_every_request_fails():
-    directory([["lever", "offline", "Offline"]])
-    session = RoutingSession(
-        {"https://jobs.lever.co/offline": requests.ConnectionError("offline")}
+@pytest.mark.parametrize("names_answer", [True, False])
+def test_directory_keeps_its_place_when_every_board_fails(names_answer):
+    offline = requests.ConnectionError("offline")
+    if names_answer:
+        add_employer("alpha")
+    directory(
+        [
+            ["greenhouse", "sandbox", "Acme Sandbox"],
+            ["lever", "offline", "Offline"],
+            ["lever", "later", "Later"],
+        ]
     )
-    with pytest.raises(RuntimeError):
-        employer_boards.scrape({}, session, 10)
+    session = RoutingSession({"https://jobs.lever.co/offline": offline})
+    if names_answer:
+        employer_boards.scrape({"directory_batch_size": 2}, session, 10)
+    else:
+        with pytest.raises(RuntimeError):
+            employer_boards.scrape({"directory_batch_size": 2}, session, 10)
     assert directory_progress().get("position", 0) == 0
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_directory_name_is_kept_when_greenhouse_has_none(monkeypatch, name):
+    directory([["greenhouse", "acme", "Acme Corp"]])
+    session = RoutingSession()
+    mock_board(monkeypatch, session, name=name)
+    employer_boards.scrape({}, session, 10)
+    assert [row["name"] for row in scrape_state.get_discovered_companies()] == [
+        "Acme Corp"
+    ]
 
 
 def test_directory_progress_and_health_include_both_paths():
@@ -838,7 +860,7 @@ def test_directory_keeps_inflight_success_beyond_429_cursor_and_skips_it_on_retr
     mock_board(monkeypatch, session, slug="found", name="Found").side_effect = jobs
     with pytest.raises(requests.HTTPError):
         employer_boards.scrape({}, session, 10)
-    assert directory_progress()["position"] == 0
+    assert directory_progress().get("position", 0) == 0
     assert {row["slug"] for row in scrape_state.get_discovered_companies()} == {"found"}
     session.routes.clear()
     employer_boards.scrape({}, session, 10)
@@ -923,7 +945,7 @@ def test_directory_shares_name_probe_deadline(monkeypatch):
 
     session = RoutingSession({GREENHOUSE + "alpha": slow})
     employer_boards.scrape({}, session, 10)
-    assert directory_progress()["position"] == 0
+    assert directory_progress().get("position", 0) == 0
     assert GREENHOUSE + "bravo" not in [url for url, _ in session.calls]
 
 

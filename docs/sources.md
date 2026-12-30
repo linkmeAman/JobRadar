@@ -222,7 +222,8 @@ at employers currently hiring for other roles.
 `runtime_state.employer_boards_directory` holds only the list `position` and
 the round's `started` date. A completed round restarts once 30 days have passed
 since it began. Unreachable boards are retried next
-round; if every request fails, the position does not move. HTTP 429 and the time
+round; if every board fails, the position does not move, except
+at the end of the list. HTTP 429 and the time
 limit leave the cursor at the first unchecked board; successful in-flight
 checks can still save boards beyond that position.
 

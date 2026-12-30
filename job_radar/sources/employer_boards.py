@@ -170,8 +170,6 @@ def scrape(
         if expired():
             return None
         try:
-            if given and _UNSAFE_NAME.search(company):
-                return False
             response = session.get(_BOARD_URLS[provider].format(slug), timeout=timeout)
             if response.status_code == 404:
                 return False
@@ -186,7 +184,7 @@ def scrape(
             ):
                 return False
             if given and provider == "greenhouse":
-                company = name
+                company = name.strip() or company
             if expired():
                 return None
             rows = ats_apis.FETCHERS[provider](
@@ -259,6 +257,7 @@ def scrape(
                 if expired():
                     break
             save_checked = succeeded or not errors
+            answered, failed_before = succeeded, len(errors)
             for group in batched(enumerate(pending, start), 10):
                 if expired():
                     break
@@ -266,6 +265,7 @@ def scrape(
                     (provider, validate_slug(slug)): name
                     for _, (provider, slug, name) in group
                     if (provider, validate_slug(slug)) not in known
+                    and not _UNSAFE_NAME.search(name)
                 }
                 outcomes = dict(
                     zip(pairs, executor.map(probe, pairs, pairs.values(), repeat(True)))
@@ -287,8 +287,13 @@ def scrape(
 
     if persist and save_checked:
         scrape_state.set_runtime_value(CHECKED_KEY, json.dumps(checked))
-    # When every request failed we are probably offline: keep the place in the list.
-    if persist and directory and (succeeded or not errors):
+    # When every board failed we are probably offline: keep the place in the list,
+    # except at its end, where a few dead boards would block the next round.
+    if persist and progress["position"] > start and (
+        succeeded > answered
+        or len(errors) == failed_before
+        or start + directory_size >= len(directory)
+    ):
         scrape_state.set_runtime_value(DIRECTORY_KEY, json.dumps(progress))
     result.attrs["checked"] = max(1, len(employers) + directory_checked)
     if stopped.is_set():
