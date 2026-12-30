@@ -449,7 +449,7 @@ class WebStateTests(unittest.TestCase):
 
     def test_static_ui_exposes_preparation_controls(self) -> None:
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("window.prompt("), 1)
+        self.assertNotIn("window.prompt(", html)
         self.assertNotIn("window.confirm(", html)
         self.assertIn("Prepare application", html)
         self.assertIn('>Approve</button>', html)

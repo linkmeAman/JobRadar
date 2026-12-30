@@ -3,6 +3,11 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-30 - Access code box
+
+- The dashboard asks for `JOB_RADAR_UI_TOKEN` in a box on the page, because
+  browsers built into other apps have no `prompt()`. See the [README](../README.md).
+
 ## 2026-12-30 - Previous applications, known people and privacy
 
 - Added optional company lists `applied_before_at` and `known_people_at` to the

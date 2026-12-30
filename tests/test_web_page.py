@@ -88,6 +88,7 @@ class DashboardPageTests(unittest.TestCase):
         # Requests to a path in `hold` wait in `held` until `release`.
         self.hold: set[str] = set()
         self.held: list[Route] = []
+        self.code = ""  # The access code the server wants; empty: none.
         self.page = self.browser.new_page(viewport={"width": 1280, "height": 900})
         self.page.set_default_timeout(15000)
         errors: list[str] = []
@@ -106,7 +107,10 @@ class DashboardPageTests(unittest.TestCase):
         self.requests.append(
             (route.request.method, url.path, query, route.request.post_data)
         )
-        if url.path in self.hold:
+        sent = route.request.headers.get("authorization")
+        if self.code and sent != f"Bearer {self.code}":
+            route.fulfill(status=401, json={"error": "authentication required"})
+        elif url.path in self.hold:
             self.held.append(route)
         else:
             self.fulfill(route)
@@ -153,6 +157,39 @@ class DashboardPageTests(unittest.TestCase):
                 return
             self.page.wait_for_timeout(50)
         self.fail(f"{path} was not asked")
+
+    def test_access_code_is_asked_on_the_page_and_remembered(self) -> None:
+        self.code = "example-code"
+        page = self.page
+        # Browsers built into other apps have no prompt().
+        page.add_init_script("window.prompt = () => { throw Error('not supported') }")
+        page.goto(f"{ORIGIN}/#inbox")
+        box, field = page.locator("#codeDialog"), page.get_by_role("textbox", name="Access code")
+        expect(field).to_be_focused()
+        field.fill("wrong")
+        field.press("Enter")
+        expect(box.get_by_role("alert")).to_contain_text("not right")
+        self.assertIsNone(page.evaluate("localStorage.getItem('jobRadarToken')"))
+        field.fill(" example-code ")
+        box.get_by_role("button", name="Open Job Radar").click()
+        expect(box).not_to_be_visible()
+        expect(page.locator("#inboxList .job-row")).to_have_count(1)
+        page.reload()
+        expect(page.locator("#inboxList .job-row")).to_have_count(1)
+        expect(box).not_to_be_visible()
+
+    def test_access_code_box_can_be_closed_and_opened_again(self) -> None:
+        self.code = "example-code"
+        page = self.page
+        page.goto(f"{ORIGIN}/#inbox")
+        box = page.locator("#codeDialog")
+        box.get_by_role("button", name="Not now").click()
+        expect(box).not_to_be_visible()
+        again = page.locator("#inboxList").get_by_role("button", name="Try again")
+        again.wait_for()
+        page.wait_for_timeout(3100)
+        again.click()
+        expect(box).to_be_visible()
 
     def test_applied_for_you_escapes_results_and_saves_each_question_kind(self) -> None:
         page = self.page
