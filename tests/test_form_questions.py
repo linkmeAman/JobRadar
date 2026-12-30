@@ -266,6 +266,19 @@ def test_country_without_phone_is_a_normal_required_question(monkeypatch):
     assert found is not None and [item.key for item in found] == ["country"]
 
 
+@pytest.mark.parametrize("kind", [
+    "multi_value_single_select", "multi_value_multi_select",
+])
+def test_required_questions_ignores_select_without_options(monkeypatch, kind):
+    item = question("Current country", True, kind=kind, options=())
+    data = {"questions": [question("First Name", True), item]}
+    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(data)))
+    found = form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    )
+    assert found is not None and [field.label for field in found] == ["First Name"]
+
+
 @pytest.mark.parametrize("url", [
     "https://foreign.example/example/jobs/123",
     "https://job-boards.greenhouse.io.foreign.example/example/jobs/123",

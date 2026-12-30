@@ -748,6 +748,8 @@ def _salary(
             norm = _normalise(option).replace("rupees", "inr")
             norm = re.sub(r"\bdollars?\b", "usd", norm)
             option_currencies = set(re.findall(r"\b(inr|usd|eur|gbp|cad|aud)\b", norm))
+            if re.search(r"(?<![a-z])a\s*\$", option, re.I):
+                option_currencies.add("aud")
             if option_currencies - {currency}:
                 return None
             option_lpa = re.search(r"\b(lpa|lakhs?|lacs?)\b", norm)
@@ -1062,7 +1064,7 @@ def _rule(
     consent = re.fullmatch(
         r"i hereby freely give (.+) consent to use and process my personal data "
         r"relating to my job application",
-        label,
+        _normalise(re.sub(r"https?://\S+", "", raw_label)),
     )
     if consent and not _same_employer(consent[1], job.get("company", "")):
         return None
@@ -1210,7 +1212,7 @@ def _rule(
         r"(?: as this is a (\d) day a week in office role)?",
         label,
     )
-    if relocate and not re.search(r"\b(and|or|not|without|unless)\b", relocate[1]):
+    if relocate and not re.search(r"\b(and|or|no|not|without|unless)\b", relocate[1]):
         if relocate[2] and question.kind not in {"text", "textarea"}:
             return None
         if values.get("relocate") is False:
@@ -1309,7 +1311,7 @@ def _rule(
             or not _same_employer(group_employer[1], job.get("company", ""))
         ):
             return None
-        label = "have you previously been employed by us"
+        label = f"have you previously been employed by {group_employer[1]}"
     known = re.fullmatch(
         r"do you know any current or former employee or consultant of (.+?) "
         r"or any of its affiliates",

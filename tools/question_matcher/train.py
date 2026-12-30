@@ -157,7 +157,7 @@ def main() -> None:
     parser.add_argument("--base", type=Path, required=True, help="Download folder")
     parser.add_argument("--data", type=Path, default=HERE / "questions.tsv")
     parser.add_argument("--test", type=Path, default=HERE / "test.tsv")
-    parser.add_argument("--rounds", type=int, default=8)
+    parser.add_argument("--rounds", type=int, default=5)
     args = parser.parse_args()
     torch.set_num_threads(4)
     kinds = list(json.loads((HERE / "types.json").read_text(encoding="utf-8")))

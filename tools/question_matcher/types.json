@@ -76,12 +76,12 @@
  },
  "relevant_years": {
   "name": "Relevant years of experience",
-  "meaning": "years of experience in this kind of role or field, without one named tool",
+  "meaning": "years of experience relevant to this job, WITHOUT naming any skill, field or role",
   "ask": "Relevant experience in years"
  },
  "skill_years": {
-  "name": "Years with a skill",
-  "meaning": "HOW MANY years with one named skill, tool or language",
+  "name": "Years with a skill or field",
+  "meaning": "HOW MANY years with one named skill, tool, field or role",
   "ask": "How many years of experience do you have with {skill}?"
  },
  "has_skill": {

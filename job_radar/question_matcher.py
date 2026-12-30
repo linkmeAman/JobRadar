@@ -29,7 +29,12 @@ _TIMEOUT = 20
 # A place named in the question; the rules would answer for the job's country.
 _PLACE = re.compile(
     r"\b(?:[Ii]n|[Ww]ithin) (?:the )?([A-Z][\w.]*(?: [A-Z][\w.]*)*)|"
-    r"\b(U\.?S\.?A?|UK|UAE|EU)\b"
+    r"\b(U\.?S\.?A?|U\.?K\.?|EU)\b|"
+    r"(?i:(?<![A-Za-z0-9])("
+    r"india|united states(?: of america)?|united kingdom|great britain|"
+    r"canada|australia|germany|france|singapore|netherlands|ireland|"
+    r"new zealand|united arab emirates|usa|uk|uae|u\.s\.a?|u\.k\."
+    r")(?![A-Za-z0-9]))"
 )
 _CACHE_SIZE = 256
 _cache: dict[str, tuple[str, ...]] = {}
@@ -118,14 +123,51 @@ def suggest(question, types, answers, job, saved):
         return None
     kind = candidates[0]
     if kind in {"work_permission", "needs_sponsorship"} and any(
-        form_answers._country(first or second)
+        form_answers._country(next(place for place in match if place))
         != form_answers._country(job.get("country") or "")
-        for first, second in _PLACE.findall(question.label)
+        for match in _PLACE.findall(question.label)
     ):
         return None
+    if kind in {
+        "current_salary",
+        "expected_salary",
+        "notice_period",
+        "total_years",
+        "relevant_years",
+        "skill_years",
+    }:
+        normalized = form_answers._normalise(question.label)
+        if kind in {"current_salary", "expected_salary"} and (
+            re.search(
+                r"\b(?:usd|dollars?|eur|euros?|gbp|pounds?|cad|aud|sgd|"
+                r"thousands?|"
+                r"month|monthly|hour|hourly|week|weekly|day|daily|"
+                r"biweekly|fortnightly)\b",
+                normalized,
+            )
+            or answers.values.get("share_current_ctc") is not True
+            and re.search(r"\b(?:current|present|last)\b", normalized)
+            and re.search(
+                r"\b(?:salary|compensation|ctc|lpa|pay|remuneration|wages?)\b",
+                normalized,
+            )
+        ):
+            return None
+        if kind == "notice_period" and re.search(r"\b(?:weeks?|months?)\b", normalized):
+            return None
+        if (
+            kind in {"total_years", "relevant_years", "skill_years"}
+            and re.search(r"\bmonths?\b", normalized)
+            and not re.search(r"\byears?\b", normalized)
+        ):
+            return None
     definition = _TYPES[kind]
     result = None
     if ask := definition["ask"]:
+        if kind in {"current_salary", "expected_salary"} and re.search(
+            r"\b(?:lakhs?|lacs?|lpa)\b", normalized
+        ):
+            ask += " in LPA"
         if "{country}" in ask:
             if not job.get("country"):
                 return None

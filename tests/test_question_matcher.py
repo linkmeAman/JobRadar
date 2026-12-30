@@ -307,3 +307,59 @@ def test_work_permission_is_not_suggested_for_another_country(label, expected):
     question = forms.Question("q", label, "select", True, ("Yes", "No"))
     found = matcher.suggest(question, {label: ("work_permission",)}, answers, JOB, {})
     assert (found and found["value"]) == expected
+
+
+@pytest.mark.parametrize(("kind", "label", "expected"), [
+    ("work_permission", "Are you legally authorized to work in India or Canada?", None),
+    ("work_permission", "Do you hold Canada work authorization?", None),
+    ("work_permission", "Do you have U.K. work authorization?", None),
+    ("work_permission", "Are you legally authorized to work in usa?", None),
+    ("needs_sponsorship", "Do you require visa sponsorship for Canada?", None),
+    ("needs_sponsorship", "Do you require us to sponsor you?", "No"),
+])
+def test_work_country_check_catches_other_countries_without_preposition(
+    kind, label, expected,
+):
+    answers = forms.Answers({"work_authorized_countries": ("India",)}, {})
+    q = question(label, kind="select", options=("Yes", "No"))
+    found = matcher.suggest(q, {label: (kind,)}, answers, JOB, {})
+    assert (found and found["value"]) == expected
+
+
+@pytest.mark.parametrize(("kind", "label", "share_current"), [
+    ("expected_salary", "What is your expected compensation in USD?", True),
+    ("expected_salary", "What is your expected monthly salary?", True),
+    ("current_salary", "What is your current monthly compensation?", True),
+    ("expected_salary", "What is your last drawn remuneration?", False),
+])
+def test_salary_suggestion_rejects_mismatched_unit_or_private_current_pay(
+    answers, kind, label, share_current,
+):
+    values = {
+        **answers.values, "expected_usd": 120000, "share_current_ctc": share_current,
+    }
+    assert propose(question(label), kind, replace(answers, values=values)) is None
+
+
+@pytest.mark.parametrize(("kind", "label", "expected"), [
+    ("expected_salary", "Which package in lakhs are you hoping for?", "24"),
+    ("current_salary", "Your present package in LPA, please", "12"),
+    ("expected_salary", "Which package are you hoping for?", "2400000"),
+])
+def test_salary_suggestion_keeps_the_asked_unit(kind, label, expected):
+    answers = forms.Answers(
+        {"current_ctc": 1200000, "expected_ctc": 2400000, "share_current_ctc": True}, {}
+    )
+    assert propose(question(label), kind, answers)["value"] == expected
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("notice_period", "What is your notice period in months?"),
+    ("notice_period", "How many weeks is your notice period?"),
+    ("total_years", "Total experience in months?"),
+    ("relevant_years", "How many months of relevant experience do you have?"),
+    ("skill_years", "How many months of Python experience do you have?"),
+])
+def test_duration_and_experience_suggestions_reject_wrong_units(answers, kind, label):
+    values = {**answers.values, "total_years": 3, "relevant_years": 2}
+    assert propose(question(label), kind, replace(answers, values=values)) is None

@@ -2611,3 +2611,66 @@ def test_permission_suggestion_requires_save_and_stays_country_bound(lane, monke
         canada_id,
     ]
     assert [item["job_id"] for item in auto_apply.due(lane.config)] == ["india1"]
+
+
+def test_overview_hides_country_unbound_permission_suggestion(lane, monkeypatch):
+    for name in ("_valid_question", "_valid_value", "_format"):
+        monkeypatch.setattr(lane.answers, name, getattr(real_answers, name), raising=False)
+    lane.answers.answer.side_effect = real_answers.answer
+    lane.answers.question_id = real_answers.question_id
+    lane.answers.load.return_value = Answers({"work_authorized_countries": ("India",)}, {})
+    question = Question("q", "Do you have a valid work pass?", "select", True,
+                        ("Yes", "No"))
+    job("india1", company="India Labs", country="India")
+    form_run("india1", "skipped", questions=(question,))
+    monkeypatch.setattr(question_matcher, "kinds",
+                        lambda labels: {question.label: ("work_permission",)})
+    assert auto_apply.overview(lane.config)["questions"][0]["suggestion"] is None
+
+
+def test_required_checkbox_false_does_not_retry_or_remind_forever(lane):
+    job()
+    question = Question(
+        "marketing", "I agree to receive marketing emails", "checkbox", True
+    )
+    form_run("aaaaaa", "skipped", questions=(question,))
+    lane.answers.answer.return_value = Answer(False, "marketing")
+    assert auto_apply.due(lane.config) == []
+    assert auto_apply._due(lane.config, waiting_for_answers=True) == []
+    lane.answers.answer.return_value = Answer(True, "saved")
+    assert [row["job_id"] for row in auto_apply.due(lane.config)] == ["aaaaaa"]
+
+
+def test_exhausted_retries_clear_stale_questions_and_stop(lane):
+    job()
+    question = Question("notice", "Notice period", "text", True)
+    form_run("aaaaaa", "skipped", attempts=1, questions=(question,))
+    lane.answers.answer.return_value = Answer("30 days", "saved")
+    auto_apply.turn(lane.config, True)
+    lane.form.apply.side_effect = SystemExit("simulated crash")
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            auto_apply.run(lane.config)
+        auto_apply._recover(lane.config)
+    assert query("SELECT status,attempts,questions,reason FROM form_runs") == [
+        ("skipped", 2, "[]", "could not be completed twice")
+    ]
+    assert auto_apply.due(lane.config) == []
+    # Pre-existing exhausted rows with stale questions are cleared too.
+    query(
+        "UPDATE form_runs SET status='retry',attempts=2,questions=? "
+        "WHERE job_id='aaaaaa'",
+        (json.dumps([asdict(question)]),),
+    )
+    auto_apply._recover(lane.config)
+    assert query("SELECT status,questions FROM form_runs") == [("skipped", "[]")]
+    assert auto_apply.due(lane.config) == []
+
+
+@pytest.mark.parametrize("blank_field", ["company", "title"])
+def test_duplicate_opening_falls_back_to_seen_company_and_title(lane, blank_field):
+    job("aaaaaa")
+    other = job("bbbbbb", company="Example Labs Inc.")
+    auto_apply.application_tracker.mark_applied(other, now=NOW)
+    query(f"UPDATE market_jobs SET {blank_field}=' ' WHERE job_id=?", (other,))
+    assert auto_apply.due(lane.config) == []
