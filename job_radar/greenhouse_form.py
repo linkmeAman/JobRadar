@@ -11,6 +11,7 @@ import os
 import re
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -90,19 +91,29 @@ _READ_FIELDS = r"""form => {
         continue;
       }
       const legend = group.querySelector('legend');
-      const field = fields.get(group.id) || {
-        key: group.id, kind: 'multiselect', label: label(legend), boxes: [],
+      const key = group.id
+        || `fieldset-${[...form.querySelectorAll('fieldset')].indexOf(group)}`;
+      const field = fields.get(key) || {
+        key, kind: 'multiselect', label: label(legend), boxes: [],
         required: group.getAttribute('aria-required') === 'true' || starred(legend),
         value: [],
       };
+      field.required = field.required || required || starred(own);
       field.boxes.push(box);
       if (input.checked) field.value.push(box.text);
-      fields.set(group.id, field);
+      fields.set(key, field);
       continue;
     }
+    const group = input.type === 'radio' ? input.closest('fieldset') : null;
+    const legend = group?.querySelector('legend');
+    const groupRequired = !!group
+      && (group.getAttribute('aria-required') === 'true' || starred(legend));
     const field = {
-      key: input.id, label: label(own) || input.getAttribute('aria-label') || '',
-      required: required || starred(own), value: input.value, limit: input.maxLength,
+      key: input.id,
+      label: (group && label(legend)) || label(own) || input.getAttribute('aria-label')
+        || '',
+      required: required || starred(own) || groupRequired,
+      value: input.value, limit: input.maxLength,
     };
     if (input.getAttribute('role') === 'combobox') {
       const shell = input.closest('.select-shell');
@@ -347,6 +358,7 @@ def _fill_form(
     cover_letter: str | None,
 ) -> tuple[tuple[str, str], ...]:
     """Answer every question, attach the documents and read everything back."""
+    cover_letter = cover_letter.strip() or None if cover_letter else None
     asked: dict[str, dict[str, Any]] = {}
     expected: dict[str, Any] = {}
     # An answer can reveal more questions, so read until nothing new appears.
@@ -372,7 +384,7 @@ def _fill_form(
         raise Skip("the page left the application form")
     expected["resume"] = _upload(page, "resume", name, content)
     if cover_letter and "cover_letter" in asked:
-        expected["cover_letter"] = _write_cover_letter(page, cover_letter.strip())
+        expected["cover_letter"] = _write_cover_letter(page, cover_letter)
     _check_entries(page, asked, expected)
     return tuple(
         (asked[key]["label"], _as_text(value)) for key, value in expected.items()
@@ -505,7 +517,7 @@ def _look_up(page: Page, field: Mapping[str, Any], value: str) -> str | None:
         if not matches and is_place:
             for text in texts:
                 names = [_plain(part) for part in text.split(",")]
-                if names[0] == parts[0] and set(parts) <= set(names):
+                if parts and names[0] == parts[0] and Counter(parts) <= Counter(names):
                     matches.append(text)
         if len(matches) == 1:
             options.nth(texts.index(matches[0])).click()
@@ -566,7 +578,7 @@ def _check_entries(
             same = not shown or "phone" in expected
         else:
             same = shown == expected.get(key, shown if not shown else None)
-        if not same or (key == "country" and field["required"] and not shown):
+        if not same or (field["required"] and not shown):
             raise Skip(f"the form did not keep the answer to: {field['label']}")
 
 
@@ -629,6 +641,7 @@ def _outcome(page: Page, start: str, *, code_sent: bool) -> Result | None:
     path = urlsplit(start).path.rstrip("/").casefold() + "/confirmation"
     paths = {path}
     embedded = path == "/embed/job_app/confirmation"
+    board = ""
     if embedded:
         board = parse_qs(urlsplit(start).query).get("for", [""])[0]
         if re.fullmatch(r"[A-Za-z0-9_-]+", board):
@@ -638,15 +651,23 @@ def _outcome(page: Page, start: str, *, code_sent: bool) -> Result | None:
         if not _trusted_url(page.url):
             return Result("unsure", "the page left the application form")
         now = urlsplit(page.url)
+        now_path = now.path.rstrip("/").casefold()
+        now_query = parse_qs(now.query, keep_blank_values=True)
+        same_board = (
+            not embedded
+            or now_path != path
+            or not now_query.get("for")
+            or [item.casefold() for item in now_query["for"]] == [board.casefold()]
+        )
         if (
-            now.path.rstrip("/").casefold() in paths
+            now_path in paths
+            and same_board
             and (
                 _job_id(page.url) == _job_id(start)
                 or (
                     embedded
-                    and now.path.rstrip("/").casefold() == path
-                    and not {"token", "gh_jid"}
-                    & parse_qs(now.query, keep_blank_values=True).keys()
+                    and now_path == path
+                    and not {"token", "gh_jid"} & now_query.keys()
                 )
             )
         ):

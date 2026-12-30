@@ -337,6 +337,95 @@ class SubmitTests(unittest.TestCase):
         result = greenhouse_form._submit(page, lambda: None)
         self.assertEqual(result.status, "unsure")
 
+    def test_required_field_empty_and_blank_cover_letter_skip(self) -> None:
+        page = mock.MagicMock(url=URL)
+        fields = [
+            {"key": "resume", "label": "Resume/CV", "kind": "file",
+             "required": True, "value": "cv.pdf"},
+            {"key": "question_5", "label": "Which visa?", "kind": "text",
+             "required": True, "value": ""},
+        ]
+        with (
+            mock.patch.object(greenhouse_form, "_fields", return_value=fields),
+            self.assertRaisesRegex(greenhouse_form.Skip, "Which visa\\?"),
+        ):
+            greenhouse_form._check_entries(
+                page,
+                {field["key"]: field for field in fields},
+                {"resume": "cv.pdf"},
+            )
+
+        cover = [
+            {"key": "resume", "label": "Resume/CV", "kind": "file",
+             "required": True, "value": ""},
+            {"key": "cover_letter", "label": "Cover Letter", "kind": "file",
+             "required": True, "value": ""},
+        ]
+        with (
+            mock.patch.object(greenhouse_form, "_fields", return_value=cover),
+            mock.patch.object(greenhouse_form, "_write_cover_letter") as write_letter,
+            self.assertRaisesRegex(
+                greenhouse_form.Skip, "^the form needs a cover letter$"
+            ),
+        ):
+            greenhouse_form._fill_form(
+                page, lambda question: None, Path("unused.pdf"), "   "
+            )
+        write_letter.assert_not_called()
+
+    def test_embed_confirmation_urls_require_matching_board(self) -> None:
+        start = "https://boards.greenhouse.io/embed/job_app?for=example&token=123"
+        cases = [
+            ("/embed/job_app/confirmation?for=Example&token=123", "confirmed"),
+            ("/embed/job_app/confirmation?for=other&token=123", "unsure"),
+            ("/embed/job_app/confirmation?for=other", "unsure"),
+            ("/embed/job_app/confirmation?for=", "unsure"),
+            ("/embed/job_app/confirmation?for=example&for=other", "unsure"),
+        ]
+        for path, status in cases:
+            with self.subTest(path=path):
+                page = mock.MagicMock(url=f"https://boards.greenhouse.io{path}")
+                page.locator.return_value.count.return_value = 0
+                with mock.patch.object(
+                    greenhouse_form.time, "monotonic", side_effect=[0, 0, 121]
+                ):
+                    result = greenhouse_form._outcome(page, start, code_sent=True)
+                self.assertEqual(result.status, status)
+
+    def test_lookup_preserves_duplicate_place_parts_and_empty_parts(self) -> None:
+        cases = [
+            ("New York, New York", ("New York, Lincolnshire, United Kingdom",), None),
+            (
+                "New York, New York",
+                ("New York, New York, United States",),
+                "New York, New York, United States",
+            ),
+            (",,,", ("Pune, Maharashtra, India",), None),
+        ]
+        for wanted, texts, expected in cases:
+            with self.subTest(wanted=wanted, texts=texts):
+                page = mock.MagicMock()
+                options = mock.MagicMock()
+                options.all_inner_texts.return_value = texts
+                with (
+                    mock.patch.object(greenhouse_form, "_menu", return_value=options),
+                    mock.patch.object(
+                        greenhouse_form.time, "monotonic", side_effect=[0, 0, 31]
+                    ),
+                ):
+                    result = greenhouse_form._look_up(
+                        page,
+                        {"key": "candidate-location", "label": "Location (City)",
+                         "required": False},
+                        wanted,
+                    )
+                self.assertEqual(result, expected)
+                if expected is None:
+                    options.nth.assert_not_called()
+                else:
+                    options.nth.assert_called_once_with(texts.index(expected))
+                    options.nth.return_value.click.assert_called_once_with()
+
 
 class ApplyTests(unittest.TestCase):
     @classmethod
@@ -622,6 +711,38 @@ class ApplyTests(unittest.TestCase):
                 self.assertEqual(result.reason, reason)
                 self.assertEqual(len(self.posts), 1)
                 self.assertTrue(result.sent)
+
+    def test_required_fieldset_radio_checkbox_and_unid_fieldsets_skip(self) -> None:
+        radio = (
+            '<fieldset id="question_9" aria-required="true">'
+            '<legend>Authorized?<span class="required">*</span></legend>'
+            '<input type="radio" id="question_9_1" name="question_9">'
+            '<label for="question_9_1">Yes</label></fieldset><div id="code">'
+        )
+        checkbox_in_fieldset = (
+            '<fieldset id="question_10"><legend>Confirm</legend>'
+            '<input type="checkbox" id="question_10_1" required aria-required="true">'
+            '<label for="question_10_1">I confirm*</label></fieldset><div id="code">'
+        )
+        unid_fieldsets = (
+            '<fieldset><legend>Group A</legend>'
+            '<input type="checkbox" id="ga_1"><label for="ga_1">A1</label></fieldset>'
+            '<fieldset aria-required="true"><legend>Group B*</legend>'
+            '<input type="checkbox" id="gb_1"><label for="gb_1">B1</label></fieldset>'
+            '<div id="code">'
+        )
+        cases = [
+            (radio, "the form needs something the tool cannot fill: Authorized?", None),
+            (checkbox_in_fieldset, "required questions have no answer", ["Confirm"]),
+            (unid_fieldsets, "required questions have no answer", ["Group B"]),
+        ]
+        for snippet, reason, missing in cases:
+            with self.subTest(reason=reason, missing=missing):
+                self.page = PAGE.replace('<div id="code">', snippet)
+                result = self.apply()
+                self.assert_not_sent(result, reason)
+                if missing is not None:
+                    self.assertEqual([q.label for q in result.unanswered], missing)
 
 
 if __name__ == "__main__":
