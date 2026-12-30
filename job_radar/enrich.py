@@ -145,6 +145,10 @@ def _fetch(
     persist_state: bool,
 ) -> tuple[str, str | None]:
     """Spend one request; a refusal or outage empties the site's budget."""
+    if site == "linkedin" and not _LINKEDIN_ID.search(url):
+        if persist_state:
+            _count_failure(job_id, MAX_ATTEMPTS)
+        return "", None
     budget[site] -= 1
     applicants = None
     try:
@@ -232,7 +236,7 @@ def add_descriptions(
 
 
 def fetch_stored(budget: dict[str, int]) -> dict[str, tuple[str, str | None]]:
-    """Spend the rest of the LinkedIn budget on recent stored candidates.
+    """Spend the LinkedIn budget on recent candidates, highest priority first.
 
     LinkedIn refuses job pages for hours at a time, so most jobs get their text
     only on a later run, when they are no longer in the search results.
@@ -250,14 +254,15 @@ def fetch_stored(budget: dict[str, int]) -> dict[str, tuple[str, str | None]]:
                LEFT JOIN seen_jobs s ON s.job_id = m.job_id
                WHERE m.site = 'linkedin' AND m.description_complete = 0
                    AND m.exclusion_reason IS NULL AND m.match_score >= ?
-                   AND julianday(m.first_seen_at) >= julianday('now', ?)
+                   AND julianday(m.last_seen_at) >= julianday('now', ?)
                    AND COALESCE(s.is_active, 1) = 1
                    AND NOT EXISTS (SELECT 1 FROM applications a
                                    WHERE a.job_id = m.job_id)
                    AND NOT EXISTS (SELECT 1 FROM job_triage t
                                    WHERE t.job_id = m.job_id
                                        AND t.decision IN ('reject', 'ineligible'))
-               ORDER BY m.first_seen_at DESC, m.match_score DESC""",
+               ORDER BY m.action_priority DESC, m.match_score DESC,
+                        m.first_seen_at DESC""",
             (CANDIDATE_SCORE, f"-{RETRY_HOURS} hours"),
         ).fetchall()
     finally:

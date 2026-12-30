@@ -35,8 +35,12 @@ launchctl list | grep job-radar                    # 3 services; -15 only means 
    since that search last succeeded (`search_window_hours`).
 3. Other sources run when their interval is due. Company boards use saved ETags,
    so an unchanged board costs one small 304 response.
-4. Jobs are matched. Likely matches with no description get one
-   (`enrich.py`) and are matched again.
+4. Jobs are matched. Greenhouse descriptions and cached LinkedIn text are added
+   before matching again. Normal runs store current jobs, then spend at most four
+   LinkedIn detail reads across current and stored candidates: highest
+   `action_priority`, then highest `match_score`, then newest `first_seen_at`.
+   These jobs are judged again before instant alerts are selected. Dry runs keep
+   reading only current candidates and never write.
 5. Fresh, eligible, high-priority jobs are sent at once. At 09:00 IST the digest
    sends the top 3 still undecided. Email, when configured, is a copy of Telegram.
 6. The worker process separately warns after two awake hours without a completed
@@ -112,6 +116,7 @@ never write matcher feedback; notification selectors must exclude hidden jobs.
 | The digest is the top 3, alerted jobs included | Two days in, 184 matches were undecided and 8 of the best 10 had already been alerted, so a digest of undelivered jobs would offer the leftovers. The rest stays in the Inbox. |
 | Two LinkedIn searches and at most four job pages per run | Searches worked; job pages returned 429 quickly in every full test. A refusal pauses pages for 120 minutes, growing to 720. |
 | Missing descriptions are retried for 72 hours | In two days 90 of 107 matched LinkedIn jobs had no description, and 52 undescribed India jobs scored 5 with a cut of 6. Job pages pause for 2-12 hours after a refusal, so the first run rarely gets the text. |
+| Spend LinkedIn detail reads on priority before freshness | Measured 31 December: only 1-4 pages before 429, 3-13 texts a day with 420 jobs waiting; 82 of 103 described jobs were actionable. Priority-83, score-19 jobs waited while score-4-6 jobs were read. Current and stored jobs now share one priority/score/newest order before alert selection, with the same four-read budget, pauses, waits, give-up rules and 72-hour window. |
 | Plain HTTP for Hirist, embedded JSON for Cutshort | Both return everything without a browser, which was the largest memory cost. |
 | Gmail SMTP | Free, no domain needed, 500 mails a day. Resend (100 a day) and Brevo (300 a day) are fallbacks. |
 | Dashboard refreshes one view every 60 s | It previously made 12 requests every 10 s. |

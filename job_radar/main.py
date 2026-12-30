@@ -647,11 +647,17 @@ def run(
             )
             fetch_descriptions = config["scraping"].get("fetch_descriptions", False)
             description_budget = enrich.new_budget()
+            stores_market = config.get("market_intelligence", {}).get("enabled", False)
             if fetch_descriptions:
                 evaluated = matcher.evaluate_jobs(
                     enrich.add_descriptions(
                         evaluated,
-                        budget=description_budget,
+                        # Stored jobs share one LinkedIn queue, read after storing.
+                        budget=(
+                            {**description_budget, "linkedin": 0}
+                            if stores_market and not dry_run
+                            else description_budget
+                        ),
                         persist_state=not dry_run,
                     ),
                     profile,
@@ -691,7 +697,7 @@ def run(
                 return None
 
             assert run_id is not None
-            if config.get("market_intelligence", {}).get("enabled", False):
+            if stores_market:
                 market.persist_evaluated(evaluated, run_id)
                 market.prune_sightings(
                     int(config.get("market_intelligence", {}).get("retention_days", 180))

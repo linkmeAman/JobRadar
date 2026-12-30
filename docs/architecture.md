@@ -91,10 +91,15 @@ heartbeat. Every evaluated job is stored in `market_jobs` before match selection
 while `seen_jobs` remains the notification delivery contract.
 
 JobSpy searches read the newest page and look back to their last success, stored
-per provider/search. `enrich.py` adds descriptions between two matching passes.
-After the run's jobs are stored, `main._describe_stored` spends the rest of the
-LinkedIn page budget on stored candidates and judges them with the same batch code as
-a rule change, so sightings, last-seen times, and run counts do not change. In `digest_urgent` mode, urgent selection reads the complete pending
+per provider/search. `enrich.py` adds Greenhouse descriptions and cached LinkedIn
+text between two matching passes. After the run's jobs are stored,
+`main._describe_stored` spends the four-page LinkedIn budget on current and stored
+candidates together: highest action priority, then highest match score, then newest
+first-seen time. With market intelligence disabled, and in dry runs, only the
+current run's jobs are read first, as nothing is stored. Described jobs are judged before alert selection with the same batch code as
+a rule change, so sightings and last-seen times do not change. Run matched/new
+counts reflect the initial match; pending/sent counts reflect description rejudging.
+In `digest_urgent` mode, urgent selection reads the complete pending
 market queue so failed urgent sends can retry, while the 09:00 digest
 picks the `workflow.daily_capacity` best undecided jobs first seen in the last three
 days (`market.pick_daily_top`): one per company, alerted or not, but never a hidden or
