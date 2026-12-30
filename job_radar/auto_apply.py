@@ -1079,6 +1079,7 @@ def _run(config) -> int:
             )
         sent_at = None
         asked = []
+        opened = False
 
         def resolve(question):
             asked.append(asdict(question))
@@ -1125,6 +1126,7 @@ def _run(config) -> int:
                     "required questions have no answer", tuple(unanswered)
                 )
             asked.clear()
+            opened = True
             explicit = answers.resume_path
             resume = (
                 Path(explicit).expanduser()
@@ -1186,6 +1188,13 @@ def _run(config) -> int:
         )
         if sent or asked:
             try:
+                if asked and not opened:
+                    # The early check sees fewer questions than the form showed before.
+                    keys = {question["key"] for question in asked}
+                    asked.extend(
+                        asdict(question) for question in _asked(config, job_id)
+                        if question.key not in keys
+                    )
                 if asked:
                     _write_private(_asked_path(config, job_id), asked)
                 if sent:

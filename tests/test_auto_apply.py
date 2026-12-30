@@ -744,6 +744,22 @@ def test_public_unanswered_saves_alerts_and_retries_after_answer(lane, monkeypat
     assert query("SELECT status FROM form_runs") == [("confirmed",)]
 
 
+def test_early_check_keeps_questions_an_earlier_form_showed(lane, monkeypatch):
+    waiting = job(job_url="https://boards.greenhouse.io/example/jobs/123")
+    shown = Question("optional", "Anything else?", "textarea", False)
+    stale = Question("q", "Older wording", "textarea", True)
+    auto_apply._write_private(
+        auto_apply._asked_path(lane.config, waiting), [asdict(shown), asdict(stale)]
+    )
+    public_questions(monkeypatch, {"questions": [api_question()]})
+    auto_apply.turn(lane.config, True)
+    assert auto_apply.run(lane.config) == 1
+    lane.form.apply.assert_not_called()
+    assert [item.label for item in auto_apply._asked(lane.config, waiting)] == [
+        "Why this role?", "Anything else?",
+    ]
+
+
 def test_public_question_already_known_is_not_counted_new(lane, monkeypatch):
     old = job("old", title="Different role")
     question = Question("previous", "Why this role?", "textarea", True)

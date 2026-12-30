@@ -78,7 +78,7 @@ message. An uncertain submission is never automatically sent again.
 Before starting Chrome, Job Radar reads Greenhouse's public questions with a
 10-second timeout. A required, non-voluntary question that is blocked or has no
 answer skips the attempt through the same saved-question and Telegram result
-path as the browser. This early check ignores location questions, files,
+path as the browser. This early check ignores location and education lookups, files,
 hidden or unknown fields, questions with more than one visible field, and the
 phone widget's country field. Optional and voluntary questions do not stop it.
 Fetch errors, other HTTP statuses, redirects, or unusual JSON fall back to

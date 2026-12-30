@@ -242,6 +242,21 @@ def test_required_questions_ignores_ambiguous_and_nonrequired_fields(monkeypatch
     assert found is not None and [item.label for item in found] == ["First Name"]
 
 
+def test_required_questions_match_the_browser_form(monkeypatch):
+    """Lookups are text boxes there, and option labels have single spaces."""
+    shift = question("Shift?", True, "multi_value_single_select")
+    shift["fields"][0]["values"] = [{"label": " Day  shift\n", "value": 1}]
+    data = {"questions": [
+        shift, *(question("Study", True, "multi_value_single_select", name=name)
+                 for name in ("school--0", "degree--1", "discipline--0")),
+    ]}
+    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(data)))
+    found = form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    )
+    assert found is not None and [item.options for item in found] == [("Day shift",)]
+
+
 def test_country_without_phone_is_a_normal_required_question(monkeypatch):
     data = {"questions": [question("Country", True, name="country")]}
     monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(data)))

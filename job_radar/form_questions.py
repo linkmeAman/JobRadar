@@ -67,6 +67,8 @@ def questions(row: dict):
                 options = tuple(option["label"] for option in values or [])
                 if not all(isinstance(option, str) for option in options):
                     raise ValueError("Option labels must be text.")
+                # Spaced as the browser reads them, so saved answers match both.
+                options = tuple(" ".join(option.split()) for option in options)
                 visible.append(Question(
                     field["name"], item["label"],
                     KINDS.get(field["type"], "unknown"), item["required"], options,
@@ -119,7 +121,9 @@ def required_questions(url: str) -> tuple[Question, ...] | None:
             and field.kind in {"text", "textarea", "select", "multiselect"}
             and field not in location
             and not re.search(r"\b(location|city)\b", field.label, re.I)
-            and field.key not in {"location", "candidate-location"}
+            and not re.fullmatch(
+                r"(candidate-)?location|(school|degree|discipline)(--\d+)?", field.key
+            )
             and not (phone and (
                 field.key == "country" or field.label.strip().casefold() == "country"
             ))
