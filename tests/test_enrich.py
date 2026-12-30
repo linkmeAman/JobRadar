@@ -227,7 +227,7 @@ class StoredCandidateTests(unittest.TestCase):
         self.assertEqual(sorted(self._run()), [1, 4])
         self.assertTrue(dedupe.pending_notifications().empty)
 
-    def test_newest_then_best_within_budget_and_three_days(self) -> None:
+    def test_priority_then_score_then_newest_within_budget_and_three_days(self) -> None:
         self._store(1, hours=80)
         self._store(2, hours=30)
         self._store(3, hours=2)
@@ -241,8 +241,19 @@ class StoredCandidateTests(unittest.TestCase):
         with patch.object(market, "_now", return_value=now):
             self._store(9)
             self._store(10, title="Backend Engineer")
-        self.assertEqual(self._run(3), [10, 9, 3])
-        self.assertEqual(self._run(3), [2])
+        with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+            connection.executemany(
+                "UPDATE market_jobs SET action_priority=?, match_score=? "
+                "WHERE job_url=?",
+                [
+                    (priority, score, f"https://www.linkedin.com/jobs/view/{number}")
+                    for number, priority, score in (
+                        (2, 83, 19), (3, 83, 18), (9, 83, 18), (10, 82, 25)
+                    )
+                ],
+            )
+        self.assertEqual(self._run(3), [2, 9, 3])
+        self.assertEqual(self._run(3), [10])
 
     def test_refusal_and_cooldown_stop_the_retry(self) -> None:
         self._store(1)

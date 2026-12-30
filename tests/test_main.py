@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import ExitStack, nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,11 +17,13 @@ import pandas as pd
 
 from job_radar import (
     dedupe,
+    enrich,
     main,
     market,
     matcher,
     opportunity,
     resume_profile,
+    scrape_state,
     scraper,
 )
 
@@ -56,6 +59,7 @@ class MainTests(unittest.TestCase):
         self.enterContext(patch.object(
             dedupe, "DATABASE_PATH", Path(temporary.name) / "jobs.db"
         ))
+        self.enterContext(patch.object(scrape_state, "DATABASE_PATH", dedupe.DATABASE_PATH))
         self.enterContext(patch.object(main.environment, "load_env_file"))
 
     def test_matching_experience_follows_cv_and_falls_back_to_config(self) -> None:
@@ -348,14 +352,18 @@ class MainTests(unittest.TestCase):
         })
         self.assertEqual(order, ["stored", "automated", "urgent"])
 
-    def test_stored_candidates_get_the_budget_left_before_alerts_are_chosen(self) -> None:
+    def test_linkedin_budget_is_reserved_for_the_combined_queue_before_alerts(
+        self,
+    ) -> None:
         config = _config()
         config["notifications"] = {"mode": "digest_urgent"}
         config["scraping"]["fetch_descriptions"] = True
+        config["market_intelligence"] = {"enabled": True}
         order = []
 
         def add(jobs, *, budget, persist_state):
-            budget["linkedin"] -= 3
+            self.assertEqual(budget, {"linkedin": 0, "ats:greenhouse": 100})
+            self.assertTrue(persist_state)
             return jobs
 
         def describe(budget, *_args):
@@ -380,7 +388,22 @@ class MainTests(unittest.TestCase):
             })
         self.assertNotIn("error", calls)
         self.assertIn("stored_descriptions=failed", "\n".join(logs.output))
-        self.assertEqual(order, ["stored", 1, "urgent"])
+        self.assertEqual(order, ["stored", 4, "urgent"])
+
+    def test_without_stored_market_jobs_this_run_reads_linkedin_first(self) -> None:
+        config = _config()
+        config["scraping"]["fetch_descriptions"] = True
+        budgets = []
+
+        def add(jobs, *, budget, persist_state):
+            budgets.append(dict(budget))
+            return jobs
+
+        self._deliver(pd.DataFrame(), [], **{
+            "load_config": config, "enrich.add_descriptions": add,
+            "_describe_stored": None, "notifier.send_all": 0,
+        })
+        self.assertEqual(budgets, [{"linkedin": 4, "ats:greenhouse": 100}])
 
     def test_realtime_delivery_excludes_automatically_hidden_jobs(self) -> None:
         jobs = pd.DataFrame([
@@ -402,6 +425,74 @@ class MainTests(unittest.TestCase):
         self.assertEqual(
             list(calls["notifier.send_all"].call_args.args[0]["job_id"]), [visible]
         )
+
+    def test_current_and_stored_linkedin_jobs_share_priority_order_before_alerts(
+        self,
+    ) -> None:
+        config = _config()
+        config["scraping"]["fetch_descriptions"] = True
+        config["notifications"] = {"mode": "digest_urgent", "urgent_priority": 70}
+        config["market_intelligence"] = {"enabled": True}
+        stored = pd.DataFrame([
+            {
+                "title": "Backend Engineer", "company": f"Invented {number}",
+                "site": "linkedin",
+                "job_url": f"https://www.linkedin.com/jobs/view/{number}",
+                "location": "Pune, India", "description": None,
+                "match_score": 19, "action_priority": priority,
+                "exclusion_reason": None, "matched": False,
+            }
+            for number, priority in ((101, 83), (102, 55), (103, 50), (104, 40))
+        ])
+        market.persist_evaluated(stored, 1)
+        current = pd.DataFrame([
+            {
+                "title": title, "company": f"Invented {number}",
+                "site": "linkedin",
+                "job_url": f"https://www.linkedin.com/jobs/view/{number}",
+                "location": "Pune, India", "description": None,
+                "date_posted": datetime.now(timezone.utc).isoformat(),
+            }
+            for number, title in (
+                (1, "Python FastAPI Backend Engineer"), (2, "Software Engineer")
+            )
+        ])
+        description = "Python and FastAPI backend services. " * 4
+        strong_id = dedupe.job_id_for(current.iloc[0])
+        select_urgent = market.pending_urgent_jobs
+
+        def urgent(*args, **kwargs):
+            pending = select_urgent(*args, **kwargs)
+            self.assertIn(strong_id, pending["job_id"].tolist())
+            self.assertEqual(
+                pending.set_index("job_id").loc[strong_id, "description"], description
+            )
+            return pending
+
+        with patch.object(enrich.time, "sleep"), patch.object(
+            enrich, "_linkedin", return_value=(description, None)
+        ) as fetch:
+            calls = self._deliver(pd.DataFrame(), [], **{
+                "load_config": config,
+                "_rejudge_stored": None,
+                "resume_profile.load_or_refresh": {
+                    "skills": ["python", "fastapi"], "roles": ["backend engineer"]
+                },
+                "scraper.run_all": scraper.ScrapeOutcome(
+                    current, {"linkedin": {"status": "success"}}
+                ),
+                "matcher.evaluate_jobs": matcher.evaluate_jobs,
+                "matcher.select_matches": matcher.select_matches,
+                "dedupe.filter_new": dedupe.filter_new,
+                "market.pending_urgent_jobs": urgent,
+                "notifier.send_all": 0,
+            })
+        self.assertNotIn("error", calls)
+        self.assertEqual(
+            [call.args[1].rsplit("/", 1)[1] for call in fetch.call_args_list],
+            ["101", "1", "102", "103"],
+        )
+        calls["market.pending_urgent_jobs"].assert_called_once()
 
     def test_partial_telegram_failure_still_emails_delivered_jobs(self) -> None:
         def send_one_then_fail(_jobs, on_sent):
@@ -684,12 +775,14 @@ class MainTests(unittest.TestCase):
 
     def test_dry_run_does_not_validate_send_or_write_sqlite(self) -> None:
         config = _config()
+        config["scraping"]["fetch_descriptions"] = True
         scraped = pd.DataFrame(
             [
                 {
                     "title": "Backend Engineer",
                     "company": "Acme",
-                    "site": "google",
+                    "site": "linkedin",
+                    "job_url": "https://www.linkedin.com/jobs/view/1",
                 }
             ]
         )
@@ -736,7 +829,11 @@ class MainTests(unittest.TestCase):
             "job_radar.main.application_tracker.run_automation"
         ) as application_automation, patch.object(
             main, "_rejudge_stored", autospec=True
-        ) as rejudge:
+        ) as rejudge, patch.object(
+            enrich, "_linkedin", return_value=("Python backend services. " * 5, None)
+        ) as fetch, patch.object(enrich.time, "sleep"), patch.object(
+            main, "_describe_stored"
+        ) as describe:
             main.main(["--dry-run"])
 
         validate.assert_not_called()
@@ -745,6 +842,9 @@ class MainTests(unittest.TestCase):
         send_all.assert_not_called()
         application_automation.assert_not_called()
         rejudge.assert_not_called()
+        describe.assert_not_called()
+        fetch.assert_called_once()
+        self.assertFalse(dedupe.DATABASE_PATH.exists())
         self.assertFalse(run_all.call_args.kwargs["persist_state"])
         self.assertFalse(load_profile.call_args.kwargs["write_cache"])
 

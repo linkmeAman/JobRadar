@@ -232,7 +232,7 @@ def add_descriptions(
 
 
 def fetch_stored(budget: dict[str, int]) -> dict[str, tuple[str, str | None]]:
-    """Spend the rest of the LinkedIn budget on recent stored candidates.
+    """Spend the LinkedIn budget on recent candidates, highest priority first.
 
     LinkedIn refuses job pages for hours at a time, so most jobs get their text
     only on a later run, when they are no longer in the search results.
@@ -257,7 +257,8 @@ def fetch_stored(budget: dict[str, int]) -> dict[str, tuple[str, str | None]]:
                    AND NOT EXISTS (SELECT 1 FROM job_triage t
                                    WHERE t.job_id = m.job_id
                                        AND t.decision IN ('reject', 'ineligible'))
-               ORDER BY m.first_seen_at DESC, m.match_score DESC""",
+               ORDER BY m.action_priority DESC, m.match_score DESC,
+                        m.first_seen_at DESC""",
             (CANDIDATE_SCORE, f"-{RETRY_HOURS} hours"),
         ).fetchall()
     finally:

@@ -258,8 +258,11 @@ previews are disabled for Job Radar messages to keep cards readable on mobile.
 JobSpy searches always read the newest page. `hours_old` is a ceiling: each search
 looks back only to its last success. `scraping.fetch_descriptions` (default
 `false`, production `true`) reads full text for promising LinkedIn and Greenhouse
-jobs before the final match. A run reads at most four LinkedIn job pages: first for
-its own candidates, then for stored ones (see [Sources](sources.md)).
+jobs before the final match. A normal run reads at most four LinkedIn job pages,
+ordered across current and stored candidates by highest action priority, highest
+match score, then newest first-seen time (see [Sources](sources.md)). With market
+intelligence disabled, the current run's candidates are read first. Dry runs read
+only those, without writing.
 
 ## Applications, monitoring, backups, and semantic scoring
 
