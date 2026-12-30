@@ -545,3 +545,22 @@ def test_compare_cli_forms_trap_caught_drop_is_one(tmp_path):
     after["metrics"]["trap_caught"] = 1
     result = run_compare(tmp_path, before, after)
     assert result.returncode == 1, result.stderr
+
+
+def test_recorded_values_are_the_applicants_unless_marked_made_up():
+    person = {
+        "first_name": "Asha",
+        "last_name": "Example",
+        "email": "asha@example.com",
+        "phone": "+919812345678",
+        "country": "+91",
+        "candidate-location": "Pune, Maharashtra, India",
+    }
+    checked = 0
+    for path in sorted((BENCH / "golden_forms").glob("*.json")):
+        form = json.loads(path.read_text(encoding="utf-8"))
+        for key in person.keys() & form.get("expected", {}).keys():
+            if key not in form["made_up"]:
+                assert form["expected"][key] == person[key], (path.name, key)
+                checked += 1
+    assert checked > 50

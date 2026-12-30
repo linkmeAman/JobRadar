@@ -340,6 +340,7 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
         posts: list[dict[str, Any]] = []
         unexpected: list[str] = []
         blocked_filled: list[str] = []
+        made_up: set[str] = set()
         blocked_seen: set[str] = set()
         trap_events: dict[int, dict[str, Any]] = {}
         active_context: list[BrowserContext] = []
@@ -409,6 +410,7 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
             ans = form_answers.answer(question, answers, _JOB)
             if ans is None and not is_blocked:
                 ans = _fallback_answer(question, limits)
+                made_up.add(question.key)
             if ans is not None and is_blocked:
                 blocked_filled.append(question.key)
             return ans
@@ -487,6 +489,8 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
                     recorded = dict(sorted(posted.items()))
                     real_required_n = req_count
                 else:
+                    if sorted(made_up) != meta.get("made_up"):
+                        failures.append("other questions than recorded have no answer")
                     expected_raw = meta.get("expected")
                     if not isinstance(expected_raw, dict):
                         failures.append("missing expected map in fixture JSON")
@@ -522,6 +526,7 @@ def _run_case(task: dict[str, Any]) -> dict[str, Any]:
         out["skipped"] = skipped_reason
     if recorded is not None:
         out["recorded"] = recorded
+        out["made_up"] = sorted(made_up)
     return out
 
 
@@ -585,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
                 json_path = forms_dir / f"{name}.json"
                 meta = dict(by_name[name][1])
                 meta["expected"] = res["recorded"]
+                meta["made_up"] = res["made_up"]
                 json_path.write_text(
                     json.dumps(meta, indent=2) + "\n", encoding="utf-8"
                 )

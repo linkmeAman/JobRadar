@@ -26,5 +26,13 @@
     "question_70868666": "https://example.com/in/asha",
     "question_70868667": "https://example.com/asha",
     "resume": "Asha Example.pdf"
-  }
+  },
+  "made_up": [
+    "country",
+    "email",
+    "first_name",
+    "last_name",
+    "phone",
+    "preferred_name"
+  ]
 }

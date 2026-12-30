@@ -25,7 +25,9 @@ missing, compare the field lists on live pages too before changing what is read.
 
 Each form's `expected` values were recorded once with `run_forms.py --record` and
 checked by hand. Record again only when the filler is meant to enter something else,
-and read the diff: a recorded mistake would count as right.
+and read the diff: a recorded mistake would count as right. `made_up` lists the questions the rules have
+no answer to: the benchmark enters any valid value there, only to reach Submit. Job
+Radar itself stops and asks the owner.
 
 Run from the repository root with an existing local model and browser runtime:
 
