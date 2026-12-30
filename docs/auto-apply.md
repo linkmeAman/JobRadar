@@ -16,17 +16,27 @@ switch **On**. Switch **Off** there to stop further automatic submissions; this
 does not recall an application already sent.
 
 The independent application worker checks every 30 seconds. Only suitable,
-eligible Greenhouse jobs within the configured priority, age, and daily limits
-are candidates. Defaults are priority **50+**, at most **10 per day**, and at
-most **3 days old** for a first try. Once tried, a job stays eligible for
+eligible Greenhouse jobs within the configured priority, age, and application
+limits are candidates. Defaults are priority **50+**, at most **10 per day**, and at
+most **2 per company in 30 days**, with postings at most **3 days old** for a
+first try. Once tried, a job stays eligible for
 **14 days from that first try**, so you have time to answer missing questions.
 See [configuration](configuration.md#auto_apply).
 
 Greenhouse board names come from the shipped `sources/ats_boards.json`, the
 top-level `ats_companies` configuration list, and saved `discovered_companies`.
 An employer-domain link such as `https://careers.example.com/job?gh_jid=123`
-can reach its form only when the company has exactly one Greenhouse board
-across those sources. Multiple boards leave the board name unresolved.
+uses the validated board name kept with the job by the Greenhouse source.
+Older jobs without a valid saved board can reach their form only when the
+company has exactly one Greenhouse board across those sources. No board is
+guessed or probed over the network.
+
+The company cap counts each job once across recorded applications other than
+planned ones and form runs with a sent time or an uncertain submission in the
+last 30 days. Company names use the normal company-name comparison. The job
+being filled in does not count itself. The cap is checked before starting and
+again immediately before Submit; set `auto_apply.max_per_company_30d` to `0`
+to turn it off. The flow shows when a company has reached its limit.
 
 Letters can differ by role: see `skills`, `cover_letter` and `cover_letters` in the
 example file. Fixed rules pick the letter; no text is generated.
@@ -65,6 +75,15 @@ The browser presses Submit only after resolving the form. It checks the
 confirmation before recording an application and sends one Telegram result
 message. An uncertain submission is never automatically sent again.
 
+Before starting Chrome, Job Radar reads Greenhouse's public questions with a
+10-second timeout. A required, non-voluntary question that is blocked or has no
+answer skips the attempt through the same saved-question and Telegram result
+path as the browser. This early check ignores location questions, files,
+hidden or unknown fields, questions with more than one visible field, and the
+phone widget's country field. Optional and voluntary questions do not stop it.
+Fetch errors, other HTTP statuses, redirects, or unusual JSON fall back to
+Chrome. The browser still checks the actual form before Submit.
+
 When required questions have no answer, the current attempt is skipped. Its
 Telegram message starts **Answer needed: company - title** and lists every
 question that still needs an answer, numbered. Labels are shortened to about
@@ -83,7 +102,7 @@ same form by itself while automatic applications are on and the job remains
 eligible. The wait defaults to 14 days after the first attempt
 (`auto_apply.answer_wait_days`), rather than the posting's three-day first-try
 limit. Its questions stay on the dashboard during that window. Closed
-postings, jobs already applied to, duplicate protection, and the daily limit
+postings, jobs already applied to, duplicate protection, and application limits
 still stop submission. After the window ends, use the form address to apply
 by hand.
 

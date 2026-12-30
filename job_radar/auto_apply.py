@@ -551,6 +551,7 @@ def _due(
 ) -> list[dict]:
     """Eligible jobs, or all jobs waiting for answers regardless of today's cap."""
     from . import form_answers, greenhouse_form
+    from .sources.common import validate_slug
 
     current = now or _now()
     if current.tzinfo is None:
@@ -566,6 +567,7 @@ def _due(
     cutoff = (current - timedelta(days=settings.get("max_age_days", 3))).isoformat()
     wait_cutoff = (current - timedelta(days=_wait_days(config))).isoformat()
     recent = (current - timedelta(days=30)).isoformat()
+    company_limit = settings.get("max_per_company_30d", 2)
     with closing(_connect(read_only=True)) as connection:
         connection.row_factory = sqlite3.Row
         count = connection.execute(
@@ -636,6 +638,24 @@ def _due(
                FROM applications a JOIN seen_jobs s USING(job_id)
                WHERE a.status!='planned'"""
         ).fetchall()
+        company_applications = connection.execute(
+            """WITH sent AS (
+                 SELECT job_id FROM applications WHERE status!='planned'
+                   AND julianday(applied_at) BETWEEN julianday(?) AND julianday(?)
+                 UNION SELECT job_id FROM form_runs
+                   WHERE (sent_at IS NOT NULL OR status='unsure')
+                     AND julianday(COALESCE(sent_at,updated_at))
+                         BETWEEN julianday(?) AND julianday(?)
+               )
+               SELECT p.job_id,COALESCE(NULLIF(trim(m.company),''),s.company)
+               FROM sent p LEFT JOIN market_jobs m USING(job_id)
+               LEFT JOIN seen_jobs s USING(job_id)""",
+            (recent, current.isoformat(), recent, current.isoformat()),
+        ).fetchall() if company_limit else ()
+    companies: dict[str, set[str]] = {}
+    for identity, company in company_applications:
+        if company:
+            companies.setdefault(dedupe.normalize_company(company), set()).add(identity)
     postings: dict[str, set[str]] = {}
     for identity, url in sent_urls:
         if not isinstance(url, str):
@@ -682,6 +702,14 @@ def _due(
         if allowed and opening[0] not in allowed:
             dropped[job["job_id"]] = _NEW, "Not on your list of allowed companies"
             continue
+        if company_limit and len(
+            companies.get(opening[0], set()) - {job["job_id"]}
+        ) >= company_limit:
+            dropped[job["job_id"]] = (
+                _NEW, f"Already applied to {company_limit} jobs at this company "
+                "in the last 30 days",
+            )
+            continue
         if openings.get(opening, set()) - {job["job_id"]}:
             dropped[job["job_id"]] = repeated
             continue
@@ -717,6 +745,13 @@ def _due(
             continue
         slugs = boards.get(opening[0], set())
         board = next(iter(slugs)) if len(slugs) == 1 else None
+        try:
+            payload = json.loads(job["raw_payload"] or "{}")
+            kept = payload.get("greenhouse_board") if isinstance(payload, dict) else None
+            if isinstance(kept, str):
+                board = validate_slug(kept)
+        except (ValueError, TypeError):
+            pass
         url = job.pop("tried_form_url") or greenhouse_form.form_url(
             job["job_url"] or "", board
         )
@@ -1012,7 +1047,7 @@ def _undo_attempt(job_id):
 
 
 def _run(config) -> int:
-    from . import form_answers, greenhouse_form
+    from . import form_answers, form_questions, greenhouse_form
     from .sources.mail_alerts import greenhouse_code
 
     _recover(config)
@@ -1073,6 +1108,23 @@ def _run(config) -> int:
             sent_at = gate_time
 
         try:
+            unanswered = []
+            try:
+                for question in form_questions.required_questions(job["form_url"]) or ():
+                    answer = resolve(question)
+                    if answer is None or not greenhouse_form._fits(
+                        question, answer.value, -1
+                    ):
+                        unanswered.append(question)
+            except greenhouse_form.Skip:
+                raise
+            except Exception:
+                unanswered = []
+            if unanswered:
+                raise greenhouse_form.Skip(
+                    "required questions have no answer", tuple(unanswered)
+                )
+            asked.clear()
             explicit = answers.resume_path
             resume = (
                 Path(explicit).expanduser()
@@ -1116,17 +1168,17 @@ def _run(config) -> int:
         except greenhouse_form.BrowserUnavailable:
             _retry_write(lambda: _undo_attempt(job_id))
             raise
+        except greenhouse_form.Skip as exc:
+            status = "unsure" if sent_at is not None else "skipped"
+            reason = str(exc)
+            unanswered, sent = exc.unanswered, ()
         except Exception as exc:
             status = (
                 "unsure" if sent_at is not None
                 else "retry" if isinstance(exc, sqlite3.OperationalError)
                 else "skipped"
             )
-            reason = (
-                str(exc)
-                if isinstance(exc, greenhouse_form.Skip)
-                else (f"Application stopped ({type(exc).__name__})")
-            )
+            reason = f"Application stopped ({type(exc).__name__})"
             unanswered, sent = (), ()
             logging.error("auto_apply=failed error=%s", type(exc).__name__)
         status, reason = _retry_write(

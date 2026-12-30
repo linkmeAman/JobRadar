@@ -189,6 +189,7 @@ applications:
 auto_apply:
   minimum_priority: 50
   max_per_day: 10
+  max_per_company_30d: 2
   max_age_days: 3
   answer_wait_days: 14
   answers_path: "resumes/answers.yaml"

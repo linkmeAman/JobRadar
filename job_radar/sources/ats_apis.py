@@ -126,6 +126,7 @@ def fetch_greenhouse(
                 "job_url": job_url,
                 "description": content[:12000] or None,
                 "detail_url": f"{url}/{int(item['id'])}",
+                "greenhouse_board": normalized_slug,
                 "is_remote": is_remote,
                 "remote_restriction": remote_restriction(location_str),
                 "site": "ats:greenhouse",

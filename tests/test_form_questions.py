@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from job_radar import form_questions
 from job_radar.form_answers import Answers
 from tools import form_questions as tool
 
@@ -198,6 +199,130 @@ def response(data, status=200):
     if status >= 400:
         result.raise_for_status.side_effect = requests.HTTPError(response=result)
     return result
+
+
+@pytest.mark.parametrize("url", [
+    "https://job-boards.greenhouse.io/example/jobs/123",
+    "https://boards.greenhouse.io/example/jobs/123/",
+    "https://boards.eu.greenhouse.io/embed/job_app?for=example&token=123",
+])
+def test_required_questions_fetches_only_the_trusted_board(url, monkeypatch):
+    get = Mock(return_value=response({"questions": [question("Notice period", True)]}))
+    monkeypatch.setattr(requests.Session, "get", get)
+    found = form_questions.required_questions(url)
+    assert found is not None and [item.label for item in found] == ["Notice period"]
+    get.assert_called_once_with(
+        "https://boards-api.greenhouse.io/v1/boards/example/jobs/123",
+        params={"questions": "true"}, timeout=10, allow_redirects=False,
+    )
+
+
+def test_required_questions_ignores_ambiguous_and_nonrequired_fields(monkeypatch):
+    upload = question("Resume", True, "input_file")
+    upload["fields"].append({"name": "resume_text", "type": "textarea"})
+    two_text = question("Either description", True)
+    two_text["fields"].append({"name": "other_text", "type": "input_text"})
+    data = {
+        "questions": [
+            question("First Name", True), question("Phone", name="phone"),
+            question("Country", True, name="country"),
+            question("Location (City)", True),
+            question("Optional detail"), question("Hidden", True, "input_hidden"),
+            question("Attachment", True, "input_file"),
+            question("Unknown widget", True, "novel_widget"), upload, two_text,
+        ],
+        "location_questions": [question("State", True)],
+        "compliance": [{"questions": [question("Voluntary detail", True)]}],
+        "demographic_questions": {"questions": [question("Another detail", True)]},
+    }
+    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(data)))
+    found = form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    )
+    assert found is not None and [item.label for item in found] == ["First Name"]
+
+
+def test_country_without_phone_is_a_normal_required_question(monkeypatch):
+    data = {"questions": [question("Country", True, name="country")]}
+    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(data)))
+    found = form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    )
+    assert found is not None and [item.key for item in found] == ["country"]
+
+
+@pytest.mark.parametrize("url", [
+    "https://foreign.example/example/jobs/123",
+    "https://job-boards.greenhouse.io.foreign.example/example/jobs/123",
+    "http://job-boards.greenhouse.io/example/jobs/123",
+    "https://owner@job-boards.greenhouse.io/example/jobs/123",
+    "https://job-boards.greenhouse.io:444/example/jobs/123",
+    "https://job-boards.greenhouse.io/bad%2Fboard/jobs/123",
+    "https://job-boards.greenhouse.io/example/jobs/not-a-number",
+    "https://job-boards.greenhouse.io/embed/job_app?for=example&token=123&token=456",
+    "https://job-boards.greenhouse.io/embed/job_app?for=example&token=abc",
+])
+def test_required_questions_rejects_unsafe_urls_without_requests(monkeypatch, url):
+    get = Mock(side_effect=AssertionError("No request expected"))
+    monkeypatch.setattr(requests.Session, "get", get)
+    assert form_questions.required_questions(url) is None
+    get.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [
+    response({"questions": []}, 404),
+    response({"questions": []}, 302),
+    response({"questions": []}, 204),
+    response({"questions": "bad"}),
+    response({"questions": [question("Notice period", True)], "compliance": "bad"}),
+    response({"questions": [question("Notice period", True)], "compliance": {}}),
+    response({"questions": [question("Notice period", True)],
+              "demographic_questions": []}),
+    response({"questions": [{"label": "Notice period", "required": True}]}),
+    response({"questions": [{"label": "Notice period", "required": True,
+                             "fields": [{"name": "q", "type": "input_text",
+                                         "values": {}}]}]}),
+])
+def test_required_questions_falls_back_on_bad_status_or_shape(monkeypatch, reply):
+    reply.headers["Location"] = "https://foreign.example/form"
+    get = Mock(return_value=reply)
+    monkeypatch.setattr(requests.Session, "get", get)
+    assert form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    ) is None
+    assert get.call_count == 1
+
+
+@pytest.mark.parametrize("name", [None, [], {}, "", " ", 123])
+def test_required_questions_falls_back_on_invalid_field_name(monkeypatch, name):
+    data = {"questions": [question("Required detail", True, name=name)]}
+    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(data)))
+    assert form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    ) is None
+
+
+def test_required_questions_falls_back_on_oversized_json(monkeypatch):
+    reply = response({"questions": [question("Notice period", True)]})
+    reply.content = b" " * (5 * 1024 * 1024 + 1)
+    monkeypatch.setattr(requests.Session, "get", Mock(return_value=reply))
+    assert form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    ) is None
+
+
+@pytest.mark.parametrize("failure", [requests.Timeout, ValueError])
+def test_required_questions_falls_back_on_fetch_or_json_error(monkeypatch, failure):
+    if failure is requests.Timeout:
+        get = Mock(side_effect=failure)
+    else:
+        reply = response({})
+        reply.json.side_effect = failure
+        get = Mock(return_value=reply)
+    monkeypatch.setattr(requests.Session, "get", get)
+    assert form_questions.required_questions(
+        "https://job-boards.greenhouse.io/example/jobs/123"
+    ) is None
 
 
 def install_boards(tmp_path, monkeypatch, boards):
