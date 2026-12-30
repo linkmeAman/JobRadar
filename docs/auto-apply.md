@@ -55,7 +55,8 @@ Telegram message starts **Answer needed: company - title** and lists every
 question that still needs an answer, numbered. Labels are shortened to about
 150 characters; questions with up to six options show them in brackets. It
 includes the dashboard address, the last day Job Radar will wait in your
-configured timezone, and the form address if you want to apply by hand. It
+configured timezone, and the form address if you want to apply by hand. If you
+do, mark the job as applied, or the form can be filled in a second time. It
 does not include saved answers or other owner details. Very long messages use
 Telegram's usual text limit. A blocked question keeps the usual skipped
 message, because saving an answer cannot make it safe to submit.
@@ -74,8 +75,8 @@ by hand.
 While automatic applications are on, the worker sends at most one reminder
 per day in your configured timezone when applications still need answers. It
 shows how many applications wait, each job's open-question count and last day,
-and the dashboard address. There is no reminder on the day of the first
-answer-needed alert. A failed reminder is tried again; the date is saved only
+and the dashboard address. It comes after the first hour in `notifications.digest_hours`, and
+not on a day that already had an answer-needed alert. A failed reminder is tried again; the date is saved only
 after a successful send. Nothing is sent when no applications are waiting.
 
 Saved answers use a stable hash of the normalized question label, kind, and

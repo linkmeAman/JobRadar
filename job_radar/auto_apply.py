@@ -697,13 +697,17 @@ def _answer_place(config):
     return f"Answer in Applications > Applied for you > Questions to answer: {url}"
 
 
-def _answer_today(config):
+def _answer_now(config):
     zone = ZoneInfo(config.get("notifications", {}).get("timezone", "Asia/Kolkata"))
-    return _now().astimezone(zone).date().isoformat()
+    return _now().astimezone(zone)
 
 
 def _remind_answers(config):
-    today = _answer_today(config)
+    now = _answer_now(config)
+    today = now.date().isoformat()
+    # No message in the night: wait for the first digest hour.
+    if now.hour < market.digest_hours(config.get("notifications") or {})[0]:
+        return
     if scrape_state.get_runtime_value(_ANSWER_REMINDER_DATE) == today:
         return
     jobs = _due(config, waiting_for_answers=True)
@@ -738,7 +742,17 @@ def _answer_message(config, job, unanswered):
             open_questions.setdefault(identity, question)
     if not open_questions:
         return None
-    lines = [f"Answer needed: {job['company']} - {job['title']}"]
+    created_at = _read_runs(
+        "SELECT created_at FROM form_runs WHERE job_id=?", (job["job_id"],)
+    )[0][0]
+    # Telegram cuts long messages at the end, so the questions come last.
+    lines = [
+        f"Answer needed: {job['company']} - {job['title']}",
+        _answer_place(config),
+        "The tool will then fill in this same form by itself.",
+        f"Last day to answer: {_answer_day(config, created_at)}.",
+        f"Or apply by hand and mark it as applied: {job['form_url']}",
+    ]
     for number, question in enumerate(open_questions.values(), 1):
         label = " ".join(question.label.split())
         if len(label) > 150:
@@ -748,15 +762,6 @@ def _answer_message(config, job, unanswered):
             if 0 < len(question.options) <= 6 else ""
         )
         lines.append(f"{number}. {label}{options}")
-    created_at = _read_runs(
-        "SELECT created_at FROM form_runs WHERE job_id=?", (job["job_id"],)
-    )[0][0]
-    lines.extend((
-        _answer_place(config),
-        "The tool will then fill in this same form by itself.",
-        f"Last day to answer: {_answer_day(config, created_at)}.",
-        f"Apply by hand: {job['form_url']}",
-    ))
     return "\n".join(lines)
 
 
@@ -792,7 +797,9 @@ def _notify(
     try:
         notifier.send_text(detail)
         if answer_needed:
-            scrape_state.set_runtime_value(_ANSWER_REMINDER_DATE, _answer_today(config))
+            scrape_state.set_runtime_value(
+                _ANSWER_REMINDER_DATE, _answer_now(config).date().isoformat()
+            )
     except Exception as exc:
         logging.error("auto_apply_notification=failed error=%s", type(exc).__name__)
 

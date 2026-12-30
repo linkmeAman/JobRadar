@@ -722,7 +722,7 @@ def test_new_unknown_questions_are_reported_and_stored(lane):
     lane.notify.assert_called_once()
     text = lane.notify.call_args.args[0]
     assert text.startswith("Answer needed: Example Labs - Backend Engineer\n")
-    assert "1. Notice period\n" in text
+    assert text.endswith("\n1. Notice period")
     assert "http://127.0.0.1:8765" in text
     assert "Last day to answer: 12 January." in text
     assert auto_apply.overview(lane.config)["questions"][0]["label"] == "Notice period"
@@ -761,8 +761,8 @@ def test_answer_alert_lists_all_current_questions_without_owner_values(
     assert auto_apply.run(lane.config) == 1
     lane.notify.assert_called_once()
     text = lane.notify.call_args.args[0]
-    assert text.splitlines()[:4] == [
-        "Answer needed: Example Labs - Backend Engineer",
+    assert text.startswith("Answer needed: Example Labs - Backend Engineer\n")
+    assert text.splitlines()[-3:] == [
         "1. Work schedule [Day, Night, Flexible, Weekdays, Weekends, Any]",
         "2. " + " ".join(long.label.split())[:149] + "…",
         "3. Preferred team",
@@ -773,7 +773,10 @@ def test_answer_alert_lists_all_current_questions_without_owner_values(
     assert "http://localhost:9876" in text
     assert "fill in this same form by itself" in text
     assert "Last day to answer: 08 January." in text
-    assert "Apply by hand: https://boards.greenhouse.io/ex/jobs/aaaaaa" in text
+    assert (
+        "Or apply by hand and mark it as applied: "
+        "https://boards.greenhouse.io/ex/jobs/aaaaaa"
+    ) in text
     assert scrape_state.get_runtime_value(
         auto_apply._ANSWER_REMINDER_DATE
     ) == "2026-12-30"
@@ -892,7 +895,11 @@ def test_answer_reminder_once_per_local_day_after_first_alert(
     assert first.startswith("Answer needed:")
     # Midnight in Kolkata, while UTC is still on the first alert's day.
     midnight = NOW.replace(hour=18, minute=30)
+    morning = midnight + timedelta(hours=9)
     monkeypatch.setattr(auto_apply, "_now", lambda: midnight)
+    worker_tick()
+    assert lane.notify.call_count == 1
+    monkeypatch.setattr(auto_apply, "_now", lambda: morning)
     job("other", company="Other Example")
     second = Question("schedule", "Work schedule", "text", True)
     answered = Question("answered", "Start date", "text", True)
@@ -917,7 +924,7 @@ def test_answer_reminder_once_per_local_day_after_first_alert(
     ) == "2026-12-30"
     worker_tick()
     assert lane.notify.call_count == 2
-    monkeypatch.setattr(auto_apply, "_now", lambda: midnight + timedelta(days=1))
+    monkeypatch.setattr(auto_apply, "_now", lambda: morning + timedelta(days=1))
     worker_tick()
     assert lane.notify.call_count == 3
 
