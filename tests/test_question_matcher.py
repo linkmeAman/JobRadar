@@ -363,3 +363,10 @@ def test_salary_suggestion_keeps_the_asked_unit(kind, label, expected):
 def test_duration_and_experience_suggestions_reject_wrong_units(answers, kind, label):
     values = {**answers.values, "total_years": 3, "relevant_years": 2}
     assert propose(question(label), kind, replace(answers, values=values)) is None
+
+
+def test_an_unsure_model_suggests_nothing(command):
+    command("print(json.dumps([[['notice_period', .59]], [['notice_period', .6]]]))")
+    assert matcher.kinds(["Unsure", "Sure"]) == {
+        "Unsure": (), "Sure": ("notice_period",),
+    }
