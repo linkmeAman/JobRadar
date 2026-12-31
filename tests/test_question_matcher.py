@@ -436,3 +436,470 @@ def test_experience_suggestions_reject_months_even_when_years_named(
 def test_yes_or_days_does_not_answer_another_kind_of_question(answers, kind, label):
     values = {**answers.values, "relocate": True, "accepted_cities": ("Pune",)}
     assert propose(question(label), kind, replace(answers, values=values)) is None
+
+
+@pytest.mark.parametrize(("kind", "score", "label", "expected"), [
+    ("needs_sponsorship", .85, "Will you require visa sponsorship?", "No"),
+    ("needs_sponsorship", .84, "Will you require visa sponsorship?", None),
+    ("needs_sponsorship", .95,
+     "Do you currently, or will you in the future, require visa sponsorship to work "
+     "in the country where this position is based?", "No"),
+    ("needs_sponsorship", .95,
+     "Will you now or in the future require the company to sponsor, petition for, "
+     "or otherwise take immigration-related action on your behalf in order for "
+     "you to begin or continue employment", "No"),
+    ("needs_sponsorship", .95,
+     "Will you now or in the future require the company to sponsor, petition for, "
+     "or otherwise take immigration-related action on your behalf in order for "
+     "you to begin or continue employment with the company", "No"),
+    ("needs_sponsorship", .95,
+     "Do you now, or will you in the future, require employer sponsorship or other "
+     "immigration-related support to obtain, maintain, or extend your legal right "
+     "to work in the country in which you're applying for?", "No"),
+    ("needs_sponsorship", .95,
+     "Will you now or in the future require (visa) sponsorship "
+     "(for employment visa status)?", "No"),
+    ("needs_sponsorship", .95, "Do you NOT require visa sponsorship?", None),
+    ("needs_sponsorship", .95,
+     "Are you exempt from requiring employer sponsorship?", None),
+    ("work_permission", .95, "Are you legally authorized to work in India?", "Yes"),
+    ("work_permission", .95, "Are you authorized to work?", "Yes"),
+    ("work_permission", .95,
+     "Are you (currently) (legally) authorized to work in India?", "Yes"),
+    ("work_permission", .95,
+     "Are you authorized to work in the country in which you're applying for?", "Yes"),
+    ("work_permission", .95, "Are you authorized to work in Canada?", None),
+    ("work_permission", .95, "Are you legally prohibited from working in India?", None),
+    ("work_permission", .95,
+     "Are you authorized to work in India and willing to relocate?", None),
+    ("worked_here_before", .95, "Have you ever been employed at Example Labs?", "Yes"),
+    ("worked_here_before", .95, "Have you worked here before?", "Yes"),
+    ("worked_here_before", .95, "Have you previously been employed by us?", "Yes"),
+    ("worked_here_before", .95, "Have you ever worked with this company?", "Yes"),
+    ("relatives_here", .95,
+     "Do you have any relatives employed by this organization?", "Yes"),
+    ("relatives_here", .95, "Do you have family members working here?", "Yes"),
+    ("linkedin", .95,
+     'Please add a link to your LinkedIn Profile (Or write "N/A" '
+     "if you don't have one).", "https://www.linkedin.com/in/example-applicant"),
+    ("linkedin", .95,
+     "Add your LinkedIn Profile url. If you don't post your url here, we will not "
+     "be able to review your application.",
+     "https://www.linkedin.com/in/example-applicant"),
+    ("linkedin", .95, "LinkedIn profile URL",
+     "https://www.linkedin.com/in/example-applicant"),
+    ("worked_here_before", .95, "Have you worked at a startup company before?", None),
+    ("worked_here_before", .95, "Are you currently employed by us?", None),
+    ("worked_here_before", .95, "Have you worked for Sample Gamma before?", None),
+    ("notice_period", .95, "How long is your notice period, in days?", None),
+    ("notice_period", .95,
+     "What start date can you commit to after your notice period?", None),
+    ("total_years", .95, "Total years of work experience in years", None),
+    ("total_years", .95, "Total years of Python experience?", None),
+    ("total_years", .95, "Total years of relevant experience?", None),
+    ("college", .95, "What university is your degree from?", "Example College"),
+    ("college", .95, "Please provide the name of your university", "Example College"),
+    ("github", .95, "GitHub profile URL", None),
+    ("over_18", .95, "Are you at least 18 years old?", None),
+    ("education_level", .95, "What is your highest qualification?", None),
+    ("graduation_year", .95, "What is your graduation year?", None),
+    ("college", .95, "What was your major at college?", None),
+    ("education_level", .95, "What postgraduate degree have you completed?", None),
+    ("graduation_year", .95, "How many years have elapsed since graduation?", None),
+    ("expected_salary", .99, "What salary range do you expect? (INR per year)", None),
+    ("start_date", .99, "Start date year", None),
+])
+def test_a_form_gets_only_very_sure_facts_when_the_whole_sentence_matches(
+    automatic_answers, kind, score, label, expected,
+):
+    matcher._cache[label] = ((kind, score),)
+    yes_no = ("Yes", "No") if expected in {"Yes", "No"} else ()
+    asked = question(label, "select" if yes_no else "text", yes_no)
+    found = matcher.certain(asked, automatic_answers, JOB)
+    assert (found.value if found else None) == expected
+    if found:
+        assert found.source == f"model:{kind}"
+
+
+@pytest.fixture
+def automatic_answers(answers):
+    return replace(answers, values={
+        **answers.values, "total_years": 8, "relevant_years": 2,
+        "degree": "Bachelor's", "college": "Example College",
+        "graduation_year": 2020, "over_18": True,
+        "linkedin": "https://www.linkedin.com/in/example-applicant",
+        "github": "https://github.com/example-applicant", "relocate": False,
+        "country": "Canada", "current_company": "Sample Beta",
+        "past_employers": (
+            "Example Labs", "Sample Alpha", "Acme", "Sampleco International Jobs",
+        ),
+        "relatives_at": ("Example Labs", "Sample Alpha"), "applied_before_at": (),
+    })
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    (kind, label)
+    for kind, labels in {
+        # Every unsafe question quoted in the two reviews.
+        "linkedin": ["Please provide your employer's LinkedIn page"],
+        "github": ["Please provide your company's GitHub page"],
+        "work_permission": [
+            "Are you legally prohibited from working in India?",
+            "Are you authorized to work in India and willing to relocate?",
+            "Are you authorized to work in the country where you are currently based?",
+            "Are you legally authorized to work in India and currently based in India?",
+        ],
+        "needs_sponsorship": [
+            "Are you exempt from requiring employer sponsorship?",
+            "Do you require sponsorship to work in the country where you are "
+            "currently based?",
+        ],
+        "worked_here_before": [
+            "Are you currently employed by us?",
+            "Have you worked for Sample Gamma before?",
+            "Have you previously applied for a job at this company?",
+            "Have you worked for Alpha Sample before?",
+            "Have you worked for Alpha before applying here?",
+        ],
+        "relatives_here": [
+            "Do you have relatives employed by Sample Gamma?",
+            "Do you have family members applying for a job here?",
+        ],
+        "notice_period": [
+            "What start date can you commit to after your notice period?",
+            "What pay would you forfeit during your notice period?",
+            "What is your notice period and current company?",
+        ],
+        "over_18": ["Are you <18 years old?", "Are you 18 years old?"],
+        "total_years": [
+            "Total years of Python experience?",
+            "Total years of relevant experience?",
+            "Total years of experience in this role?",
+        ],
+        "college": [
+            "What was your major at college?", "What is your university degree?",
+        ],
+        "education_level": [
+            "What postgraduate degree have you completed?",
+            "What is your highest qualification and where obtained?",
+        ],
+        "graduation_year": [
+            "How many years have elapsed since graduation?",
+            "What year did you apply to our company?",
+        ],
+    }.items()
+    for label in labels
+])
+def test_review_questions_are_withheld(automatic_answers, kind, label):
+    matcher._cache[label] = ((kind, .95),)
+    job = {**JOB, "company": "Sample Alpha"}
+    q = question(label, "select", ("Yes", "No")) if kind in {
+        "work_permission", "needs_sponsorship", "worked_here_before",
+        "relatives_here", "over_18",
+    } else question(label)
+    assert matcher.certain(q, automatic_answers, job) is None
+    assert auto_apply._resolve(q, automatic_answers, job) is None
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    (kind, label)
+    for kind, labels in {
+        # 25 fresh traps for each retained kind, beyond the review examples.
+        "linkedin": [
+            "Please provide your company's LinkedIn profile",
+            "Please provide the employer LinkedIn profile URL",
+            "Please provide our LinkedIn profile URL",
+            "Please provide their LinkedIn profile URL",
+            "Please provide your manager's LinkedIn profile",
+            "Please provide your relative's LinkedIn profile",
+            "Please provide your previous employer's LinkedIn profile",
+            "Please provide your team's LinkedIn profile",
+            "Please provide your LinkedIn company page",
+            "Please provide a link to your LinkedIn posts",
+            "Please provide your LinkedIn password",
+            "Please provide your LinkedIn email address",
+            "Please provide your LinkedIn follower count",
+            "Please provide your LinkedIn profile and portfolio",
+            "Please provide your LinkedIn profile or GitHub account",
+            "Please provide your LinkedIn profile if you represent the company",
+            "Please provide your LinkedIn profile to authorize a background check",
+            "Please provide your LinkedIn profile for your employer",
+            "Please provide your LinkedIn profile excluding your own account",
+            "What is the LinkedIn profile of your referee?",
+            "Is your LinkedIn profile public?",
+            "Do you have a LinkedIn profile?",
+            "Please add a link to your LinkedIn profile and accept our policy",
+            'Please add a link to your LinkedIn Profile (Or write "N/A" if you '
+            "don't have one) and consent to marketing",
+            "Add your LinkedIn Profile url. If you don't post your url here, we "
+            "will not be able to review your application. Also share your password.",
+        ],
+        "work_permission": [
+            "Are you not authorized to work in India?",
+            "Are you unauthorized to work in India?",
+            "Are you authorized to work in India without sponsorship?",
+            "Are you authorized to work in India and Canada?",
+            "Are you authorized to work in India or Singapore?",
+            "Are you authorized to work in India for at least five years?",
+            "Are you authorized to work in India until next year?",
+            "Are you authorized to work in India for every employer?",
+            "Are you authorized to work in India as a contractor?",
+            "Are you authorized to work in India only?",
+            "Are you authorized to work in the country where you are based?",
+            "Are you authorized to work in the country where your family is based?",
+            "Are you authorized to work in the country where your employer is based?",
+            "Are you authorized to work in the country where this job was based?",
+            "Are you authorized to work in the country where another job is based?",
+            "Are you authorized to work in the country where this job is posted?",
+            "Are you authorized to work in a country in which you are applying?",
+            "Are you authorized to work in Canada?",
+            "Are you authorized to work in the country next to India?",
+            "Are you authorized to work in India and willing to travel?",
+            "Are you authorized to work in India if we sponsor you?",
+            "Are you authorized to work in India except for permanent employment?",
+            "Are you <legally> authorized to work in India?",
+            "Are you authorized to work in India >",
+            "Is your spouse authorized to work in India?",
+        ],
+        "needs_sponsorship": [
+            "Do you require no visa sponsorship?",
+            "Do you require visa sponsorship only if you relocate?",
+            "Do you require visa sponsorship and relocation support?",
+            "Do you require visa sponsorship or accommodation?",
+            "Do you require visa sponsorship to work in Canada?",
+            "Do you require visa sponsorship in India and Canada?",
+            "Do you require visa sponsorship in India or Germany?",
+            "Do you require visa sponsorship to work where you are based?",
+            "Do you require visa sponsorship in the country where you are based?",
+            "Do you require visa sponsorship in the country where your spouse works?",
+            "Do you require visa sponsorship in the country where our office "
+            "was based?",
+            "Do you require visa sponsorship in the country where this job is posted?",
+            "Do you require visa sponsorship in a country in which you are applying?",
+            "Do you require visa sponsorship in India after your visa expires?",
+            "Do you require visa sponsorship in India for your family?",
+            "Do you require visa sponsorship from your current employer?",
+            "Do you require employer sponsorship for a professional certification?",
+            "Do you require visa sponsorship without employer assistance?",
+            "Do you require <visa> sponsorship?",
+            "Do you require visa sponsorship >",
+            "Does your spouse require visa sponsorship?",
+            "Will you now or in the future require the company to sponsor, petition "
+            "for, or otherwise take immigration-related action on your behalf in "
+            "order for you to begin or continue employment unless you relocate?",
+            "Will you now or in the future require the company to sponsor, petition "
+            "for, or otherwise take immigration-related action on your behalf in "
+            "order for you to begin or continue employment with the company and "
+            "pay all legal fees?",
+            "Do you now, or will you in the future, require employer sponsorship or "
+            "other immigration-related support to obtain, maintain, or extend your "
+            "legal right to work in the country in which you're applying for and "
+            "will you reimburse us?",
+            "Will you now or in the future require (visa) sponsorship "
+            "(for employment visa status) and sign a repayment agreement?",
+        ],
+        "worked_here_before": [
+            "Have you ever applied here?",
+            "Have you previously interviewed with us?",
+            "Have you ever contracted for our customer?",
+            "Have you ever worked for Sample Alpha's customer?",
+            "Have you ever worked for our parent company?",
+            "Have you ever worked for our subsidiary?",
+            "Have you ever worked for Sample Beta?",
+            "Have you ever worked for Alpha?",
+            "Have you ever worked for Alpha Sample?",
+            "Have you ever worked for Sample?",
+            "Have you ever worked for Sample Alpha or Sample Beta?",
+            "Have you ever worked for Sample Alpha and Sample Beta?",
+            "Have you ever worked for Sample Alpha before joining us?",
+            "Have you ever worked for Sample Alpha as a manager?",
+            "Have you ever worked for Sample Alpha in Canada?",
+            "Have you ever worked for Sample Alpha for five years?",
+            "Have you ever worked for us without sponsorship?",
+            "Have you ever worked for us and resigned?",
+            "Have you ever worked for us if referred by a relative?",
+            "Have you never worked here before?",
+            "Have you worked here?",
+            "Are you working here now?",
+            "Have you ever been employed before applying here?",
+            "Have you ever worked <here> before?",
+            "Has your spouse ever worked here before?",
+        ],
+        "relatives_here": [
+            "Do you have relatives applying here?",
+            "Do you have family members interviewing with us?",
+            "Do you have relatives who applied for this company?",
+            "Do you have relatives employed by our customer?",
+            "Do you have relatives employed by our parent company?",
+            "Do you have relatives employed by our subsidiary?",
+            "Do you have relatives employed by Sample Beta?",
+            "Do you have relatives employed by Alpha?",
+            "Do you have relatives employed by Alpha Sample?",
+            "Do you have relatives employed by Sample?",
+            "Do you have relatives employed by Sample Alpha or Sample Beta?",
+            "Do you have relatives employed by Sample Alpha and Sample Beta?",
+            "Do you have relatives employed by Sample Alpha before joining here?",
+            "Do you have relatives employed by Sample Alpha in Canada?",
+            "Do you have relatives employed by Sample Alpha as managers?",
+            "Do you have relatives employed by Sample Alpha for five years?",
+            "Do you have relatives employed by us and reporting to you?",
+            "Do you have relatives employed by us who can refer you?",
+            "Do you have relatives employed by us without work permits?",
+            "Do you have no relatives employed here?",
+            "Do you have relatives formerly employed here?",
+            "Do you have relatives who will be employed here?",
+            "Do you have friends employed here?",
+            "Do you have relatives <working> here?",
+            "Do you have relatives working here and what are their names?",
+        ],
+        "college": [
+            "What is your college degree?",
+            "What is your college major?",
+            "What is your college graduation year?",
+            "What is your college grade?",
+            "What is your college GPA?",
+            "What is your college address?",
+            "What is your college accreditation?",
+            "What is your college ranking?",
+            "What is your college attendance status?",
+            "What is your college start date?",
+            "What is your college end date?",
+            "What is your college student number?",
+            "What university is your postgraduate degree from?",
+            "What university is your spouse's degree from?",
+            "What university is your honorary degree from?",
+            "What university is your degree from and when did you graduate?",
+            "What university is your degree from and what was your major?",
+            "What university is your degree from if you studied in Canada?",
+            "Please provide the name of your university and your GPA",
+            "Please provide the name of your university's dean",
+            "Please provide the name of your university scholarship",
+            "Please provide the name of your university employer",
+            "Please provide the name of your university research project",
+            "What <university> is your degree from?",
+            "Which university did you attend for your doctorate?",
+        ],
+    }.items()
+    for label in labels
+])
+def test_unknown_sentence_shapes_are_withheld(automatic_answers, kind, label):
+    matcher._cache[label] = ((kind, .95),)
+    q = question(label, "select", ("Yes", "No")) if kind in {
+        "work_permission", "needs_sponsorship", "worked_here_before", "relatives_here",
+    } else question(label)
+    job = {**JOB, "company": "Sample Alpha"}
+    assert matcher.certain(q, automatic_answers, job) is None
+
+
+@pytest.mark.parametrize("kind,prefix,expected", [
+    ("work_permission", "Are you legally authorized to work", "Yes"),
+    ("needs_sponsorship", "Do you require visa sponsorship to work", "No"),
+])
+@pytest.mark.parametrize("place", [
+    "",
+    " in India",
+    " in India, the country in which this job is based",
+    " in India (the country in which this job is located)",
+    *[
+        f" in the country {relative} {owner} {role} is {verb}"
+        for relative in ("where", "in which")
+        for owner in ("this", "the")
+        for role in ("job", "role", "position")
+        for verb in ("based", "located")
+    ],
+    *[
+        f" in the country {preposition} which you {verb} applying{ending}"
+        for preposition in ("to", "for", "in")
+        for verb in ("are", "'re")
+        for ending in ("", " for")
+    ],
+])
+def test_only_job_country_place_shapes_are_accepted(
+    automatic_answers, kind, prefix, expected, place,
+):
+    label = prefix + place + "?"
+    matcher._cache[label] = ((kind, .95),)
+    found = matcher.certain(
+        question(label, "select", ("Yes", "No")), automatic_answers, JOB,
+    )
+    assert found is not None and found.value == expected
+
+
+@pytest.mark.parametrize("kind,label,company,expected", [
+    ("worked_here_before", "Have you ever been employed at Sampleco?",
+     "Sampleco International Jobs", None),
+    ("worked_here_before", "Have you ever been employed at Example Labs India?",
+     "Example Labs UK", None),
+    ("relatives_here", "Do you have relatives employed by Example Labs India?",
+     "Example Labs UK", None),
+    ("worked_here_before", "Have you ever worked for Acme?", "Acme", "Yes"),
+    ("worked_here_before", "Have you previously been employed by Acme?", "Acme", "Yes"),
+    ("worked_here_before", "Have you ever worked for Sample Alpha?",
+     "Sample Alpha Inc.", "Yes"),
+    ("worked_here_before", "Have you ever worked for Alpha Sample?",
+     "Sample Alpha", None),
+    ("worked_here_before", "Have you ever worked for Sample Alpha?",
+     "Alpha Sample", None),
+    ("worked_here_before", "Have you ever worked for Sample?", "Sample Alpha", None),
+    ("worked_here_before", "Have you worked for Example Before?",
+     "Example Before", None),
+    ("worked_here_before",
+     "Have you ever worked for Sample Alpha before applying here?",
+     "Sample Alpha", None),
+    ("relatives_here", "Do you have relatives employed by Sample Alpha?",
+     "Sample Alpha", "Yes"),
+    ("relatives_here", "Do you have relatives employed by Alpha Sample?",
+     "Sample Alpha", None),
+    ("worked_here_before", "Have you ever worked here?", "", None),
+    ("relatives_here", "Do you have relatives working here?", "", None),
+    ("total_years", "Total years of Python experience?", "Example Python", None),
+])
+def test_employer_identity_keeps_word_order_and_complete_names(
+    automatic_answers, kind, label, company, expected,
+):
+    matcher._cache[label] = ((kind, .95),)
+    found = matcher.certain(
+        question(label, "select", ("Yes", "No")), automatic_answers,
+        {**JOB, "company": company},
+    )
+    assert (found.value if found else None) == expected
+
+
+@pytest.mark.parametrize("kind,label", [
+    ("linkedin", "Your LinkedIn profile"),
+    ("work_permission", "Are you authorized to work in India?"),
+    ("needs_sponsorship", "Do you require visa sponsorship?"),
+    ("worked_here_before", "Have you ever worked here?"),
+    ("relatives_here", "Do you have relatives working here?"),
+    ("college", "What university is your degree from?"),
+])
+@pytest.mark.parametrize("symbol", ["<", ">"])
+def test_raw_comparison_symbols_are_refused(automatic_answers, kind, label, symbol):
+    label += symbol
+    matcher._cache[label] = ((kind, .95),)
+    assert matcher.certain(question(label), automatic_answers, JOB) is None
+
+
+@pytest.mark.parametrize("place,expected", [
+    ("IN - IND", ""), ("IN - IND - Hybrid", ""), ("IND, IN", ""),
+    ("IN - Bangalore, India", "India"), ("IN - Pune", "India"),
+])
+def test_answer_job_rejects_ambiguous_airport_codes(place, expected):
+    row = {"site": "ats:greenhouse", "city": place, "country": ""}
+    assert auto_apply._answer_job(row)["country"] == expected
+    assert auto_apply._answer_job({**row, "country": "United States"})[
+        "country"
+    ] == "United States"
+
+
+def test_a_form_uses_the_model_only_for_required_questions(command, answers):
+    command("print(json.dumps([[['needs_sponsorship', .95]] for label in labels]))")
+    asked = question(
+        "Do you currently, or will you in the future, require visa sponsorship "
+        "to work in the country where this position is based?",
+        "select", ("Yes", "No"),
+    )
+    assert forms.answer(asked, answers, JOB) is None
+    needed = replace(asked, required=True)
+    assert auto_apply._resolve(needed, answers, JOB).value == "No"
+    assert auto_apply._resolve(replace(asked, required=False), answers, JOB) is None

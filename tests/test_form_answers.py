@@ -1788,6 +1788,42 @@ def test_cover_letters_are_validated(paths, details, letters):
         write_answers(paths, details)
 
 
+@pytest.mark.parametrize("entries", [
+    "text", {}, ["text"], [{"text": "Example answer."}],
+    [{"for": [], "text": "Example answer."}],
+    [{"for": "project", "text": "Example answer."}],
+    [{"for": ["!!!"], "text": "Example answer."}],
+    [{"for": [None], "text": "Example answer."}],
+    [{"for": ["project"], "text": "   "}],
+    [{"for": ["project"], "text": 123}],
+    [{"for": ["project"], "text": "Example {company}."}],
+    [{"for": ["project"], "text": "Example {role}."}],
+    [{"for": ["project"], "text": "Example {skills}."}],
+    [{"for": ["project"], "text": "Example {unknown}."}],
+    [{"for": ["project"], "text": "Example }"}],
+    [{"for": ["project"], "text": "Example answer.", "extra": True}],
+])
+def test_written_answers_are_validated(paths, details, entries):
+    details["written_answers"] = entries
+    with pytest.raises(forms.AnswersError, match="written answers"):
+        write_answers(paths, details)
+
+
+@pytest.mark.parametrize("entries", [None, "", [], [
+    {"for": ["describe a project"], "text": "Example project answer.\nSecond line."},
+]])
+def test_written_answers_are_optional_and_never_resolve_a_form(paths, details, entries):
+    details["written_answers"] = entries
+    answers = write_answers(paths, details)
+    assert forms.problems(answers) == []
+    question = forms.Question("q", "Describe a project", "textarea", True)
+    assert forms.answer(question, answers, JOB) is None
+    if entries:
+        assert answers.values["written_answers"][0]["for"] == ("describe a project",)
+        with pytest.raises(TypeError):
+            answers.values["written_answers"][0]["text"] = "Changed"
+
+
 def test_skill_years_accept_other_spellings(paths, details):
     details["skill_years"] = {"PostgreSQL": 1.5}
     answers = write_answers(paths, details)
@@ -2670,3 +2706,22 @@ def test_reach_answers(details, label, job, expected):
     assert plain is None or "remote" not in label
     if job:
         assert plain is None
+
+
+def test_education_block_uses_education_facts_and_only_years(paths, details):
+    details |= {"field_of_study": "Information Technology", "study_start_year": 2018}
+    answers = write_answers(paths, details)
+    start = forms.Question("start-year--0", "Start date year", "text", True)
+    end = forms.Question("end-year--0", "End date year", "text", True)
+    subject = forms.Question("discipline--0", "Discipline", "text", True)
+    assert [forms.answer(q, answers, {}).value for q in (start, end, subject)] == [
+        "2018", "2021", "Information Technology",
+    ]
+    assert forms.about(start) == forms.about(subject) == "Your education"
+    other = forms.Question("question_1", "Start date year", "text", True)
+    assert forms.about(other) == "" and forms.answer(other, answers, {}) is None
+    with pytest.raises(forms.AnswersError):
+        forms.remember(paths[1], start, "2027-01-30")
+    # Saved from a wrong suggestion before years were checked: the fact is used.
+    forms.remember(paths[1], other, "2027-01-30")
+    assert forms.answer(start, forms.load(*paths), {}).value == "2018"

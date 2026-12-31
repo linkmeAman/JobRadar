@@ -1031,6 +1031,25 @@ class RejudgeTests(unittest.TestCase):
         with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
             return connection.execute(sql, parameters).fetchall()
 
+    def test_rejudging_lets_a_waiting_save_in_between_small_batches(self):
+        self._seed()
+        writes = []
+
+        def save(_seconds):
+            with sqlite3.connect(dedupe.DATABASE_PATH, timeout=0) as connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO runtime_state(key, value) VALUES('x', '1')"
+                )
+            writes.append(1)
+
+        batch = main._rejudge_batch
+        with patch.object(main.time, "sleep", save), patch.object(
+            main, "_rejudge_batch",
+            lambda *args, limit: batch(*args, limit=1 if limit == 50 else limit),
+        ):
+            self._rejudge(self.java)
+        self.assertEqual(len(writes), 2)
+
     def test_cv_switch_rejudges_both_ways_and_revives_only_unsent_alerts(self):
         self._seed()
         original = self._rows(
@@ -1333,7 +1352,7 @@ class RejudgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "second batch"):
                 self._rejudge(self.java)
         self.assertEqual(calls, 2)
-        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(200,)])
+        self.assertEqual(self._rows("SELECT SUM(matched) FROM market_jobs"), [(50,)])
         # The old CV counts as unjudged too, so switching back repairs the batch.
         self.assertNotIn("judged_with", dict(self._rows("SELECT * FROM runtime_state")))
         self._rejudge(self.python)

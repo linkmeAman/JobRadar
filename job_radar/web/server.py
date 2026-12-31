@@ -1083,9 +1083,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                     auto_apply.save_answer(
                         main.load_config(), body["question_id"], value
                     )
-                    _audit("auto_apply_answer_saved", None, {
-                        "question_id": body["question_id"],
-                    })
+                    try:
+                        _audit("auto_apply_answer_saved", None, {
+                            "question_id": body["question_id"],
+                        })
+                    except sqlite3.Error as exc:
+                        # The answer is in its file already: do not report a failure.
+                        logging.warning("answer_audit=skipped error=%s", exc)
                 else:
                     if set(body) != {"on"} or not isinstance(body["on"], bool):
                         raise ValueError("on must be true or false")
@@ -1095,6 +1099,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     _audit("auto_apply_turned", None, {"on": body["on"]})
                 self._json({"ok": True})
             except (ValueError, sqlite3.Error) as exc:
+                logging.warning("auto_apply_save=refused reason=%s", exc)
                 self._error(str(exc), HTTPStatus.BAD_REQUEST)
             return
         if path in {"/api/automations", "/api/automations/preview"}:

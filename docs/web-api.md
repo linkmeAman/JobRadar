@@ -280,8 +280,8 @@ See [automatic applications](auto-apply.md) for setup and safety rules.
   "questions": [...], "answers": [...], "flow": {"days": int, "steps": [...]}}`.
   Each run includes `job_id`, `title`, `company`,
   `status`, `reason`, `updated_at`, and `sent: [{"label": str, "value": str}]`.
-  Each question includes `question_id`, `label`, `kind`, `options`, `jobs`
-  (the jobs needing that answer), and `suggestion`: `null` or
+  Each question includes `question_id`, `label`, `about` ("Your education" or
+  empty), `kind`, `options`, `jobs` (the jobs needing that answer), and `suggestion`: `null` or
   `{"type": "<type name>", "value": ...}`. A suggestion's value is a string,
   list of strings, or boolean valid for this question. It is shown for review
   only; **Yes, use this** saves it through the existing answer POST below.

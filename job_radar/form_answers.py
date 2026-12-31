@@ -78,14 +78,14 @@ _TEXT = set(
     """
 legal_first_name legal_last_name preferred_name email phone address_line city state
 postal_code country linkedin current_company current_title current_start citizenship
-degree college last_working_day github portfolio resume_path heard_from demographic
+degree field_of_study college last_working_day github portfolio resume_path heard_from demographic
 cover_letter
 """.split()
 )
 _NUMBERS = set(
     """
 total_years notice_period_days current_ctc expected_ctc expected_usd office_days
-graduation_year relevant_years
+graduation_year study_start_year relevant_years
 """.split()
 )
 _BOOLS = {
@@ -122,6 +122,8 @@ _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
     "relevant_years",
     "serving_notice_period",
     "last_working_day",
+    "field_of_study",
+    "study_start_year",
     "github",
     "portfolio",
     "resume_path",
@@ -140,6 +142,8 @@ _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
 }
 _REQUIRED.add("skill_years")
 _KINDS = {"text", "textarea", "select", "multiselect", "checkbox"}
+# Greenhouse's education block; its bare labels ("Start date year") mislead.
+_EDUCATION = re.compile(r"(school|degree|discipline|(?:start|end)-(?:month|year))--\d+")
 _DEFAULTS = {
     "heard_from": "Company website",
     "demographic": "decline",
@@ -185,17 +189,18 @@ def _valid_field(key: str, value: Any) -> bool:
             and not math.isfinite(value)
         ):
             return False
-        if key in {"notice_period_days", "office_days", "graduation_year"}:
+        years = {"graduation_year", "study_start_year"}
+        if key in {"notice_period_days", "office_days"} | years:
             if value != int(value):
                 return False
         return (key != "office_days" or value <= 7) and (
-            key != "graduation_year" or 1900 <= value <= date.today().year + 10
+            key not in years or 1900 <= value <= date.today().year + 10
         )
     if key in _LISTS:
         return isinstance(value, (list, tuple)) and all(
             isinstance(item, str) and item.strip() for item in value
         )
-    if key == "cover_letters":
+    if key in {"cover_letters", "written_answers"}:
         return isinstance(value, (list, tuple)) and all(
             isinstance(item, Mapping)
             and item.keys() == {"for", "text"}
@@ -204,7 +209,10 @@ def _valid_field(key: str, value: Any) -> bool:
             and all(isinstance(word, str) and _normalise(word) for word in item["for"])
             and isinstance(item["text"], str)
             and item["text"].strip()
-            and _valid_template(item["text"])
+            and (
+                _valid_template(item["text"]) if key == "cover_letters"
+                else not re.search(r"[{}]", item["text"])
+            )
             for item in value
         )
     if key == "skill_years":
@@ -439,7 +447,16 @@ def _valid_value(question: Question, value: Any) -> bool:
         isinstance(value, str)
         and bool(value.strip())
         and (question.kind != "select" or value in question.options)
+        and (
+            not re.fullmatch(r"(start|end)-year--\d+", question.key)
+            or bool(re.fullmatch(r"(19|20)\d\d", value.strip()))
+        )
     )
+
+
+def about(question: Question) -> str:
+    """What a form's bare label is about, when the label itself does not say."""
+    return "Your education" if _EDUCATION.fullmatch(question.key) else ""
 
 
 def _read_saved(path: Path) -> dict[str, Any]:
@@ -500,7 +517,10 @@ def load(path: Path, saved_path: Path) -> Answers:
         raise AnswersError("Answers file cannot be read as YAML.") from None
     if not isinstance(values, dict):
         raise AnswersError("Answers file must contain a mapping of plain keys.")
-    if values.keys() - (_TEXT | _NUMBERS | _BOOLS | _LISTS | {"skill_years", "cover_letters"}):
+    if values.keys() - (
+        _TEXT | _NUMBERS | _BOOLS | _LISTS
+        | {"skill_years", "cover_letters", "written_answers"}
+    ):
         raise AnswersError("Answers file contains an unknown key.")
     values = {**_DEFAULTS, **values}
     for key, value in values.items():
@@ -1047,6 +1067,9 @@ _DIRECT = {
     "highest diploma qualification achieved": "degree",
     "highest educational qualification": "degree",
     "degree qualification": "degree",
+    "discipline": "field_of_study",
+    "field of study": "field_of_study",
+    "major": "field_of_study",
     "college": "college",
     "university": "college",
     "school": "college",
@@ -1263,6 +1286,9 @@ def _rule(
         if all(values.get(key) for key in fields):
             return ", ".join(values[key] for key in fields), "+".join(fields)
         return None
+    if year := re.fullmatch(r"(start|end)-year--\d+", question.key):
+        source = "study_start_year" if year[1] == "start" else "graduation_year"
+        return values.get(source), source
     if label in _DIRECT:
         source = _DIRECT[label]
         return values.get(source), source
@@ -1882,7 +1908,7 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
         if country or not _country_bound(question)
         else None
     )
-    if saved:
+    if saved and _valid_value(question, saved["value"]):
         value = saved["value"]
         return Answer(
             tuple(value) if isinstance(value, (list, tuple)) else value, "saved"

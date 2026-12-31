@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -46,6 +46,9 @@ def lane(tmp_path, monkeypatch):
     answers.problems = Mock(return_value=[])
     answers.blocked = Mock(return_value=None)
     answers.employer_bound = Mock(return_value=False)
+    answers.about = real_answers.about
+    # A model installed on this computer must not decide a test.
+    monkeypatch.setattr(question_matcher, "certain", Mock(return_value=None))
     answers.answer = Mock(return_value=None)
     answers.cover_letter = Mock(return_value="Asha Example's cover letter")
     answers.question_id = (
@@ -277,6 +280,7 @@ def test_question_overview_save_and_reconsider(lane):
             "options": [],
             "jobs": 1,
             "suggestion": None,
+            "about": "",
         }
     ]
     auto_apply.save_answer(lane.config, "notice period", "30 days")
@@ -1512,6 +1516,10 @@ def test_worker_reads_without_migration_or_write_lock(lane, monkeypatch, on):
         ("Bengaluru / Hyderabad (Hybrid)", "India"),
         ("Pune or Delhi", "India"),
         ("Remote - India", "India"),
+        ("IN - Bangalore, India", "India"),
+        ("Bloomington, IN", ""),
+        ("IND, IN", ""),
+        ("Remote - IN", ""),
         ("Remote - Global", ""),
         ("Pune, India; Remote - Global", ""),
         ("India / APAC", ""),
@@ -2498,6 +2506,119 @@ def test_an_answered_form_gets_two_fresh_tries(lane):
     assert lane.form.apply.call_count == 2
 
 
+@pytest.fixture
+def written_lane(lane):
+    for name in (
+        "_normalise", "blocked", "employer_bound", "answer", "question_id", "remember",
+    ):
+        setattr(lane.answers, name, getattr(real_answers, name))
+    lane.answers.load.side_effect = real_answers.load
+    Path(lane.config["auto_apply"]["answers_path"]).write_text(json.dumps({
+        "written_answers": [
+            {"for": ["project"], "text": "Example project answer."},
+            {"for": ["describe a project"], "text": "Example detailed answer."},
+        ],
+    }))
+    return lane
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_written_suggestion_waits_for_save_without_a_model(
+    written_lane, monkeypatch, required,
+):
+    lane = written_lane
+    question = Question("q", "Please DESCRIBE—a project?", "textarea", required)
+    for identity in ("written-1", "written-2"):
+        job(identity)
+        form_run(identity, "skipped", questions=(question,))
+    classify = Mock(side_effect=AssertionError("written answers need no model"))
+    monkeypatch.setattr(question_matcher, "kinds", classify)
+    answers = auto_apply._load_answers(lane.config)
+    assert auto_apply._resolve(question, answers, {}) is None
+    shown, = auto_apply.overview(lane.config)["questions"]
+    assert shown["suggestion"] == {
+        "type": "Your written answer", "value": "Example detailed answer.",
+    }
+    assert shown["jobs"] == 2
+    assert auto_apply._resolve(question, answers, {}) is None
+    assert not Path(lane.config["auto_apply"]["saved_answers_path"]).exists()
+    auto_apply.save_answer(lane.config, shown["question_id"], "Edited example answer.")
+    answers = auto_apply._load_answers(lane.config)
+    assert auto_apply._resolve(question, answers, {}).value == "Edited example answer."
+    assert auto_apply.overview(lane.config)["questions"] == []
+    classify.assert_not_called()
+    lane.form.apply.assert_not_called()
+
+
+@pytest.mark.parametrize("phrases,label,expected", [
+    (["project"], "Describe a project", "Example second answer."),
+    (["project", "describe a project"], "Describe a project", "Example first answer."),
+    (["describe a"], "Describe a project", "Example first answer."),
+    (["a project"], "Describe a project", None),
+    (["A—PROJECT"], "Describe a project", None),
+    (["a project", "unmatched longer phrase"], "Describe a project", None),
+])
+def test_written_suggestion_longest_matching_phrase_or_tie(
+    written_lane, monkeypatch, phrases, label, expected,
+):
+    lane = written_lane
+    Path(lane.config["auto_apply"]["answers_path"]).write_text(json.dumps({
+        "written_answers": [
+            {"for": phrases, "text": "Example first answer."},
+            {"for": ["a project"], "text": "Example second answer."},
+        ],
+    }))
+    question = Question("q", label, "textarea", True)
+    job()
+    form_run("aaaaaa", "skipped", questions=(question,))
+    monkeypatch.setattr(question_matcher, "kinds", Mock(side_effect=AssertionError))
+    shown, = auto_apply.overview(lane.config)["questions"]
+    assert shown["suggestion"] == (
+        {"type": "Your written answer", "value": expected} if expected else None
+    )
+
+
+@pytest.mark.parametrize("kind,label", [
+    ("textarea", "Describe a project and provide your passport number"),
+    ("textarea", "Describe a project in your own words without AI assistance"),
+    ("textarea", "Describe a project. Do you agree to AI evaluating your application?"),
+    ("text", "Describe a project"),
+    ("textarea", "Describe your interests"),
+])
+def test_written_suggestion_excludes_blocked_employer_bound_and_unmatched(
+    written_lane, monkeypatch, kind, label,
+):
+    question = Question("q", label, kind, True)
+    job()
+    form_run("aaaaaa", "skipped", questions=(question,))
+    classify = Mock(return_value={})
+    monkeypatch.setattr(question_matcher, "kinds", classify)
+    shown = auto_apply.overview(written_lane.config)["questions"]
+    assert all(item["suggestion"] is None for item in shown)
+    assert bool(shown) == (not real_answers.blocked(question))
+    if "AI evaluating" in label:
+        assert not real_answers.blocked(question)
+        assert real_answers.employer_bound(question)
+    if real_answers.blocked(question) or real_answers.employer_bound(question):
+        classify.assert_not_called()
+    else:
+        classify.assert_called_once()
+
+
+def test_written_suggestions_false_does_no_matching(written_lane, monkeypatch):
+    question = Question("q", "Describe a project", "textarea", True)
+    job()
+    form_run("aaaaaa", "skipped", questions=(question,))
+    normalise = Mock(side_effect=AssertionError("must not match written answers"))
+    written_lane.answers._normalise = normalise
+    classify = Mock(side_effect=AssertionError("must not start the model"))
+    monkeypatch.setattr(question_matcher, "kinds", classify)
+    shown, = auto_apply.overview(written_lane.config, suggestions=False)["questions"]
+    assert shown["suggestion"] is None
+    normalise.assert_not_called()
+    classify.assert_not_called()
+
+
 def test_suggestions_batch_saved_labels_and_use_newest_job_with_history(
     lane, monkeypatch,
 ):
@@ -2556,7 +2677,9 @@ def test_suggestions_disappear_when_another_waiting_job_disagrees(
     assert auto_apply.overview(lane.config)["questions"][0]["suggestion"] is None
 
 
-def test_worker_and_telegram_never_start_the_question_matcher(lane, monkeypatch):
+def test_a_form_is_classified_once_and_telegram_never_starts_the_matcher(
+    lane, monkeypatch,
+):
     from job_radar import main as entrypoint
 
     question = Question("q", "A question needing review", "text", True)
@@ -2564,10 +2687,24 @@ def test_worker_and_telegram_never_start_the_question_matcher(lane, monkeypatch)
     form_run("waiter", "skipped", questions=(question,))
     job()
     auto_apply.turn(lane.config, True)
-    lane.form.apply.return_value = result("skipped", unanswered=(question,))
-    classify = Mock(side_effect=AssertionError("Only the dashboard may classify"))
+    second = replace(question, key="q2", label="Another unknown question")
+    monkeypatch.setattr(
+        form_questions, "required_questions", Mock(return_value=(question, second))
+    )
+    classify = Mock(side_effect=lambda labels: list(labels))
     monkeypatch.setattr(question_matcher, "kinds", classify)
+    sure = Mock(side_effect=lambda q, *_: Answer("Yes", "model") if q == second else None)
+    monkeypatch.setattr(question_matcher, "certain", sure)
     assert auto_apply._run(lane.config) == 1
+    classify.assert_called_once()
+    lane.form.apply.assert_not_called()
+    # Only the one the model was not sure of still waits for the owner.
+    with sqlite3.connect(dedupe.DATABASE_PATH) as connection:
+        waiting, = connection.execute(
+            "SELECT questions FROM form_runs WHERE job_id='aaaaaa'"
+        ).fetchone()
+    assert [item["key"] for item in json.loads(waiting)] == ["q"]
+    classify.reset_mock()
     monkeypatch.setattr(entrypoint, "load_config", lambda: lane.config)
     assert "1 questions" in auto_apply.application_tracker._command_reply("/autoapply")
     classify.assert_not_called()

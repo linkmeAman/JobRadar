@@ -170,6 +170,13 @@ class SubmitTests(unittest.TestCase):
             ("discipline--0", "C#", ("C", "C++", "C#"), "C#"),
             ("school--0", "Example-University", ("Example University",),
              "Example University"),
+            ("degree--0", "Bachelor's", ("Bachelor's Degree", "Master's Degree"),
+             "Bachelor's Degree"),
+            ("discipline--0", "Information Technology",
+             ("Information Systems", "Information Science"), "Information Systems"),
+            ("discipline--0", "Information Technology",
+             ("Information Systems", "Information Technology"), "Information Technology"),
+            ("discipline--0", "Information Technology", ("Computer Science",), None),
             ("candidate-location", "Pune, India", ("Pune, Maharashtra, India",),
              "Pune, Maharashtra, India"),
         ]
@@ -194,6 +201,17 @@ class SubmitTests(unittest.TestCase):
                 else:
                     options.nth.assert_called_once_with(texts.index(expected))
                     options.nth.return_value.click.assert_called_once_with()
+
+    def test_a_number_box_refuses_other_text_with_a_clear_reason(self) -> None:
+        page = mock.MagicMock()
+        box = page.locator.return_value
+        box.evaluate.return_value = False
+        box.get_attribute.return_value = "number"
+        field = {"key": "start-year--0", "label": "Start date year", "kind": "text"}
+        with self.assertRaisesRegex(greenhouse_form.Skip, "a number for: Start date"):
+            greenhouse_form._enter(page, field, "2027-01-30")
+        box.fill.assert_not_called()
+        self.assertEqual(greenhouse_form._enter(page, field, "2020"), "2020")
 
     def test_page_address_is_checked_on_open_and_confirmation(self) -> None:
         for url in (

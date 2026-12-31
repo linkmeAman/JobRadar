@@ -6,7 +6,10 @@ import http.client
 import io
 import json
 import os
+import re
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,6 +152,22 @@ class WebStateTests(unittest.TestCase):
             ("auto_apply_turned", '{"on": false}'),
             *[("auto_apply_answer_saved", '{"question_id": "q1"}')] * 3,
         ])
+
+    def test_a_saved_answer_is_not_called_failed_when_its_log_is_locked(self) -> None:
+        core = Mock()
+        body = json.dumps({"question_id": "q1", "value": "yes"}).encode()
+        with (
+            patch.object(job_radar, "auto_apply", core, create=True),
+            patch.object(server.main, "load_config", return_value={}),
+            patch.object(server, "_audit",
+                         side_effect=sqlite3.OperationalError("database is locked")),
+            self.assertLogs(level="WARNING"),
+        ):
+            response = offline_request(
+                "/api/auto-apply/answers", method="POST", body=body
+            )
+        self.assertEqual(response.status, 200)
+        core.save_answer.assert_called_once()
 
     def test_auto_apply_rejects_bad_bodies_and_core_value_errors(self) -> None:
         core = Mock()
@@ -474,6 +493,44 @@ class WebStateTests(unittest.TestCase):
         html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.assertNotRegex(html, r'<(?:link|img|iframe|script)\b[^>]*(?:src|href)=')
         self.assertNotRegex(html, r'@import|url\((?!"data:)')
+
+    def test_written_suggestion_prefills_an_editable_draft_without_saving(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node is unavailable for the offline editor check")
+        html = (server.STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        escape = re.search(r"^    const esc = .*;$", html, re.MULTILINE).group()
+        start = html.index("    function autoQuestionHtml(")
+        end = html.index("    function flowHtml(", start)
+        question = {
+            "question_id": "example-written", "label": "Describe a project",
+            "kind": "textarea", "jobs": 1,
+            "suggestion": {
+                "type": "Your written answer", "value": "Example <project> & answer.",
+            },
+        }
+        script = (
+            escape + "\nconst autoDrafts = new Map(), autoSaving = new Set();\n"
+            + html[start:end] + "\nconst question = " + json.dumps(question) + ";\n"
+            + "const first = autoQuestionHtml(question);\n"
+            + "autoDrafts.set(question.question_id, 'Edited example answer.');\n"
+            + "const edited = autoQuestionHtml(question);\n"
+            + "autoDrafts.set(question.question_id, '');\n"
+            + "console.log(JSON.stringify([first, edited, autoQuestionHtml(question),"
+            + "autoQuestionHtml({...question, question_id: 'other', kind: 'text'})]));"
+        )
+        result = subprocess.run(
+            [node, "--input-type=commonjs"], input=script, text=True,
+            capture_output=True, check=True, timeout=10,
+        )
+        first, edited, cleared, other = json.loads(result.stdout)
+        self.assertIn("Example &lt;project&gt; &amp; answer.</textarea>", first)
+        self.assertIn("Edited example answer.</textarea>", edited)
+        self.assertIn('required></textarea>', cleared)
+        self.assertIn('value="" required>', other)
+        self.assertIn("Yes, use this", first)
+        self.assertIn('type="submit">Save</button>', first)
+        self.assertIn('name="answer"', first)
 
     def test_static_etag_and_new_read_routes(self) -> None:
         response = offline_get("/")

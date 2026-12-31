@@ -1,4 +1,8 @@
-"""Local question classification; only fixed rules and saved facts supply values."""
+"""Local question classification; only fixed rules and saved facts supply values.
+
+A type the model is unsure of is only suggested on the dashboard. `certain` answers
+a form by itself, when the model is very sure and the whole sentence is known.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +32,61 @@ except OSError, ValueError:
 _TIMEOUT = 20
 # Below this the model is guessing: 5 of 201 suggestions were wrong at 0.6 on test.tsv.
 _SURE = 0.6
+# Automatic answers require a complete known sentence as well as this confidence.
+_CERTAIN = 0.85
+_REQUEST = r"(?:please )?(?:provide|enter|add|share|paste|insert|include)"
+_PROFILE = r"(?:your )?linked ?in(?: profile)?(?: (?:url|link))?"
+_INSTITUTION = r"(?:university|college|school|institute|institution)"
+_JOB_PLACE = (
+    r"(?: in (?:the country (?:(?:where|in which) (?:this|the) "
+    r"(?:job|role|position) is (?:based|located)|"
+    r"(?:to|for|in) which you (?:are|re) applying(?: for)?)|"
+    r"(?:the )?(?P<country>\w+(?: \w+)*?)"
+    r"(?: the country in which this job is (?:based|located))?))?"
+)
+_EMPLOYER = (
+    r"(?:here|(?:for|by|at|with) (?:us|this (?:company|organi[sz]ation)|"
+    r"(?P<employer>\w+(?: \w+)*?)))"
+)
+_PAST_WORK = r"have you (?P<past>ever |previously )?(?:worked|been employed)"
+_NEED = (
+    r"(?:do you(?: (?:currently|now))?(?: or will you(?: in the future)?)?|"
+    r"will you(?: now or in the future)?) (?:require|need)"
+)
+_SPONSORSHIP = (
+    r"(?:(?:visa |employer )?sponsorship(?: for employment visa status)?"
+    r"(?: to work)?|employer sponsorship or other immigration related support "
+    r"to obtain maintain or extend your legal right to work|"
+    r"the company to sponsor petition for or otherwise take immigration related "
+    r"action on your behalf in order for you to begin or continue employment"
+    r"(?: with the company)?)"
+)
+_SENTENCES = {
+    "linkedin": re.compile(
+        rf"(?:{_REQUEST} (?:(?:a )?link to )?|what is )?{_PROFILE}"
+        r"(?: or write n a if you don t have one|"
+        r" if you don t post your url here we will not be able to review "
+        r"your application)?"
+    ),
+    "work_permission": re.compile(
+        r"are you (?:currently )?(?:legally )?authori[sz]ed to work" + _JOB_PLACE
+    ),
+    "needs_sponsorship": re.compile(rf"{_NEED} {_SPONSORSHIP}{_JOB_PLACE}"),
+    "worked_here_before": re.compile(
+        rf"{_PAST_WORK} {_EMPLOYER}(?(past)(?: before)?| before)"
+    ),
+    "relatives_here": re.compile(
+        r"do you have (?:any )?(?:relatives|family members) "
+        r"(?:(?:who are |are )?(?:currently )?(?:employed|working)|(?:who )?work) "
+        + _EMPLOYER
+    ),
+    "college": re.compile(
+        rf"(?:(?:{_REQUEST} )?(?:the )?name of (?:your )?{_INSTITUTION}|"
+        rf"(?:your )?{_INSTITUTION}(?: name)?|"
+        rf"(?:what|which) (?:is (?:the name of )?your {_INSTITUTION}|"
+        rf"{_INSTITUTION} (?:did you attend|is your degree from)))"
+    ),
+}
 # A place named in the question; the rules would answer for the job's country.
 _PLACE = re.compile(
     r"\b(?:[Ii]n|[Ww]ithin) (?:the )?([A-Z][\w.]*(?: [A-Z][\w.]*)*"
@@ -62,7 +121,7 @@ _BOOL_KINDS = frozenset({
     "office_days",
 })
 _CACHE_SIZE = 256
-_cache: dict[str, tuple[str, ...]] = {}
+_cache: dict[str, tuple[tuple[str, float], ...]] = {}
 _lock = threading.Lock()
 _retry_after = 0.0
 _logged = False
@@ -75,7 +134,17 @@ def installed() -> bool:
     )
 
 
-def kinds(labels) -> dict[str, tuple[str, ...]]:
+def kinds(labels, sure=_SURE) -> dict[str, tuple[str, ...]]:
+    """The likely types of each label; none when the best is below `sure`."""
+    return {
+        label: tuple(
+            kind for kind, _ in candidates if candidates[0][1] >= sure
+        )
+        for label, candidates in _classify(labels).items()
+    }
+
+
+def _classify(labels):
     """Classify uncached labels in one serialized, isolated child process."""
     global _retry_after, _logged
 
@@ -123,9 +192,7 @@ def kinds(labels) -> dict[str, tuple[str, ...]]:
                     ):
                         raise ValueError
             found.update(
-                (label, tuple(
-                    kind for kind, _ in candidates if candidates[0][1] >= _SURE
-                ))
+                (label, tuple(map(tuple, candidates)))
                 for label, candidates in zip(missing, predictions)
             )
             _cache.update(found)
@@ -240,3 +307,32 @@ def suggest(question, types, answers, job, saved):
     if result is None or not form_answers._valid_value(question, result.value):
         return None
     return {"type": definition["name"], "value": result.value}
+
+
+def certain(question, answers, job):
+    """An answer from saved facts that needs no confirmation, or None."""
+    from . import form_answers
+
+    if question.kind == "checkbox" or "<" in question.label or ">" in question.label:
+        return None
+    kind = kinds([question.label], _CERTAIN).get(question.label, ())[:1]
+    if not kind or kind[0] not in _SENTENCES:
+        return None
+    match = _SENTENCES[kind[0]].fullmatch(form_answers._normalise(question.label))
+    if match is None:
+        return None
+    if country := match.groupdict().get("country"):
+        country = form_answers._country(country)
+        if not country or country != form_answers._country(job.get("country") or ""):
+            return None
+    if employer := match.groupdict().get("employer"):
+        # Exactly the job's employer: "Acme India" is not "Acme UK", and the rule
+        # would look up the job's name, not the one asked about.
+        if form_answers.normalize_company(employer) != form_answers.normalize_company(
+            job.get("company") or ""
+        ):
+            return None
+    if kind[0] in {"worked_here_before", "relatives_here"} and not job.get("company"):
+        return None
+    found = suggest(question, {question.label: kind}, answers, job, {})
+    return form_answers.Answer(found["value"], f"model:{kind[0]}") if found else None

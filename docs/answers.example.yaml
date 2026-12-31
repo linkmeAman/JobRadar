@@ -39,7 +39,9 @@ other_offers: # Optional yes or no; blank means unknown.
 military_service: # Optional yes or no; separate from voluntary veteran status.
 office_days: # Maximum days per week, 0 to 7.
 degree:
+field_of_study: # Optional, the subject of your degree; forms call it "Discipline".
 college:
+study_start_year: # Optional; forms call it "Start date year" under education.
 graduation_year:
 skill_years: {} # Skill name: years; 0 is allowed, missing skills are unknown.
 github:
@@ -67,3 +69,12 @@ cover_letter: # Letter for any role. Placeholders: {company}, {role}, {skills}.
 #
 #       I am applying for the {role} position. I have worked with {skills}.
 cover_letters: []
+# Optional answers you wrote, suggested for unanswered long-text questions only.
+# Each "for" phrase is matched against the normalized question label. The longest
+# matching phrase wins; a tie between entries gives no suggestion. No placeholders.
+# Review and click "Yes, use this", or edit the prefilled box and click Save.
+# written_answers:
+#   - for: [describe a project, project you are proud of]
+#     text: |-
+#       Example only: I built a small task tracker to practise testing.
+written_answers: []
