@@ -3,6 +3,20 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-31 - Simple README and a licence
+
+- The [README](../README.md) is now for everyone: what it does, setup on a Mac,
+  daily use, and common questions. Its technical parts moved to the new
+  [full guide](guide.md).
+- Added the AGPL-3.0 [licence](../LICENSE) and
+  [third-party notices](../THIRD_PARTY_NOTICES.md); the bundled board list stays
+  non-commercial.
+- New photos of the Applications tabs with their current names. Removed the
+  unused Patchright browser step.
+- `config.yaml` now ships with `resume_tailoring.enabled: false`, as documented,
+  because Prepare fails without a private facts file. Switch it on in
+  `config.local.yaml`.
+
 ## 2026-12-31 - Reach: years, relocation and remote work
 
 - `maximum_required_years` is now a hard ceiling, also with a read CV.

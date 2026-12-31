@@ -1,11 +1,12 @@
 # Job Radar documentation
 
 This directory is the detailed reference for the current Job Radar
-implementation. The root `README.md` remains the quick-start and operator
-overview; these documents explain the contracts behind it.
+implementation. The root `README.md` says what Job Radar is and how to set it
+up; these documents explain the details behind it.
 
 ## Documentation map
 
+- [Full guide](guide.md): every feature, command, and way to run Job Radar.
 - [Knowledge base](knowledge-base/README.md): application systems, form
   questions, and a method for researching your own country and role.
 - [Dashboard photos](screens.md): the main pages, phone views, and demo setup.

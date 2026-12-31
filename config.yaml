@@ -73,9 +73,10 @@ resume_tailoring:
   # Build a per-job resume from verified facts when a packet is prepared.
   # Tailoring only selects and orders lines marked `verified: true`; it never
   # rewrites them or adds skills. Start from docs/resume-facts.example.yaml,
-  # check it with `python -m job_radar.resume_builder --lint`, then enable.
+  # check it with `python -m job_radar.resume_builder --lint`, then enable it in
+  # config.local.yaml; without the facts file, Prepare would fail.
   # Set JOB_RADAR_RESUME_FACTS_PATH in .env for a private location.
-  enabled: true
+  enabled: false
   facts_path: "resumes/facts.yaml"
   output_path: "data/tailored-resumes"
   page_size: "A4"

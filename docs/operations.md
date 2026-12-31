@@ -11,7 +11,6 @@ Requirements:
 - network access to selected job sources and Telegram;
 - readable resume PDFs;
 - Tesseract with English language data for scanned document uploads;
-- browser/runtime dependencies required by Scrapling when Hirist is enabled;
 - SQLite command-line client only for optional manual inspection.
 
 Create the environment:
@@ -197,7 +196,7 @@ To tailor resumes per job, copy `docs/resume-facts.example.yaml` to
 `resumes/facts.yaml` (or set `JOB_RADAR_RESUME_FACTS_PATH`), fill it with true
 lines, mark each one `verified: true` only after checking it, run
 `.venv/bin/python -m job_radar.resume_builder --lint` until it reports no
-errors, then set `resume_tailoring.enabled: true`. Restart the UI and worker
+errors, then set `resume_tailoring.enabled: true` in `config.local.yaml`. Restart the UI and worker
 (`docs/macos-services.md`). In the packet view, use **Download resume** to read
 the exact PDF before approving.
 
