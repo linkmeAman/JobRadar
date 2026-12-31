@@ -114,6 +114,12 @@ unknown. Similar wording with an extra condition may need a saved answer.
 - Military or armed-forces service uses optional `military_service`. Veteran
   status still uses the voluntary `demographic` preference. Other job offers
   use optional `other_offers`. Neither is inferred from other information.
+- Relocation needs `relocate` and a place the owner accepts: a city in
+  `accepted_cities`, any Indian city with `relocate_anywhere_in_india`, or with
+  `relocate_abroad_with_help` a foreign job whose posting offers relocation help
+  or visa sponsorship. “Do you need relocation assistance?” is then “No” in
+  India and “Yes” abroad. Without these optional fields it stays unknown.
+- Plain remote-work questions use optional `remote_work`.
 - Relevant experience in years or months uses optional `relevant_years`, the
   years in your own kind of role. Months round down: an invented 2.49 years
   becomes 29 whole months. Total experience still uses `total_years`.

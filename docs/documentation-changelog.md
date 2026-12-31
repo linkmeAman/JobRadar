@@ -3,6 +3,14 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-31 - Reach: years, relocation and remote work
+
+- `maximum_required_years` is now a hard ceiling, also with a read CV.
+- Foreign and remote jobs that need foreign residence, work rights, citizenship
+  or clearance are excluded; a demand to relocate is no longer an offer of help.
+- New optional answers: `relocate_anywhere_in_india`,
+  `relocate_abroad_with_help`, `remote_work`.
+
 ## 2026-12-31 - Sent for you
 
 - New **Applications > Sent for you** tab: every application the tool sent, its

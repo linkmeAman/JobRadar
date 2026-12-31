@@ -33,22 +33,36 @@ _ROLE_WEIGHTS = (
     ("devops", 0),
 )
 
+_NUMBER_WORDS = {
+    word: number
+    for number, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve".split()
+    )
+}
+_NUMBER = r"(?:\d{1,2}|" + "|".join(_NUMBER_WORDS) + ")"
 _EXPERIENCE_RANGE_PATTERN = re.compile(
-    r"\b(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*"
-    r"(?:years?|yrs?)\b",
+    rf"\b({_NUMBER})\s*(?:-|–|—|to)\s*({_NUMBER})\s*\+?\s*(?:years?|yrs?)\b",
     re.IGNORECASE,
 )
 _EXPERIENCE_SINGLE_PATTERN = re.compile(
-    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)['’]?\s+(?:of\s+)?"
+    rf"\b({_NUMBER})\+?\s*(?:years?|yrs?)['’]?\s+(?:of\s+)?"
     r"(?:[\w+#./&-]+\s+){0,3}?(?:experience|exp)\b",
+    re.IGNORECASE,
+)
+# A stated minimum also counts without the word experience: "at least 6 years in backend".
+_EXPERIENCE_MINIMUM_PATTERN = re.compile(
+    rf"\b(?:(?:at least|minimum(?: of)?|min\.?|experience\s*:)\s*(?P<a>{_NUMBER})\+?|"
+    rf"(?P<b>{_NUMBER})\s*(?:\+|or more|plus))\s*(?:years?|yrs?)\b"
+    r"(?!\s+(?:old|of age|ago))",
     re.IGNORECASE,
 )
 # "Our company has 10 years of experience" describes the employer.
 _EMPLOYER_HISTORY_PATTERN = re.compile(
-    r"\b(?:we|company|team|firm|founders?|organi[sz]ation)(?:\s+(?:has|have|brings?)"
+    r"\b(?:we|company|team|firm|founders?|organi[sz]ation)(?:\s+(?:has|have|brings?|with)"
     r"|['’]ve)\b[^.;\n]{0,40}$",
     re.IGNORECASE,
 )
+_UPPER_LIMIT = re.compile(r"\bup to\s*$", re.IGNORECASE)
 _TECHNICAL_STAFF = re.compile(
     r"\b(?i:members? of (?:the )?technical staff)\b|\bMTS\b"
 )
@@ -73,7 +87,14 @@ _COUNTRY_ALIASES = {
         "india", "ind", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai",
         "gurgaon", "gurugram", "noida", "chennai", "delhi", "kolkata", "ahmedabad",
         "kochi", "jaipur", "indore", "coimbatore", "trivandrum",
-        "thiruvananthapuram", "chandigarh", "thane",
+        "thiruvananthapuram", "chandigarh", "thane", "lucknow", "bhubaneswar",
+        "nagpur", "surat", "vadodara", "visakhapatnam", "vizag", "mysuru", "mysore",
+        "mangaluru", "mangalore", "nashik", "bhopal", "patna", "mohali", "faridabad",
+        "ghaziabad", "madurai", "goa", "dehradun", "guwahati", "raipur", "ranchi",
+        "kozhikode", "vijayawada", "rajkot", "secunderabad", "karnataka",
+        "maharashtra", "tamil nadu", "telangana", "kerala", "gujarat",
+        "uttar pradesh", "haryana", "west bengal", "rajasthan", "andhra pradesh",
+        "madhya pradesh", "odisha",
     ),
     "canada": ("canada",),
     "australia": ("australia",),
@@ -84,18 +105,68 @@ _REMOTE_REGION_PATTERN = re.compile(
     r"india|europe|eu|americas?|apac|emea|worldwide|global|anywhere)\b",
     re.IGNORECASE,
 )
+# Help from the employer; "willing to relocate" asks the applicant and offers nothing.
 _RELOCATION_PATTERN = re.compile(
-    r"\b(?:relocation(?:\s+(?:assistance|support|package|available|provided))?"
-    r"|relocate|visa sponsorship|sponsorship available|work visa"
+    r"\b(?:relocation (?:assistance|support|package|help|bonus|stipend|allowance|"
+    r"budget|benefits?|reimbursement)"
+    r"|relocation(?: (?!not\b)\w+){0,3} (?:available|provided|offered|covered|paid)"
+    r"|(?:offer|provide|cover|support|assist|help)(?:s|ing)?(?: (?:you|with|your|full|"
+    r"candidates|employees|and|visa|to)){0,4} relocat(?:e|ion|ing)"
+    r"|(?:reimburse|cover|pay)(?:s|ing)?(?: for)? (?:your |the |all )?"
+    r"(?:relocation|move\b)"
+    r"|visa sponsorship|sponsorship (?:is )?available|sponsor(?:s|ing)? (?:\w+ )?visas?"
     r"|immigration support)\b",
     re.IGNORECASE,
 )
+_FOREIGN_PLACE = (
+    r"(?:the )?(?:united states|u\.?s\.?a?\b|united kingdom|u\.?k\b|canada|australia|"
+    r"new zealand|singapore|germany|philippines|ireland|europe|european union|eu\b|"
+    r"(?:north|latin|south) america)"
+)
+_FOREIGN_ADJECTIVE = (
+    r"(?:u\.?s\.?|american|uk|british|canadian|eu|european|german|australian|irish)"
+)
+_FOREIGN_WORK = re.compile(
+    r"\b(?:(?:authori[sz]ed|authori[sz]ation|eligible|entitled|permitted|right) to "
+    rf"(?:legally )?work in {_FOREIGN_PLACE}|"
+    rf"{_FOREIGN_ADJECTIVE} work authori[sz]ation (?:is )?(?:required|needed)|"
+    r"(?:need|require|(?:must|need to) (?:already )?(?:have|hold|possess)) "
+    rf"(?:an? |valid )*{_FOREIGN_ADJECTIVE} work authori[sz]ation)",
+    re.IGNORECASE,
+)
+_FOREIGN_HOME = re.compile(
+    r"\b(?:(?:must|need to|required to) (?:currently )?(?:be (?:physically )?"
+    r"(?:based|located|living|residing)|reside|live) in "
+    r"(?!an?\b|one\b)(?![^.;\n]{0,40}\btime ?zones?\b)|"
+    r"(?:u\.?s\.?|uk|canada|eu)[- ]based (?:candidates|applicants) only)",
+    re.IGNORECASE,
+)
+_FOREIGN_CITIZEN = re.compile(
+    r"\bcitizenship (?:is )?required\b|"
+    r"\bonly (?:open )?to (?:u\.?s\.?|american|canadian|uk|british|eu) citizens\b|"
+    r"\b(?:must|need to) be an? (?:u\.?s\.?|american|canadian|uk|british|eu)\b"
+    r"[^.;\n]{0,20}\b(?:citizen|person|national)|"
+    r"\bclearance (?:is )?required\b|"
+    r"\b(?:must|need to|required to) (?:hold|have|possess|maintain)\b"
+    r"[^.;\n]{0,40}\bclearance\b|"
+    r"\b(?:active|current)\b[^.;\n]{0,40}\bclearance\b[^.;\n]{0,30}\brequired\b",
+    re.IGNORECASE,
+)
+_OPTIONAL = re.compile(
+    r"\b(?:prefer\w*|plus|nice to have|bonus|may (?:also )?(?:be |require)|"
+    r"(?:need|required?|have)(?:n['’]t| not)|(?:not|no|n['’]t) (?:need|require)\w*)\b",
+    re.I,
+)
+_SPONSORSHIP = re.compile(r"sponsor|immigration", re.I)
 
 _REFUSAL_BEFORE = re.compile(
-    r"\b(?:no|not|cannot|unable|without|never)\b[^.;\n]*$|n['’]t\b[^.;\n]*$"
+    r"(?:\b(?:no|not|cannot|unable|without|never)|n['’]t)\b"
+    r"(?:(?!\bbut\b)[^.;\n])*$"
 )
 _REFUSAL_AFTER = re.compile(
-    r"[^.;\n]{0,40}?\b(?:not (?:be )?(?:available|provided|offered|supported)|unavailable)\b"
+    r"[^.;\n]{0,40}?(?:(?:\b(?:can)?not|n['’]t) (?:\w+ ){0,2}"
+    r"(?:available|provided|offered|supported|included|possible)"
+    r"|\bunavailable|\b(?:may|might) be|\bonly)\b"
 )
 
 
@@ -231,16 +302,38 @@ def role_title(title: str) -> str:
     return _TECHNICAL_STAFF.sub("software engineer", title)
 
 
+# Indeed writes Indian places as "KA, IN".
+_INDEED_INDIA = re.compile(
+    r"(?:^|, )(?:an|ap|ar|as|br|cg|ch|ct|dd|dl|dn|ga|gj|hp|hr|jh|jk|ka|kl|la|ld|mh|ml|"
+    r"mn|mp|mz|nl|od|or|pb|py|rj|sk|tg|tn|tr|ts|uk|up|ut|wb), in$"
+)
+
+
+def _years(value: str, before: str) -> int:
+    number = int(value) if value.isdigit() else _NUMBER_WORDS[value.lower()]
+    # "More than 5 years" asks for a sixth.
+    return number + bool(re.search(r"(?<!\bno )\bmore than\s*$", before, re.IGNORECASE))
+
+
 def _required_years(text: str) -> int | None:
     """Return the highest minimum: "4-7 years" asks for 4, like "4+ years"."""
     ranges = list(_EXPERIENCE_RANGE_PATTERN.finditer(text))
-    requirements = [int(match.group(1)) for match in ranges]
+    requirements = [_years(match.group(1), "") for match in ranges]
     range_tails = {match.start(2) for match in ranges}
     requirements.extend(
-        int(match.group(1))
+        _years(match.group(1), text[: match.start()][-20:])
         for match in _EXPERIENCE_SINGLE_PATTERN.finditer(text)
         if match.start() not in range_tails
+        and not _UPPER_LIMIT.search(text[: match.start()][-20:])
         and not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
+    )
+    requirements.extend(
+        _years(match["a"] or match["b"], text[: match.start()][-20:])
+        for match in _EXPERIENCE_MINIMUM_PATTERN.finditer(text)
+        if match.start("b") not in range_tails
+        and not _UPPER_LIMIT.search(text[: match.start()][-20:])
+        and not _EMPLOYER_HISTORY_PATTERN.search(text[: match.start()][-80:])
+        and not re.search(r"\b(?:for|over|past|last)\s*(?:the )?$", text[: match.start()])
     )
     # "Building on 30 years of experience" is the employer's age, not a requirement.
     requirements = [years for years in requirements if years <= 20]
@@ -251,19 +344,54 @@ def _country_matches(text: str, countries: list[str]) -> bool:
     """Whether a raw country or JobSpy location mentions an allowed country."""
     normalized = text.lower()
     for country in {value.strip().lower() for value in countries}:
+        if country == "india" and _INDEED_INDIA.search(normalized.strip()):
+            return True
         for alias in _COUNTRY_ALIASES.get(country, (country,)):
             if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", normalized):
                 return True
     return False
 
 
-def _relocation_signal(row: pd.Series) -> bool:
-    text = _text(row, ("title", "description", "location"))
-    return any(
-        not _REFUSAL_BEFORE.search(text[: match.start()][-80:])
-        and not _REFUSAL_AFTER.match(text[match.end() :])
+def _offers(text: str) -> list[str]:
+    return [
+        match[0]
         for match in _RELOCATION_PATTERN.finditer(text)
-    )
+        if not _REFUSAL_BEFORE.search(text[: match.start()][-80:])
+        and not _REFUSAL_AFTER.match(text[match.end() :])
+    ]
+
+
+def _relocation_signal(row: pd.Series) -> bool:
+    return bool(_offers(_text(row, ("title", "description", "location"))))
+
+
+def offers_relocation(description: Any) -> bool:
+    return bool(_offers(str(description or "").lower()))
+
+
+def is_indian_city(place: str) -> bool:
+    return place in _COUNTRY_ALIASES["india"]
+
+
+def _foreign_status(row: pd.Series, allowed_countries: list[str]) -> str | None:
+    """The foreign residence, work right, or clearance the text demands, if any."""
+    offers = _offers(_text(row, ("title", "description", "location")))
+    sponsored = any(_SPONSORSHIP.search(offer) for offer in offers)
+    text = _original_text(row, ("description",))
+    for sentence in re.split(r"(?<=[a-z)][.!?])\s+|[\n;,]+", text):
+        if _OPTIONAL.search(sentence) or _country_matches(sentence, allowed_countries):
+            continue
+        if _FOREIGN_CITIZEN.search(sentence):
+            return "needs foreign citizenship or clearance"
+        # A paid move gives a home there, but only sponsorship gives the right to work.
+        if (
+            not sponsored
+            and _FOREIGN_WORK.search(sentence)
+            or not offers
+            and _FOREIGN_HOME.search(sentence)
+        ):
+            return "needs the right to live or work abroad"
+    return None
 
 
 def _place_label(row: pd.Series) -> str:
@@ -296,6 +424,9 @@ def _country_eligibility(
     country_text = _text(row, ("country", "location"))
     place = _place_label(row)
     allowed = {value.strip().lower() for value in allowed_countries}
+    if allowed and not _country_matches(country_text, allowed_countries):
+        if status := _foreign_status(row, allowed_countries):
+            return False, status
     if remote:
         restriction = hn_restriction if hn else row.get("remote_restriction")
         location_label = _original_text(row, ("location",)).strip()
@@ -404,7 +535,9 @@ def _exclusion_reason(
         return f"requires {required_years} years"
 
     if not country_eligible:
-        return f"country not allowed: {_place_label(row)}"
+        reason = str(row.get("country_eligibility") or "")
+        place = reason if reason.startswith("needs ") else _place_label(row)
+        return f"country not allowed: {place}"
 
     company = normalize_company(row.get("company"))
     blacklist = {normalize_company(value) for value in company_blacklist}

@@ -111,14 +111,14 @@ silently falling back to the static resume.
 | `minimum_score` | integer | `6` | Final alert threshold. |
 | `max_alerts_per_run` | integer | `10` | Maximum pending Telegram messages attempted in one run. |
 | `pending_expiry_days` | integer | `7` | Lifetime of an undelivered pending job. |
-| `maximum_required_years` | integer | `5` | Fallback hard experience ceiling when the CV has no detected years; otherwise CV years plus two. |
+| `maximum_required_years` | integer | `5` | Hard experience ceiling: a job whose lowest asked years are higher is excluded. With detected CV years the ceiling is CV years plus two, but never above this value. |
 | `years_of_experience` | integer | `0` | Fallback experience when the CV has no detected years; shipped config uses `3`. A range `a-b years` asks for `a`, like `a+ years`. A job that asks for more than these years but not more than the maximum passes and is labelled `4+ years stretch` in its match reasons. |
 | `minimum_salary` | number | `0` | Hard exclusion only when a listed maximum salary is below this value. `0` disables it. |
 | `company_blacklist` | list | empty | Normalized exact-company exclusions. |
 | `company_allowlist` | list | empty | When non-empty, excludes every company not present. |
 | `allowed_countries` | list | `[India]` | Home-country allowlist for ordinary on-site/hybrid roles and remote-region restrictions. Empty allows all. |
 | `allow_global_remote` | boolean | `false` | Accept explicitly worldwide/global remote listings; a listing restricted to a different country remains excluded. |
-| `allow_relocation` | boolean | `false` | Accept foreign on-site or hybrid listings only when the title, location, or description explicitly offers relocation or visa sponsorship. |
+| `allow_relocation` | boolean | `false` | Accept foreign on-site or hybrid listings only when the title, location, or description offers relocation help or visa sponsorship. "Willing to relocate" is a demand, not an offer. A job outside `allowed_countries`, also a remote one, stays excluded when its text requires foreign residence (unless relocation help is offered), a foreign work right (unless visa sponsorship is offered), citizenship, or a security clearance. |
 | `excluded_seniority_title_terms` | list | built-in seniority list | Hard title exclusions evaluated first. |
 | `excluded_title_terms` | list | empty | Additional hard, token-aware title exclusions. |
 | `other_stack_title_terms` | list | empty | Hard title exclusions for another stack (`other stack: <term>`), except when the term is a CV primary language or the title names a CV primary language. Profiles without `primary_languages` retain the Python/Go skill rule. |
