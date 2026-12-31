@@ -151,7 +151,7 @@ remain eligible for retries until delivered, deactivated, or expired.
 
 ## Application lifecycle
 
-With **Applications > Applied for you** switched on, suitable Greenhouse jobs
+With **Applications > Auto-apply** switched on, suitable Greenhouse jobs
 follow the [automatic application contract](auto-apply.md): exact saved answers
 and attachments, no guessed answers or AI, no duplicate submission, and no
 application recorded without employer confirmation. Unknown or blocked

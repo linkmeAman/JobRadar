@@ -506,7 +506,7 @@
       </section>
 
       <section id="automationsView" hidden>
-        <div class="page-head"><h1>Automations</h1><p>These rules alert, save, prepare, or hide jobs. Automatic applications are in Applications > Applied for you.</p></div>
+        <div class="page-head"><h1>Automations</h1><p>These rules alert, save, prepare, or hide jobs. Automatic applications are in Applications > Auto-apply.</p></div>
         <div class="tabs" id="automationsTabs" role="tablist" aria-label="Automations"></div>
         <form class="panel builder" id="ruleForm" data-part="edit" role="tabpanel" aria-labelledby="tab-edit" novalidate>
           <div class="line"><h2 id="ruleHeading">New automation rule</h2><span class="muted">Runs on new jobs after each search</span></div>
@@ -799,7 +799,7 @@
     function setTab(tab) { state.tab = tab; state.page = 1; writeAddress(); place = places.at[shown] || null; render(); place = null; }
     function openTab(view, tab) { if (state.view === view) setTab(tab); else { places.seen[view] = `#${view}?tab=${tab}`; setView(view); } }
     const tabNames = {
-      applications:{ finish:'To finish', follow:'Follow up', waiting:'Waiting for a reply', interviews:'Interviews', closed:'Closed', results:'Results', auto:'Applied for you' },
+      applications:{ finish:'To finish', follow:'Follow up', waiting:'Waiting for a reply', interviews:'Interviews', closed:'Closed', results:'Results', sent:'Sent for you', auto:'Auto-apply' },
       automations:{ rules:'Your rules', edit:'New rule' },
       documents:{ reads:'What it reads', files:'Files and keywords' },
       history:{ sources:'Sources', runs:'Search runs' },
@@ -1196,7 +1196,8 @@
     const hints = {
       finish:'Saved or prepared, but not sent yet.', follow:'No contact for 7 days, or the date you set has come. A short message helps.', waiting:'Sent. Nothing to do yet.',
       interviews:'Talks in progress, and offers.', closed:'Rejected, withdrawn or never answered.', results:'What your applications led to.',
-      auto:'Greenhouse applications sent from your saved answers, resume, and cover letter.',
+      sent:'Applications the tool filled in and sent for you, newest first. Open one to see every answer it gave.',
+      auto:'Switch it on or off, answer its questions, and see why other jobs were not sent.',
     };
     const nothing = {
       finish:'Nothing to finish. Jobs you save or prepare wait here until you apply.', follow:'Nobody to write to today.',
@@ -1291,11 +1292,24 @@
       const shown = value => value == null || value === '' ? 'Left empty' : value === true ? 'Ticked' : value === false ? 'Not ticked' : Array.isArray(value) ? value.join(', ') : value;
       return `<h2>Answers the tool uses</h2>${answers.length ? `<p class="muted">Every question the forms have asked so far. Open one to correct it or fill it in.</p><ul class="rows">${answers.map(item => `<li><details id="auto-used-${esc(encodeURIComponent(item.question_id))}"><summary><strong>${esc(item.label)}</strong><br><span class="${item.value == null ? 'chip gap' : 'muted'}">${esc(shown(item.value))}</span>${item.company ? ` <span class="muted">· Only for ${esc(item.company)}</span>` : ''}</summary>${autoQuestionHtml(item)}</details></li>`).join('')}</ul>` : '<p class="muted">Questions appear here after the first form is opened.</p>'}`;
     }
+    const wasSent = run => ['confirmed','unsure'].includes(run.status);
+    function sentHtml() {
+      const runs = (state.autoApply?.runs || []).filter(wasSent);
+      if (!runs.length) return '<div class="empty">Nothing sent yet. Applications the tool sends for you appear here.</div>';
+      const step = (text, at) => `<li><div class="step">${text}${at ? ` <time class="muted" datetime="${esc(at)}">${esc(dateText(at))}</time>` : ''}</div></li>`;
+      return `<ul class="rows auto-apply">${runs.map(run => {
+        const id = esc(encodeURIComponent(run.job_id)), sure = run.status === 'confirmed', title = esc(run.title || 'Untitled role'), sent = run.sent || [], empty = run.left_empty || [];
+        return `<li><h2>${hasUrl(run) ? `<a href="${esc(run.job_url)}" target="_blank" rel="noopener">${title}</a>` : title}</h2><p><strong>${esc(run.company || 'Unknown company')}</strong> <span class="chip ${sure ? 'good' : 'warn'}">${sure ? 'Sent' : 'Not sure'}</span></p>
+          <ol class="flow">${step('Chose this job and started on it', run.created_at)}${step(`Filled in ${sent.length} fields`)}${step('Pressed Submit', run.sent_at)}${sure ? step('The employer’s page confirmed it', run.updated_at) : step(`No clear confirmation: check your email before you apply again. ${esc(run.reason)}`)}</ol>
+          ${sent.length ? `<details class="checks" id="auto-sent-${id}"><summary>Everything it filled in (${sent.length})</summary>${sent.map(item => `<p><strong>${esc(item.label)}</strong><br>${esc(item.value)}</p>`).join('')}</details>` : ''}
+          ${empty.length ? `<details class="checks" id="auto-empty-${id}"><summary>Left empty (${empty.length})</summary>${empty.map(label => `<p>${esc(label)}</p>`).join('')}</details>` : ''}</li>`;
+      }).join('')}</ul>`;
+    }
     function autoApplyHtml() {
       const { on, problems = [], questions = [], runs = [], answers = [], flow } = state.autoApply || {};
       const status = problems.length ? `${on ? 'On, but cannot apply' : 'Cannot switch on'}: ${problems.join(' ')}` : on ? 'On. Suitable Greenhouse jobs are applied to automatically.' : 'Off. Switch on to apply to suitable Greenhouse jobs.';
-      const words = { confirmed:'Sent', skipped:'Skipped', unsure:'Not sure' };
-      return `<div class="auto-apply"><div class="toolbar"><button role="switch" aria-checked="${Boolean(on)}" aria-describedby="autoApplyState" aria-label="Apply automatically" data-action="auto-toggle" ${autoSaving.has('toggle') || !on && problems.length ? 'disabled' : ''}>${on ? 'On' : 'Off'}</button></div><p id="autoApplyState">${esc(status)}</p>${flowHtml(flow)}<h2>Questions to answer</h2>${questions.length ? questions.map(autoQuestionHtml).join('') : '<p class="muted">No questions to answer.</p>'}${autoAnswersHtml(answers)}<h2>Results</h2>${runs.length ? `<ul class="rows">${runs.map(run => `<li><strong>${esc(run.title || 'Untitled role')}</strong> <span class="muted">· ${esc(run.company || 'Unknown company')}</span><p><span class="chip ${run.status === 'confirmed' ? 'good' : run.status === 'unsure' ? 'warn' : ''}">${words[run.status] || 'Working'}</span> ${esc(run.reason)} <time datetime="${esc(run.updated_at)}">${esc(dateText(run.updated_at))}</time></p>${run.sent?.length ? `<details class="checks" id="auto-sent-${esc(encodeURIComponent(run.job_id))}"><summary>Sent answers</summary>${run.sent.map(item => `<p><strong>${esc(item.label)}</strong><br>${esc(item.value)}</p>`).join('')}</details>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No applications tried yet.</p>'}</div>`;
+      const tried = runs.filter(run => !wasSent(run));
+      return `<div class="auto-apply"><div class="toolbar"><button role="switch" aria-checked="${Boolean(on)}" aria-describedby="autoApplyState" aria-label="Apply automatically" data-action="auto-toggle" ${autoSaving.has('toggle') || !on && problems.length ? 'disabled' : ''}>${on ? 'On' : 'Off'}</button></div><p id="autoApplyState">${esc(status)}</p>${flowHtml(flow)}<h2>Questions to answer</h2>${questions.length ? questions.map(autoQuestionHtml).join('') : '<p class="muted">No questions to answer.</p>'}${autoAnswersHtml(answers)}${tried.length ? `<h2>Tried, not sent</h2><ul class="rows">${tried.map(run => `<li><strong>${esc(run.title || 'Untitled role')}</strong> <span class="muted">· ${esc(run.company || 'Unknown company')}</span><p><span class="chip">${run.status === 'skipped' ? 'Skipped' : 'Working'}</span> ${esc(run.reason)} <time datetime="${esc(run.updated_at)}">${esc(dateText(run.updated_at))}</time></p></li>`).join('')}</ul>` : ''}</div>`;
     }
     async function saveAutoApply(path, body, key) {
       if (autoSaving.has(key)) return;
@@ -1312,15 +1326,16 @@
       const lists = applicationLists(), ready = state.loaded.applications, todo = state.loaded.todo;
       if (!(state.start && state.settled) && ready && (lists.follow.length || todo)) state.start = lists.follow.length ? 'follow' : lists.finish.length ? 'finish' : 'waiting';
       const tab = tabNow(), counts = ready ? Object.fromEntries(['follow','waiting','interviews','closed'].map(name => [name, lists[name].length])) : {};
+      if (state.loaded.autoApply) counts.sent = (state.autoApply?.runs || []).filter(wasSent).length;
       if (state.loaded.todo) counts.finish = lists.finish.length + lists.hidden;
       drawTabs($('applicationsTabs'), tabNames.applications, tab, 'tab', counts);
-      const more = tab === 'finish' ? lists.hidden && `Showing the newest ${lists.finish.length}.` : !['results','auto'].includes(tab) && state.applicationsTotal > state.applications.length && `Counted from the newest ${state.applications.length} of ${state.applicationsTotal} applications.`;
+      const more = tab === 'finish' ? lists.hidden && `Showing the newest ${lists.finish.length}.` : !['results','sent','auto'].includes(tab) && state.applicationsTotal > state.applications.length && `Counted from the newest ${state.applications.length} of ${state.applicationsTotal} applications.`;
       $('applicationsHint').textContent = [hints[tab], more].filter(Boolean).join(' ');
       $('applicationsPanel').setAttribute('aria-labelledby', `tab-${tab}`);
-      $('applicationsPanel').classList.toggle('flush', !['results','auto'].includes(tab));
+      $('applicationsPanel').classList.toggle('flush', !['results','sent','auto'].includes(tab));
       const page = paginate(lists[tab] || [], state.page);
       state.pages = page.pages;
-      draw('applicationsTable', { finish:'todo', results:'funnel', auto:'autoApply' }[tab] || 'applications', () => tab === 'auto' ? autoApplyHtml() : tab === 'results' ? resultsHtml() : page.rows.length ? `<ul class="rows">${tab === 'follow' ? silentHtml(lists.follow.filter(silent).length) : ''}${page.rows.map(tab === 'finish' ? finishRow : trackedRow).join('')}</ul>` : `<div class="empty">${nothing[tab]}</div>`);
+      draw('applicationsTable', { finish:'todo', results:'funnel', sent:'autoApply', auto:'autoApply' }[tab] || 'applications', () => tab === 'auto' ? autoApplyHtml() : tab === 'sent' ? sentHtml() : tab === 'results' ? resultsHtml() : page.rows.length ? `<ul class="rows">${tab === 'follow' ? silentHtml(lists.follow.filter(silent).length) : ''}${page.rows.map(tab === 'finish' ? finishRow : trackedRow).join('')}</ul>` : `<div class="empty">${nothing[tab]}</div>`);
       if (page.pages > 1) pager('applicationsPager', page.page, page.pages, lists[tab].length); else put($('applicationsPager'), '');
     }
     function renderProfile() {

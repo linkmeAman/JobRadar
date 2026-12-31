@@ -182,7 +182,7 @@ deployment interface.
 ### Prepare and record an application
 
 For unattended Greenhouse applications, configure the private answer files
-and switch on **Applications > Applied for you**. The worker skips and reports
+and switch on **Applications > Auto-apply**. The worker skips and reports
 jobs it cannot finish. See [automatic applications](auto-apply.md) for setup,
 limits, privacy, and the switch to turn it off. The steps below are the manual
 flow for applications you send yourself.

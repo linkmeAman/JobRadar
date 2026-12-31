@@ -10,7 +10,7 @@ available for jobs you send yourself.
 Fill the private `resumes/answers.yaml` from
 [`answers.example.yaml`](answers.example.yaml), using only facts you have checked.
 Keep the resume file available and configure the cover letter in those answers.
-Under **Applications > Applied for you**, read the state beside the switch:
+Under **Applications > Auto-apply**, read the state beside the switch:
 missing or invalid required details prevent switching on. Correct them, then
 switch **On**. Switch **Off** there to stop further automatic submissions; this
 does not recall an application already sent.
@@ -115,7 +115,7 @@ does not include saved answers or other owner details. Very long messages use
 Telegram's usual text limit. A blocked question keeps the usual skipped
 message, because saving an answer cannot make it safe to submit.
 
-Open the dashboard address and choose **Applications > Applied for you**.
+Open the dashboard address and choose **Applications > Auto-apply**.
 Under **Questions to answer**, save an explicit answer for each missing
 question; the count shows how many jobs need it. Job Radar then fills in this
 same form by itself while automatic applications are on and the job remains

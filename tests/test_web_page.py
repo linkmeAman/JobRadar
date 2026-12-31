@@ -205,7 +205,11 @@ class DashboardPageTests(unittest.TestCase):
             "runs": [
                 {"job_id": f"j{i}", "title": f"Role {unsafe}", "company": unsafe,
                  "status": status, "reason": f"Reason {unsafe}",
+                 "job_url": "javascript:boom()" if i else "https://example.com/0",
+                 "created_at": "2026-12-29T00:50:00+00:00",
+                 "sent_at": "2026-12-29T00:59:00+00:00",
                  "updated_at": "2026-12-29T01:00:00+00:00",
+                 "left_empty": [f"Empty {unsafe}"],
                  "sent": [{"label": unsafe, "value": "asha@example.com"}]}
                 for i, status in enumerate(("confirmed", "skipped", "unsure", "retry"))
             ],
@@ -213,17 +217,27 @@ class DashboardPageTests(unittest.TestCase):
         page.goto(f"{ORIGIN}/#applications?tab=auto")
         page.get_by_role("switch", name="Apply automatically").wait_for()
         self.assertEqual(page.locator("#applicationsTabs [aria-selected=true]").inner_text(),
-                         "Applied for you")
+                         "Auto-apply")
         self.assertEqual(page.locator(".auto-apply .chip").all_inner_texts(),
-                         ["Sent", "Skipped", "Not sure", "Working"])
+                         ["Skipped", "Working"])
         self.assertEqual(page.locator(".auto-apply img").count(), 0)
         self.assertIn(unsafe, page.inner_text(".auto-apply"))
+        page.get_by_role("tab", name="Sent for you 2").click()
+        page.locator("#auto-sent-j0 summary").wait_for()
+        self.assertEqual(page.locator(".auto-apply .chip").all_inner_texts(),
+                         ["Sent", "Not sure"])
+        self.assertEqual(page.locator(".auto-apply img").count(), 0)
+        self.assertEqual(page.locator(".auto-apply h2 a").evaluate_all(
+            "links => links.map(link => link.href)"), ["https://example.com/0"])
         self.assertEqual(page.locator(".auto-apply details[open]").count(), 0)
         page.locator("#auto-sent-j0 summary").click()
         page.get_by_text("asha@example.com").first.wait_for()
+        page.locator("#auto-empty-j0 summary").click()
+        page.get_by_text(f"Empty {unsafe}").first.wait_for()
         self.assertNotIn("asha@example.com", page.evaluate(
             "saveSession(), JSON.stringify(sessionStorage)"
         ))
+        page.get_by_role("tab", name="Auto-apply").click()
         self.assertEqual(page.locator("#auto-answer-q2").input_value(), "")
         self.assertEqual(page.locator("#auto-answer-q3 option:checked").count(), 0)
         self.assertFalse(page.is_checked("#auto-answer-q4"))

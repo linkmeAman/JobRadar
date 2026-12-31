@@ -307,10 +307,12 @@ returns `400 {"error": "<its text>"}`. Successful changes write an audit event:
 Answer values are never included in those audit details. Responses use
 `Cache-Control: no-store`; the page excludes this overview from session storage.
 
-**Applications > Applied for you** shows the switch and setup problems, missing
-questions with fitting controls, then results. `confirmed` is **Sent**,
-`skipped` is **Skipped**, `unsure` is **Not sure**, and pending work or safe
-`retry` is **Working**. Sent answers are behind a disclosure. The worker skips
+**Applications > Auto-apply** shows the switch and setup problems, missing
+questions with fitting controls, then jobs tried but not sent: `skipped` is
+**Skipped**, and pending work or safe `retry` is **Working**. **Applications >
+Sent for you** shows each `confirmed` (**Sent**) and `unsure` (**Not sure**) run
+with its steps, the `sent` values, and `left_empty`, the labels of questions the
+form asked that got no value. Both lists are behind disclosures. The worker skips
 jobs it cannot finish and reports why rather than waiting for a person.
 
 ### Document library

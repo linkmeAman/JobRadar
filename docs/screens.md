@@ -78,19 +78,24 @@ Confirm only what your CV supports before you approve the packet and apply.
 
 ![Application packet with resume, editable introduction, and requirement checks](images/application-packet.png)
 
-### Applications: Applied for you
+### Applications: Auto-apply
 
 Turn automatic Greenhouse applications on or off.
 The whole flow shows how far recent jobs got and why others stopped.
 
-![Applied for you tab with the automatic application switch and recent job flow](images/applied-for-you.png)
+![Auto-apply tab with the automatic application switch and recent job flow](images/applied-for-you.png)
 
-### Applied for you: Questions and answers
+### Auto-apply: Questions and answers
 
 Fill in Questions to answer and review Answers the tool uses.
-Results shows past attempts and the answers sent with them.
+Tried, not sent lists the jobs the tool could not finish, and why.
 
-![Applied for you showing missing questions, saved answers, and past application results](images/applied-questions.png)
+### Applications: Sent for you
+
+Every application the tool sent: the job, each step with its time, everything it
+filled in, and the questions it left empty.
+
+![Auto-apply showing missing questions, saved answers, and past application results](images/applied-questions.png)
 
 ## Track
 
@@ -192,11 +197,11 @@ Open a job to read its details and use the bottom bar to change pages.
 Search stored jobs on your phone.
 Open Filters to narrow the list.
 
-### Applied for you
+### Auto-apply
 
 Check the automatic application switch and recent job flow on your phone.
-This is the same Applied for you tab under Applications.
+This is the same Auto-apply tab under Applications.
 
-| Inbox | All jobs | Applied for you |
+| Inbox | All jobs | Auto-apply |
 | --- | --- | --- |
-| <img src="images/phone-inbox.png" width="260" alt="Phone Inbox with new matches and bottom navigation"> | <img src="images/phone-jobs.png" width="260" alt="Phone All jobs with search, a Filters button, and job rows"> | <img src="images/phone-applied-for-you.png" width="260" alt="Phone Applied for you with the automatic application switch and recent job flow"> |
+| <img src="images/phone-inbox.png" width="260" alt="Phone Inbox with new matches and bottom navigation"> | <img src="images/phone-jobs.png" width="260" alt="Phone All jobs with search, a Filters button, and job rows"> | <img src="images/phone-applied-for-you.png" width="260" alt="Phone Auto-apply with the automatic application switch and recent job flow"> |
