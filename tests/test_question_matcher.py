@@ -286,7 +286,8 @@ def test_hanging_or_broken_model_does_not_break_overview(
     monkeypatch.setattr(auto_apply, "_on", lambda: False)
     monkeypatch.setattr(auto_apply, "_read_runs", lambda *_: [{
         **JOB, "job_id": "synthetic", "title": "Role", "status": "skipped",
-        "reason": "Unknown", "updated_at": "2026-12-30T00:00:00Z",
+        "reason": "Unknown", "job_url": "https://example.com/1",
+        "created_at": "2026-12-30T00:00:00Z", "updated_at": "2026-12-30T00:00:00Z",
         "sent_at": None, "in_age": True, "questions": json.dumps([{
             "key": "q", "label": "Unfamiliar?", "kind": "text", "required": True,
         }]),
