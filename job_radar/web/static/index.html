@@ -1265,6 +1265,11 @@
       return field.type === 'checkbox' ? field.checked : field.multiple ? [...field.selectedOptions].map(option => option.value) : field.value;
     }
     function autoQuestionHtml(question) {
+      if (question.kind === 'textarea' &&
+          question.suggestion?.type === 'Your written answer' &&
+          !autoDrafts.has(question.question_id)) {
+        autoDrafts.set(question.question_id, question.suggestion.value);
+      }
       const id = `auto-answer-${esc(encodeURIComponent(question.question_id))}`, value = autoDrafts.has(question.question_id) ? autoDrafts.get(question.question_id) : question.value, options = question.options || [];
       const suggestion = question.suggestion, suggested = suggestion ? `<div class="auto-suggestion"><p id="${id}-suggestion">Looks like: ${esc(suggestion.type)}. Suggested answer: ${esc(Array.isArray(suggestion.value) ? suggestion.value.join(', ') : suggestion.value)}</p><button id="${id}-suggest" type="button" data-action="auto-suggestion" data-id="${esc(question.question_id)}" data-value="${esc(JSON.stringify(suggestion.value))}" aria-describedby="${id}-label ${id}-suggestion">Yes, use this</button></div>` : '';
       const common = `id="${id}" name="answer" aria-describedby="${id}-jobs"`;
@@ -1280,7 +1285,7 @@
         ? `${scope ? `${scope} ` : ''}${count} ` +
           `${count === 1 ? 'job needs' : 'jobs need'} this answer.`
         : (scope || 'Used on every form that asks this same question.');
-      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}>${suggested}<label id="${id}-label" for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${note}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
+      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}>${suggested}<label id="${id}-label" for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${question.about ? `${esc(question.about)}: ` : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${note}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
     }
     function flowHtml(flow) {
       if (!flow?.steps?.length) return '';
@@ -1290,7 +1295,7 @@
     }
     function autoAnswersHtml(answers) {
       const shown = value => value == null || value === '' ? 'Left empty' : value === true ? 'Ticked' : value === false ? 'Not ticked' : Array.isArray(value) ? value.join(', ') : value;
-      return `<h2>Answers the tool uses</h2>${answers.length ? `<p class="muted">Every question the forms have asked so far. Open one to correct it or fill it in.</p><ul class="rows">${answers.map(item => `<li><details id="auto-used-${esc(encodeURIComponent(item.question_id))}"><summary><strong>${esc(item.label)}</strong><br><span class="${item.value == null ? 'chip gap' : 'muted'}">${esc(shown(item.value))}</span>${item.company ? ` <span class="muted">· Only for ${esc(item.company)}</span>` : ''}</summary>${autoQuestionHtml(item)}</details></li>`).join('')}</ul>` : '<p class="muted">Questions appear here after the first form is opened.</p>'}`;
+      return `<h2>Answers the tool uses</h2>${answers.length ? `<p class="muted">Every question the forms have asked so far. Open one to correct it or fill it in.</p><ul class="rows">${answers.map(item => `<li><details id="auto-used-${esc(encodeURIComponent(item.question_id))}"><summary><strong>${item.about ? `${esc(item.about)}: ` : ''}${esc(item.label)}</strong><br><span class="${item.value == null ? 'chip gap' : 'muted'}">${esc(shown(item.value))}</span>${item.company ? ` <span class="muted">· Only for ${esc(item.company)}</span>` : ''}</summary>${autoQuestionHtml(item)}</details></li>`).join('')}</ul>` : '<p class="muted">Questions appear here after the first form is opened.</p>'}`;
     }
     const wasSent = run => ['confirmed','unsure'].includes(run.status);
     function sentHtml() {

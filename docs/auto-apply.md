@@ -64,13 +64,37 @@ installed (one command: `bash tools/question_matcher/setup.sh`), the dashboard c
 only classifies question labels; fixed rules produce the value from checked
 answers, or reuse an unambiguous answer you already saved. It never receives
 answers or writes them. Review the value and choose **Yes, use this** to save it
-for that exact question, or enter another answer in the normal field. A
-suggestion cannot fill a form until you save it. Work permission answers remain
-specific to the job's country.
+for that exact question, or enter another answer in the normal field. Work
+permission answers remain specific to the job's country.
 
-Suggestions are hidden when waiting jobs would need different values, a
-question is blocked, or the matcher is unavailable or fails. Only the dashboard
-starts the matcher; the worker and Telegram do not. Its timeout is 20 seconds,
+You can also put your own writing in optional `written_answers` in your private
+`resumes/answers.yaml`, using the same `{for: [phrases], text: ...}` entries as
+`cover_letters`; see the [example](answers.example.yaml). For an unanswered
+`textarea`, a phrase contained in the normalized question label offers
+**Your written answer**. Phrases and labels ignore case, punctuation and extra
+spaces. The longest matching phrase wins; a tie between entries offers nothing.
+These answers do not support placeholders. Replace the example with your own
+writing; keep private answers out of public code, logs and screenshots.
+
+Written answers work without the question model. Review the suggestion and click
+**Yes, use this**, or edit the prefilled box and click **Save**. Editing or viewing
+alone saves nothing; your edits stay in the box across dashboard redraws. A form
+can use this writing only after you save it for that exact question. Blocked and
+employer-bound questions receive no written suggestion.
+
+A form may use the matcher without asking you, but only for a required question
+about a plain fact (`_SENTENCES` in `question_matcher.py`): your LinkedIn profile,
+work permission, sponsorship, earlier work there, relatives working there, or an
+institution's name. The model must be at least 85% sure, and the whole question
+must match a known sentence. A named country must be the job's own country, and
+a named employer must match the job's company. Additional clauses ask you. The
+value is the rule's answer from your saved facts. Every other model suggestion
+waits for you; fixed rules still cover their usual plain wordings. What was filled
+in is listed under **Sent for you**.
+
+Model suggestions are hidden when waiting jobs would need different values, a
+question is blocked, or the matcher is unavailable or fails. The dashboard and the
+application run start the matcher; Telegram does not. Its timeout is 20 seconds,
 and failures pause attempts for ten minutes.
 
 ### Health check
@@ -133,6 +157,12 @@ and the dashboard address. It comes after the first hour in `notifications.diges
 not on a day that already had an answer-needed alert. A failed reminder is tried again; the date is saved only
 after a successful send. Nothing is sent when no applications are waiting.
 
+Greenhouse's education block has bare labels such as **Discipline** and **Start date
+year**. The dashboard shows them as **Your education: ...**, and `field_of_study`,
+`study_start_year` and `graduation_year` answer them. A saved value that is not a
+year is not used there. "Information Technology" picks **Information Systems**
+when the form's list has no entry of its own.
+
 Saved answers use a stable hash of the normalized question label, kind, and
 options, independent of the employer's field key. Work-permission questions also
 include the job country. Employer-specific AI and interview-recording terms
@@ -194,13 +224,14 @@ and Chrome profile paths.
 `auto_apply.overview(config)` returns `on`, plain-English `problems`, `runs`
 (`job_id`, `title`, `company`, `status`, `reason`, `updated_at`, `sent` label/value
 pairs), `questions` (`question_id`, `label`, `kind`, `options`, `jobs`,
-`suggestion`, plus `company` when `employer_bound`), and `answers`: every other
+`suggestion`, `about`, plus `company` when `employer_bound`), and `answers`: every other
 question the forms asked, with the `value` the tool would enter now (`null` when
 it is left empty, plus `company` when `employer_bound`). The questions come from
 `questions.json` beside the sent answers, so all of them can be corrected.
 Each `suggestion` is `null` or `{"type": "<type name>", "value": ...}`; its
 value is a valid answer for the question. `overview(config, suggestions=False)`
-returns question IDs and the other overview data without starting the matcher.
+returns question IDs and the other overview data without matching written answers
+or starting the matcher.
 `flow(config)` returns `days` and `steps`: for each step from found to sent, how
 many recent jobs reached it, and the ones that `stopped` before it by reason.
 It uses the same `_due` selection as the worker.

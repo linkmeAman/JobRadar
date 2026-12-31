@@ -184,11 +184,14 @@ def _questions(raw: str):
 
 
 def _resolve(question, answers, job):
-    from . import form_answers, greenhouse_form
+    from . import form_answers, greenhouse_form, question_matcher
 
     if reason := form_answers.blocked(question):
         raise greenhouse_form.Skip(reason)
-    return form_answers.answer(question, answers, job)
+    found = form_answers.answer(question, answers, job)
+    if found is None and question.required:
+        found = question_matcher.certain(question, answers, job)
+    return found
 
 
 def _answer_job(row) -> dict:
@@ -204,7 +207,7 @@ def _answer_job(row) -> dict:
         and matcher._country_matches(job["city"], ["india"])
     ):
         places = (
-            *matcher._COUNTRY_ALIASES["india"],
+            *(place for place in matcher._COUNTRY_ALIASES["india"] if place != "ind"),
             *(
                 form_answers.INDIAN_STATES + "|new delhi|"
                 "remote|hybrid|on-site|onsite|on site|and|or"
@@ -213,7 +216,8 @@ def _answer_job(row) -> dict:
         remaining = re.sub(
             r"(?<!\w)(?:" + "|".join(map(re.escape, places)) + r")(?!\w)",
             "",
-            job["city"],
+            # "IN - Pune" leads with India's code; "..., IN" can be Indiana.
+            re.sub(r"^\s*IN\s*-\s*", "", job["city"]),
             flags=re.I,
         )
         if not re.search(r"\w", remaining):
@@ -284,7 +288,7 @@ def overview(config, *, suggestions=True) -> dict:
         except OSError, ValueError:
             pass
         asked = _asked(config, row["job_id"])
-        filled = {item["label"] for item in sent}
+        filled = {item["label"]: item["value"] for item in sent}
         runs.append(
             {
                 key: row[key]
@@ -317,7 +321,8 @@ def overview(config, *, suggestions=True) -> dict:
                 "label": question.label,
                 "kind": question.kind,
                 "options": list(question.options),
-                "value": found.value if found else None,
+                "value": found.value if found else filled.get(question.label),
+                "about": form_answers.about(question),
             }
             if form_answers.employer_bound(question) and job["company"]:
                 item["company"] = job["company"]
@@ -347,6 +352,7 @@ def overview(config, *, suggestions=True) -> dict:
                     "options": list(question.options),
                     "jobs": 0,
                     "suggestion": None,
+                    "about": form_answers.about(question),
                 },
             )
             if form_answers.employer_bound(question) and job["company"]:
@@ -357,6 +363,27 @@ def overview(config, *, suggestions=True) -> dict:
                 and job_answers is not None
                 and not form_answers.employer_bound(question)
             ):
+                if question.kind == "textarea" and job_answers.values.get(
+                    "written_answers"
+                ):
+                    label = form_answers._normalise(question.label)
+                    matches = []
+                    for entry in job_answers.values["written_answers"]:
+                        length = max(
+                            (len(phrase) for raw in entry["for"]
+                             if (phrase := form_answers._normalise(raw)) in label),
+                            default=0,
+                        )
+                        if length:
+                            matches.append((length, entry["text"]))
+                    if matches:
+                        longest = max(length for length, _ in matches)
+                        best = [text for length, text in matches if length == longest]
+                        if len(best) == 1:
+                            item["suggestion"] = {
+                                "type": "Your written answer", "value": best[0],
+                            }
+                        continue
                 contexts.setdefault(identity, []).append((question, job_answers, job))
     if contexts:
         types = question_matcher.kinds([
@@ -1108,7 +1135,7 @@ def _undo_attempt(job_id):
 
 
 def _run(config) -> int:
-    from . import form_answers, form_questions, greenhouse_form
+    from . import form_answers, form_questions, greenhouse_form, question_matcher
     from .sources.mail_alerts import greenhouse_code
 
     _recover(config)
@@ -1176,7 +1203,13 @@ def _run(config) -> int:
         try:
             unanswered = []
             try:
-                for question in form_questions.required_questions(job["form_url"]) or ():
+                early = form_questions.required_questions(job["form_url"]) or ()
+                # One model start for the whole form instead of one per question.
+                question_matcher.kinds(
+                    question.label for question in early
+                    if form_answers.answer(question, answers, job) is None
+                )
+                for question in early:
                     answer = resolve(question)
                     if answer is None or not greenhouse_form._fits(
                         question, answer.value, -1

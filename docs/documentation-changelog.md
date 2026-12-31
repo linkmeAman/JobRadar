@@ -3,6 +3,22 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-31 - Your written answers
+
+- Documented optional private `written_answers`, longest-phrase matching and ties,
+  and the dashboard's prefilled editor in [automatic applications](auto-apply.md).
+- Added an invented example in [answers.example.yaml](answers.example.yaml).
+  Written suggestions work without a model and require the owner's save click.
+
+## 2026-12-31 - Fewer questions, and saving that works
+
+- New optional answers `field_of_study` and `study_start_year`; education questions
+  say **Your education**.
+- The question matcher may answer plain facts by itself when it is very sure and
+  the whole question matches a known sentence; see [question suggestions](auto-apply.md#question-suggestions).
+- An answer is no longer reported as failed when only its log entry had to wait for
+  the database, and checking stored jobs again no longer keeps the database busy.
+
 ## 2026-12-31 - Simple README and a licence
 
 - The [README](../README.md) is now for everyone: what it does, setup on a Mac,

@@ -541,22 +541,38 @@ def _enter(page: Page, field: Mapping[str, Any], value: Any) -> Any:
         page.locator(".iti #phone").wait_for()
     if _input(page, key).evaluate(_HIDDEN_TEXT):
         raise Skip("the form changed while it was filled")
+    if _input(page, key).get_attribute("type") == "number" and not re.fullmatch(
+        r"-?\d+(\.\d+)?", value.strip()
+    ):
+        raise Skip(f"the form wants a number for: {field['label']}")
     _input(page, key).fill(value.strip())
     return value.strip()
+
+
+# Greenhouse's usual list of disciplines lacks these: what to type, and what to take.
+_NEAREST = {"informationtechnology": ("Information", "Information Systems")}
 
 
 def _look_up(page: Page, field: Mapping[str, Any], value: str) -> str | None:
     """Take the one suggestion that means `value`; None leaves an optional box empty."""
     is_place = field["key"] == "candidate-location"
+    typed, nearest = value.split(",")[0] if is_place else value, ""
+    if field["key"].startswith("discipline--"):
+        typed, nearest = _NEAREST.get(_plain(value), (value, ""))
     options = _menu(page, field)
     # The list hides places that do not contain the typed text, so "Pune, India"
     # would hide "Pune, Maharashtra, India": type the city and compare the rest here.
-    _input(page, field["key"]).fill(value.split(",")[0] if is_place else value)
+    _input(page, field["key"]).fill(typed)
     parts = [_plain(part) for part in value.split(",") if _plain(part)]
     deadline = time.monotonic() + _STEP_SECONDS
     while time.monotonic() < deadline:
         texts = _texts(options)
-        matches = [text for text in texts if _plain(text) == _plain(value)]
+        matches = [
+            text for text in texts
+            if _plain(text).removesuffix("degree") == _plain(value).removesuffix("degree")
+        ]
+        if not matches and nearest:
+            matches = [text for text in texts if text == nearest]
         if not matches and is_place:
             for text in texts:
                 names = [_plain(part) for part in text.split(",")]

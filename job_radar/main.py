@@ -204,8 +204,9 @@ def _rejudge_batch(
     options: dict[str, Any],
     feedback: dict[str, Any],
     pending_expiry_days: int,
+    limit: int = 200,
 ) -> tuple[str, int, int, int]:
-    """Rejudge up to 200 stored jobs; return the last ID, judged, gained, removed.
+    """Rejudge up to `limit` stored jobs; return the last ID, judged, gained, removed.
 
     Runs in the caller's transaction and leaves sightings and seen times alone.
     """
@@ -232,8 +233,8 @@ def _rejudge_batch(
            LEFT JOIN job_triage t ON t.job_id = m.job_id
            LEFT JOIN applications a ON a.job_id = m.job_id
            WHERE {condition}
-           ORDER BY m.job_id LIMIT 200""",
-        (f"-{pending_expiry_days} days", *parameters),
+           ORDER BY m.job_id LIMIT ?""",
+        (f"-{pending_expiry_days} days", *parameters, limit),
     ).fetchall()
     if not rows:
         return "", 0, 0, 0
@@ -407,7 +408,8 @@ def _rejudge_stored(
             connection.execute("DELETE FROM runtime_state WHERE key = 'judged_with'")
         after = ""
         while True:
-            # Commit each batch, so the dashboard never waits for the whole pass.
+            # Small batches with a pause: SQLite has no queue, so a waiting save
+            # only gets its turn while nobody holds the lock.
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 after, *counts = _rejudge_batch(
@@ -420,9 +422,11 @@ def _rejudge_stored(
                     options,
                     feedback,
                     pending_expiry_days,
+                    limit=50,
                 )
             if not after:
                 break
+            time.sleep(0.15)
             judged, gained, removed = (
                 total + count
                 for total, count in zip((judged, gained, removed), counts, strict=True)

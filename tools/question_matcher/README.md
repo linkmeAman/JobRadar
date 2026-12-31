@@ -3,7 +3,9 @@
 A small language model that reads the text of a form question and says which
 known question it is. "How soon can you come on board?" and "Notice period
 (days)" are both `notice_period`. Fixed rules then look up your own saved
-answer, and the dashboard shows it as a suggestion that you confirm.
+answer. When the model is very sure, the whole question must match a known sentence
+before that answer is filled in. Otherwise the dashboard shows a suggestion that
+you confirm.
 
 It is optional. Job Radar works the same without it.
 
@@ -13,9 +15,17 @@ It is optional. Job Radar works the same without it.
   never given to it, in training or in use.
 - It picks one of the types in `types.json`, or `none`. It writes no text and
   chooses no answer.
-- Nothing it says reaches a form by itself. You press **Yes, use this** first.
+- By itself it answers only required questions about your LinkedIn profile, work
+  permission, sponsorship, earlier work there, relatives working there, or an
+  institution's name. It must be at least 85% sure, and the whole question must
+  match a known sentence. A named country must be the job's own country, and a
+  named employer must match the job's company. Additional clauses ask you. The
+  answer comes from your saved facts; fixed rules still cover their usual plain
+  wordings for other facts.
+- Pay, start dates, promises and everything else wait for you: you press
+  **Yes, use this** first.
 - It works without a network. No account or API key is needed.
-- It starts only when the dashboard shows open questions, at low priority, and
+- It starts only when a form or the dashboard has open questions, at low priority, and
   stops again at once. Results are cached.
 
 A suggestion is shown only when the model is at least 60% sure, the rules have
@@ -72,7 +82,9 @@ training data. 260 have a known type, 107 do not.
 | A type given where there is none, of 107 | 17 |
 
 With the 60% limit that Job Radar uses, 201 questions got a type and 5 of those
-were wrong. That is why every suggestion waits for your confirmation.
+were wrong. That is why those wait for your confirmation. The answers it gives by
+itself are far fewer: 10 of the 367 questions, none of them wrong, and none of the
+96 trick questions in `bench/adversarial.tsv`.
 
 The setup took about 7 minutes on a MacBook with an M1 chip and 8 GB of memory.
 It keeps about 340 MB on disk; `base` (130 MB) is only needed to train again.
