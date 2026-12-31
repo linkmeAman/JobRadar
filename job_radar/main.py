@@ -74,6 +74,7 @@ def _matching_options(
     config: dict[str, Any], profile: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     matching = config["matching"]
+    ceiling = int(matching.get("maximum_required_years", 5))
     years = (profile or {}).get("years_of_experience")
     has_years = type(years) is int
     return {
@@ -102,7 +103,7 @@ def _matching_options(
             )
         ),
         "maximum_required_years": (
-            years + 2 if has_years else int(matching.get("maximum_required_years", 5))
+            min(years + 2, ceiling) if has_years else ceiling
         ),
         "allowed_countries": list(
             matching.get("allowed_countries", ["India"])

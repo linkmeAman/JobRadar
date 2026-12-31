@@ -65,7 +65,7 @@ class MainTests(unittest.TestCase):
     def test_matching_experience_follows_cv_and_falls_back_to_config(self) -> None:
         config = _config()
         config["matching"]["years_of_experience"] = 3
-        for years, own, maximum in ((3, 3, 5), (8, 8, 10), (0, 0, 2),
+        for years, own, maximum in ((3, 3, 5), (4, 4, 5), (8, 8, 5), (0, 0, 2),
                                     (None, 3, 5), ("8", 3, 5), (True, 3, 5)):
             with self.subTest(years=years):
                 options = main._matching_options(config, {"years_of_experience": years})

@@ -31,6 +31,9 @@ citizenship:
 work_authorized_countries: [] # Countries needing no sponsorship, now or later.
 accepted_cities: [] # City aliases match; Delhi/NCR is not the same as Delhi.
 relocate: # yes or no; yes also requires the job city to be in accepted_cities.
+relocate_anywhere_in_india: # Optional yes or no; yes accepts every Indian city.
+relocate_abroad_with_help: # Optional; yes only where the posting offers help.
+remote_work: # Optional yes or no.
 over_18: # Required yes or no; age eligibility is never inferred.
 other_offers: # Optional yes or no; blank means unknown.
 military_service: # Optional yes or no; separate from voluntary veteran status.

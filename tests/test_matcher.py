@@ -702,6 +702,20 @@ class MatcherTests(unittest.TestCase):
             ("Requires 8 years of Python experience", 8),
             ("5+ years of professional software development experience", 5),
             ("2 yrs exp", 2),
+            ("Minimum 6 years", 6),
+            ("6+ yrs", 6),
+            ("We welcome applicants with up to 10 years of experience", None),
+            ("We are a software company with ten years of experience", None),
+            ("Two to six years of experience", 2),
+            ("No more than five years of experience", 5),
+            ("Six years of commercial Python experience", 6),
+            ("Required experience: 6 years building services", 6),
+            ("More than 5 years of professional experience", 6),
+            ("5–8+ years in product work", 5),
+            ("At least seven years in backend work", 7),
+            ("8 or more years of experience", 8),
+            ("Trusted by banks for 10+ years", None),
+            ("You must be at least 18 years old", None),
             ("We have offices in 9 countries", None),
         ):
             with self.subTest(text=text):
@@ -714,6 +728,20 @@ class MatcherTests(unittest.TestCase):
             ("Relocation is not provided", False),
             ("Visa sponsorship and relocation provided", True),
             ("No degree needed. Relocation support available", True),
+            ("We offer visa and relocation support", True),
+            ("We will help you relocate to Berlin", True),
+            ("We sponsor work visas", True),
+            ("Based in Berlin or willing to relocate for on-site work", False),
+            ("Reliably commute or planning to relocate before starting work", False),
+            ("You must hold a valid work visa", False),
+            ("Relocation assistance isn't available", False),
+            ("Relocation assistance cannot be provided", False),
+            ("Relocation assistance may be available for some candidates", False),
+            ("Relocation assistance is available only to people in Germany", False),
+            ("Relocation assistance is not included in this role", False),
+            ("No degree needed, but we offer relocation assistance", True),
+            ("We'll reimburse your relocation costs", True),
+            ("We will pay for your move to Germany", True),
         ):
             with self.subTest(text=text):
                 row = pd.Series({"description": text})
@@ -765,6 +793,54 @@ class MatcherTests(unittest.TestCase):
         row = evaluated.iloc[0]
         self.assertFalse(bool(row["country_eligible"]))
         self.assertIn("country not allowed", row["exclusion_reason"])
+
+    def test_remote_job_that_demands_foreign_status_is_not_eligible(self) -> None:
+        for text, location, eligible in (
+            ("Applicants must be authorized to work in the United States.", "Remote", False),
+            ("You\u2019ll need to be based in North America.", "Remote", False),
+            ("You must be based in Bentonville, AR.", "Remote", False),
+            ("U.S. citizenship is required.", "Anywhere", False),
+            ("An Active TS security clearance is required for this role.", "Remote", False),
+            ("You must be based in India or Singapore.", "Remote", True),
+            ("You must be located in a time zone near UTC+5.", "Remote", True),
+            ("A security clearance is a plus.", "Remote", True),
+            ("For US roles: must be authorized to work in the US.", "Pune, India", True),
+            ("Authorized to work in the UK. We offer visa sponsorship.", "Remote", True),
+            ("U.S. citizenship is required. Relocation provided.", "Remote", False),
+            ("US citizenship required, Python a plus.", "Remote", False),
+            ("US-based candidates only.", "Remote", False),
+            ("You may apply only if authorized to work in the US.", "Remote", False),
+            ("You need US work authorization; we cannot sponsor.", "Remote", False),
+            ("- You must hold active US security clearance.", "Remote", False),
+            ("US work authorization required. Relocation provided.", "Remote", False),
+            ("This role is open only to Canadian citizens.", "Remote", False),
+            ("You must be legally entitled to work in the UK.", "Remote", False),
+            ("You must possess valid German work authorization.", "Remote", False),
+            ("Candidates must be based in Lucknow.", "Remote", True),
+            ("You must be based in the IST time zone.", "Remote", True),
+            ("You need not be authorized to work in the US.", "Remote", True),
+        ):
+            with self.subTest(text=text):
+                row = matcher.evaluate_jobs(
+                    pd.DataFrame([{
+                        "title": "Backend Engineer", "location": location,
+                        "description": f"Python and FastAPI.\n{text}",
+                        "is_remote": location != "Pune, India",
+                    }]),
+                    {"skills": ["python", "fastapi"]},
+                    minimum_score=1,
+                    allowed_countries=["India"],
+                    allow_global_remote=True,
+                    allow_relocation=True,
+                ).iloc[0]
+                self.assertEqual(bool(row["country_eligible"]), eligible)
+                if not eligible:
+                    self.assertIn("country not allowed: needs", row["exclusion_reason"])
+
+    def test_indeed_state_codes_are_indian_places(self) -> None:
+        self.assertTrue(matcher._country_matches("KA, IN", ["India"]))
+        self.assertFalse(matcher._country_matches("Indianapolis, IN", ["India"]))
+        self.assertFalse(matcher._country_matches("United States IN, IN", ["India"]))
 
     def test_india_hybrid_job_remains_eligible_without_relocation(self) -> None:
         jobs = pd.DataFrame(

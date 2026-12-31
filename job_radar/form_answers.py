@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from . import matcher
 from .dedupe import normalize_company
 from .skills import canonical_term, display_name, find_terms
 
@@ -97,6 +98,9 @@ _BOOLS = {
     "serving_notice_period",
     "other_offers",
     "military_service",
+    "relocate_anywhere_in_india",
+    "relocate_abroad_with_help",
+    "remote_work",
 }
 _LISTS = {
     "work_authorized_countries",
@@ -110,6 +114,9 @@ _LISTS = {
     "skills",
 }
 _REQUIRED = (_TEXT | _NUMBERS | _BOOLS | _LISTS) - {
+    "relocate_anywhere_in_india",
+    "relocate_abroad_with_help",
+    "remote_work",
     "other_offers",
     "military_service",
     "relevant_years",
@@ -704,6 +711,37 @@ def _job_city(job: dict[str, Any]) -> str:
     named = cities - set(INDIAN_STATES.split("|"))
     cities = named or cities
     return cities.pop() if len(cities) == 1 else ""
+
+
+def _job_country(job: dict[str, Any]) -> str | None:
+    """The one country a job names in its country or place; None when unsure."""
+    named = {
+        found
+        for part in (job.get("country"), *re.split(r"[,;/|()]", str(job.get("city") or "")))
+        if part and (found := _country(part))
+    }
+    return named.pop() if len(named) == 1 else None
+
+
+def _would_move(city: str, values: Mapping[str, Any], job: dict[str, Any]) -> bool:
+    """Whether the owner accepts this city; empty means the job's own place."""
+    here = _job_city(job)
+    if (city or here) in {_city(item) for item in values.get("accepted_cities") or ()}:
+        return True
+    country = _job_country(job)
+    india = country == "india"
+    place = _normalise(str(job.get("city") or ""))
+    # A place the job does not name may be in any country.
+    if city and city != here and not re.search(rf"\b{re.escape(city)}\b", place):
+        if not (india and matcher.is_indian_city(city)):
+            return False
+    if india:
+        return values.get("relocate_anywhere_in_india") is True
+    return (
+        values.get("relocate_abroad_with_help") is True
+        and country is not None
+        and matcher.offers_relocation(job.get("description"))
+    )
 
 
 def _city(value: str) -> str:
@@ -1312,9 +1350,7 @@ def _rule(
         if _city(city) == _city(target):
             return f"Currently based in {city}.", "city"
         relocate = values.get("relocate")
-        if relocate is True and _city(target) not in {
-            _city(item) for item in values.get("accepted_cities") or ()
-        }:
+        if relocate is True and not _would_move(_city(target), values, job):
             return None
         if relocate is not None:
             willing = "willing" if relocate else "not willing"
@@ -1365,9 +1401,9 @@ def _rule(
             return None
         if values.get("relocate") is False:
             return False, "relocate"
-        if values.get("relocate") is not True or _city(relocate[1]) not in {
-            _city(city) for city in values.get("accepted_cities") or ()
-        }:
+        if values.get("relocate") is not True or not _would_move(
+            _city(relocate[1]), values, job
+        ):
             return None
         if relocate[2] and (
             values.get("office_days") is None
@@ -1650,12 +1686,36 @@ def _rule(
         "would you relocate",
         "are you open to relocation",
     }:
-        if values.get("relocate") is True and (
-            _job_city(job)
-            not in {_city(city) for city in values.get("accepted_cities") or ()}
-        ):
+        if values.get("relocate") is True and not _would_move("", values, job):
             return None
         return values.get("relocate"), "relocate"
+    if label in {
+        "do you need relocation assistance",
+        "do you require relocation assistance",
+        "will you need relocation assistance",
+        "will you require relocation assistance",
+        "would you need relocation assistance",
+        "would you require relocation assistance",
+        "will you need relocation assistance to work at this role s specified location",
+    }:
+        # Help is needed for a move abroad only; in India the owner moves without it.
+        if _job_country(job) == "india":
+            settled = values.get("relocate_anywhere_in_india") is True
+            return (False, "relocate_anywhere_in_india") if settled else None
+        if _would_move("", {**values, "accepted_cities": ()}, job):
+            return True, "relocate_abroad_with_help"
+        return None
+    if label in {
+        "are you open to remote work",
+        "are you open to working remotely",
+        "are you willing to work remotely",
+        "are you comfortable working remotely",
+        "are you comfortable with remote work",
+        "are you comfortable working in a remote environment",
+        "are you able to work remotely",
+        "can you work remotely",
+    }:
+        return values.get("remote_work"), "remote_work"
     if label in {"preferred cities", "cities you are willing to work in"}:
         return values.get("accepted_cities"), "accepted_cities"
     if label in {
@@ -1684,15 +1744,9 @@ def _rule(
         required_days = 5
     if required_days is not None:
         city = _job_city(job)
-        if (
-            not city
-            or values.get("office_days") is None
-            or not values.get("accepted_cities")
-        ):
+        if not city or values.get("office_days") is None:
             return None
-        if required_days <= values["office_days"] and city in {
-            _city(item) for item in values["accepted_cities"]
-        }:
+        if required_days <= values["office_days"] and _would_move(city, values, job):
             return True, "office_days"
         return None
     if label in {

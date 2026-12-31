@@ -2624,3 +2624,49 @@ def test_read_saved_rejects_company_on_ordinary_or_mismatched_record(paths, deta
     paths[1].write_text(json.dumps(saved), encoding="utf-8")
     with pytest.raises(forms.AnswersError):
         write_answers(paths, details)
+
+
+HELP = "Python APIs. We offer relocation assistance."
+MOVE = "Are you willing to relocate"
+NEED = "Will you need relocation assistance?"
+LONDON = {"city": "London, United Kingdom", "country": ""}
+
+
+@pytest.mark.parametrize(
+    ("label", "job", "expected"),
+    [
+        (f"{MOVE}?", {"city": "Salem"}, "Yes"),
+        (f"{MOVE}?", {"city": "Pune; Kochi"}, "Yes"),
+        (f"{MOVE} to Salem?", {"city": "Salem"}, "Yes"),
+        (f"{MOVE} to Mumbai?", {"city": "Kochi"}, "Yes"),
+        (f"{MOVE} to Berlin?", {"city": "Salem"}, None),
+        ("Are you open to hybrid work?", {"city": "Salem"}, "Yes"),
+        (NEED, {"city": "Salem"}, "No"),
+        (f"{MOVE}?", {"city": "Salem, Tamil Nadu, India", "country": ""}, "Yes"),
+        (f"{MOVE} to Mumbai this week?", {"city": "Kochi"}, None),
+        (f"{MOVE}?", {"city": "Salem", "country": "", "description": HELP}, None),
+        (f"{MOVE}?", {**LONDON, "description": HELP}, "Yes"),
+        (f"{MOVE} to London?", {**LONDON, "description": HELP}, "Yes"),
+        (f"{MOVE} to Paris?", {**LONDON, "description": HELP}, None),
+        (NEED, {**LONDON, "description": HELP}, "Yes"),
+        (f"{MOVE}?", {**LONDON, "description": "Must relocate."}, None),
+        (NEED, {**LONDON, "description": "No relocation assistance."}, None),
+        (f"{MOVE}?", {"city": "Remote", "country": "", "description": HELP}, None),
+        ("Are you comfortable working remotely?", {}, "Yes"),
+    ],
+)
+def test_reach_answers(details, label, job, expected):
+    question = forms.Question("id", label, "select", True, ("Yes", "No"))
+    reach = {
+        "relocate_anywhere_in_india": True,
+        "relocate_abroad_with_help": True,
+        "remote_work": True,
+        "office_days": 5,
+    }
+    found = forms.answer(question, forms.Answers({**details, **reach}, {}), JOB | job)
+    assert (found and found.value) == expected
+    # Without the owner's choice, only the listed cities count.
+    plain = forms.answer(question, forms.Answers(details, {}), JOB | job)
+    assert plain is None or "remote" not in label
+    if job:
+        assert plain is None
