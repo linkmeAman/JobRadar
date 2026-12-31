@@ -3,6 +3,12 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2026-12-31 - Sent for you
+
+- New **Applications > Sent for you** tab: every application the tool sent, its
+  steps, everything it filled in, and what it left empty. The former
+  **Applied for you** tab is now **Auto-apply**.
+
 ## 2026-12-30 - Question suggestions
 
 - Added the [question matcher guide](../tools/question_matcher/README.md):

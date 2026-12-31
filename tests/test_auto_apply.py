@@ -492,8 +492,18 @@ def test_confirmed_gate_tracking_evidence_and_notification(lane):
         ("submitted", "greenhouse")
     ]
     assert query("SELECT status FROM form_runs") == [("confirmed",)]
-    content = auto_apply.overview(lane.config)["runs"][0]["sent"]
-    assert content == [{"label": "Email", "value": "asha@example.com"}]
+    auto_apply._write_private(
+        auto_apply._asked_path(lane.config, "aaaaaa"),
+        [
+            asdict(Question(label.lower(), label, "text", False))
+            for label in ("Email", "Website")
+        ],
+    )
+    shown = auto_apply.overview(lane.config)["runs"][0]
+    assert shown["sent"] == [{"label": "Email", "value": "asha@example.com"}]
+    assert shown["left_empty"] == ["Website"]
+    assert shown["sent_at"] == NOW.isoformat()
+    assert shown["job_url"].startswith("https://boards.greenhouse.io/")
     assert (
         auto_apply._evidence_path(lane.config, "aaaaaa").stat().st_mode & 0o777 == 0o600
     )
@@ -995,7 +1005,7 @@ def test_answer_alert_lists_all_current_questions_without_owner_values(
     ]
     assert "Team 0" not in text and "Start date" not in text
     assert owner_value not in text and "cover letter" not in text
-    assert "Applications > Applied for you > Questions to answer" in text
+    assert "Applications > Auto-apply > Questions to answer" in text
     assert "http://localhost:9876" in text
     assert "fill in this same form by itself" in text
     assert "Last day to answer: 08 January." in text
@@ -1143,7 +1153,7 @@ def test_answer_reminder_once_per_local_day_after_first_alert(
         "Other Example - Backend Engineer: 2 open questions; last day 12 January."
     ) in text
     assert "http://127.0.0.1:8765" in text
-    assert "Applications > Applied for you > Questions to answer" in text
+    assert "Applications > Auto-apply > Questions to answer" in text
     assert "synthetic-private-answer" not in text
     assert scrape_state.get_runtime_value(
         auto_apply._ANSWER_REMINDER_DATE

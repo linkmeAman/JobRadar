@@ -283,7 +283,7 @@ configuration and have no effect.
 ### `auto_apply`
 
 Automatic applications have a separate on/off state controlled under
-**Applications > Applied for you** or by `POST /api/auto-apply`. The YAML
+**Applications > Auto-apply** or by `POST /api/auto-apply`. The YAML
 section supplies limits and private paths; adding it alone does not switch on
 submission. Missing or invalid required details prevent switching on. See
 [automatic applications](auto-apply.md) for the full contract.

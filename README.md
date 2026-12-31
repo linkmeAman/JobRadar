@@ -11,7 +11,7 @@ Google Sheets integration.
 Job Radar can apply to suitable Greenhouse jobs by itself using saved answers,
 the resume, and a cover letter. It uses rules, never guesses, and records an
 application only after confirmation. Enable or disable it under
-**Applications > Applied for you**; it starts off. See
+**Applications > Auto-apply**; it starts off. See
 [automatic applications](docs/auto-apply.md) for setup, limits, and stop reasons.
 
 ## What it looks like
@@ -24,7 +24,7 @@ The dashboard photos show invented demo data.
 
 ![Inbox with new matches and the selected job](docs/images/inbox.png)
 
-![Applied for you with the automatic application switch and recent job flow](docs/images/applied-for-you.png)
+![Auto-apply with the automatic application switch and recent job flow](docs/images/applied-for-you.png)
 
 [See all dashboard photos](docs/screens.md).
 
@@ -218,9 +218,10 @@ phone: the bottom bar and **More**) opens these views:
 - **All jobs** holds every stored job, with job-state and application-state
   filters, sorting by newest/match/company, and pagination. A row opens the job
   in a panel on the right.
-- **Applications** has seven tabs: To finish, Follow up, Waiting for a reply,
-  Interviews, Closed, Results, and Applied for you. The last controls automatic
-  Greenhouse applications, saves missing answers, and shows results. An
+- **Applications** has eight tabs: To finish, Follow up, Waiting for a reply,
+  Interviews, Closed, Results, Sent for you, and Auto-apply. The last
+  controls automatic Greenhouse applications and saves missing answers; Sent for
+  you shows every application the tool sent and what it filled in. An
   application needs a follow-up on the date
   you set, or after 7 days without contact. Results counts applications,
   replies, interviews, and offers, and shows percentages from 10 applications.

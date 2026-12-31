@@ -268,7 +268,7 @@ def overview(config, *, suggestions=True) -> dict:
     current = _now()
     cutoff = current - timedelta(days=_wait_days(config))
     rows = _read_runs(
-        "SELECT f.*,m.title,m.company,m.country,m.city,m.site,m.description,"
+        "SELECT f.*,m.title,m.company,m.country,m.city,m.site,m.description,m.job_url,"
         "julianday(f.created_at) BETWEEN julianday(?) "
         "AND julianday(?) AS in_age "
         "FROM form_runs f LEFT JOIN market_jobs m USING(job_id) "
@@ -283,6 +283,8 @@ def overview(config, *, suggestions=True) -> dict:
             sent = json.loads(_evidence_path(config, row["job_id"]).read_text())
         except OSError, ValueError:
             pass
+        asked = _asked(config, row["job_id"])
+        filled = {item["label"] for item in sent}
         runs.append(
             {
                 key: row[key]
@@ -290,14 +292,20 @@ def overview(config, *, suggestions=True) -> dict:
                     "job_id",
                     "title",
                     "company",
+                    "job_url",
                     "status",
                     "reason",
+                    "created_at",
+                    "sent_at",
                     "updated_at",
                 )
             }
-            | {"sent": sent}
+            | {
+                "sent": sent,
+                "left_empty": [q.label for q in asked if q.label not in filled],
+            }
         )
-        for question in _asked(config, row["job_id"]) if answers else ():
+        for question in asked if answers else ():
             identity = form_answers.question_id(
                 question, job["country"], job["company"]
             )
@@ -828,7 +836,7 @@ def _answer_day(config, created_at):
 
 def _answer_place(config):
     url = str(config.get("notifications", {}).get("ui_url", "http://127.0.0.1:8765"))
-    return f"Answer in Applications > Applied for you > Questions to answer: {url}"
+    return f"Answer in Applications > Auto-apply > Questions to answer: {url}"
 
 
 def _answer_now(config):

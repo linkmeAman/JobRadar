@@ -467,7 +467,7 @@ class WebStateTests(unittest.TestCase):
             "/api/filter-options", "/api/automations/preview", "/api/job-imports",
         ):
             self.assertIn(endpoint, html)
-        self.assertIn("Applied for you", html)
+        self.assertIn("Auto-apply", html)
         self.assertIn("/api/auto-apply", html)
 
     def test_static_ui_loads_nothing_from_outside(self) -> None:

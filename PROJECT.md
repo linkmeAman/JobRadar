@@ -224,9 +224,10 @@ server-side search, filters, sorting, and pagination. `/health` reports database
 readiness, the latest run, and degraded providers; `/api/metrics` supports local
 monitoring.
 
-**Applications > Applied for you** switches automatic applications on or off,
-shows missing setup details and unknown questions, and lists outcomes with
-sent answers behind a disclosure. Answer values are excluded from the audit
+**Applications > Auto-apply** switches automatic applications on or off,
+shows missing setup details and unknown questions, and lists jobs it could not
+send. **Sent for you** lists sent applications with their answers behind a
+disclosure. Answer values are excluded from the audit
 log and browser session storage. The application worker checks every 30 seconds;
 default limits are priority 50+, ten per day, and jobs at most three days old.
 Private answers are in `resumes/answers.yaml` and `resumes/saved-answers.json`.
