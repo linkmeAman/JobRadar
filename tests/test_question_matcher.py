@@ -827,7 +827,11 @@ def test_only_job_country_place_shapes_are_accepted(
 
 @pytest.mark.parametrize("kind,label,company,expected", [
     ("worked_here_before", "Have you ever been employed at Sampleco?",
-     "Sampleco International Jobs", "Yes"),
+     "Sampleco International Jobs", None),
+    ("worked_here_before", "Have you ever been employed at Example Labs India?",
+     "Example Labs UK", None),
+    ("relatives_here", "Do you have relatives employed by Example Labs India?",
+     "Example Labs UK", None),
     ("worked_here_before", "Have you ever worked for Acme?", "Acme", "Yes"),
     ("worked_here_before", "Have you previously been employed by Acme?", "Acme", "Yes"),
     ("worked_here_before", "Have you ever worked for Sample Alpha?",

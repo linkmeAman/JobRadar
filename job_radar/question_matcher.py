@@ -326,12 +326,11 @@ def certain(question, answers, job):
         if not country or country != form_answers._country(job.get("country") or ""):
             return None
     if employer := match.groupdict().get("employer"):
-        # Some board titles append this listing suffix to the employer's name.
-        company = re.sub(
-            r" international jobs$", "",
-            form_answers._normalise(job.get("company") or ""),
-        )
-        if not form_answers._same_employer(employer, company):
+        # Exactly the job's employer: "Acme India" is not "Acme UK", and the rule
+        # would look up the job's name, not the one asked about.
+        if form_answers.normalize_company(employer) != form_answers.normalize_company(
+            job.get("company") or ""
+        ):
             return None
     if kind[0] in {"worked_here_before", "relatives_here"} and not job.get("company"):
         return None
