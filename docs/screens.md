@@ -90,12 +90,14 @@ The whole flow shows how far recent jobs got and why others stopped.
 Fill in Questions to answer and review Answers the tool uses.
 Tried, not sent lists the jobs the tool could not finish, and why.
 
+![Auto-apply showing missing questions, saved answers, and jobs not sent](images/applied-questions.png)
+
 ### Applications: Sent for you
 
 Every application the tool sent: the job, each step with its time, everything it
 filled in, and the questions it left empty.
 
-![Auto-apply showing missing questions, saved answers, and past application results](images/applied-questions.png)
+![Sent for you showing two sent applications with their steps](images/sent-for-you.png)
 
 ## Track
 

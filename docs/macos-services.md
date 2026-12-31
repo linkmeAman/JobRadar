@@ -11,7 +11,7 @@ user that owns the project; `sudo` is not required.
 
 ## Install or update services
 
-After [setting up your copy](../README.md#set-up-your-own-copy), run:
+After [setting up your copy](../README.md#set-it-up), run:
 
 ```bash
 cd /path/to/JobRadar

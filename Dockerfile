@@ -20,7 +20,7 @@ RUN pip install --no-cache-dir --no-deps -r requirements-jobspy.txt \
     && pip install --no-cache-dir -r requirements.txt
 
 COPY job_radar ./job_radar
-COPY config.yaml PROJECT.md README.md ./
+COPY config.yaml PROJECT.md README.md LICENSE THIRD_PARTY_NOTICES.md ./
 
 RUN mkdir -p /app/data /app/resumes /app/data/backups /app/data/documents
 

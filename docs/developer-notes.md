@@ -145,7 +145,8 @@ Measured whole runs: 71 s, 15 s CPU with every source due; 8 s, 0.9 s CPU,
 - Himalayas, RemoteOK, Jobicy, and We Work Remotely ask for attribution and
   original links. Do not republish their listings.
 - `ats_boards.json` comes from job-board-aggregator (CC BY-NC 4.0) and
-  storesignalhq (CC BY 4.0). It is for personal, non-commercial use. A
+  storesignalhq (CC BY 4.0), listed in `THIRD_PARTY_NOTICES.md`. It is for
+  personal, non-commercial use, unlike the AGPL-3.0 code. A
   commercial version needs another list, such as `moonie0201/ats-directory`
   (CC0).
 - Recruitee's API needs a token from 10 February 2027.
