@@ -412,7 +412,14 @@ The bot also supports these quick views:
 /help
 /today
 /saved
+/autoapply [on|off]
+/alerts
+/alerts on|off
+/alerts telegram|email on|off
 ```
+
+`/alerts` shows or changes the independent job-alert switches. Commands still
+work when Telegram job alerts are off. See [email alerts](operations.md#email-alerts).
 
 Send `/applied <id>` to the bot after applying. Job Radar records the original
 application time, stores the canonical `submitted` stage, and uses the

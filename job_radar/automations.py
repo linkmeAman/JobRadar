@@ -15,6 +15,8 @@ from . import (
     application_packets,
     dedupe,
     document_library,
+    emailer,
+    job_alerts,
     job_filters,
     market,
     notifier,
@@ -197,13 +199,12 @@ def preview(filters: dict[str, Any]) -> dict[str, Any]:
         connection.close()
 
 
-def _candidates(connection: sqlite3.Connection, automation: dict[str, Any]) -> list[dict[str, Any]]:
+def _candidate_query(automation: dict[str, Any]) -> tuple[str, list[Any]]:
     where, params = job_filters.where(automation["filters"])
     if "hide" in automation["actions"]:
         where += f" AND NOT {job_filters.owner_added()}"
-    rows = connection.execute(
-        f"""SELECT m.*,r.actions AS completed,r.attempts,r.prepared_at,r.failures
-            FROM market_jobs m
+    return (
+        f"""FROM market_jobs m
             LEFT JOIN job_triage t ON t.job_id=m.job_id
             LEFT JOIN applications a ON a.job_id=m.job_id
             LEFT JOIN automation_runs r ON r.job_id=m.job_id AND r.automation_id=?
@@ -212,11 +213,51 @@ def _candidates(connection: sqlite3.Connection, automation: dict[str, Any]) -> l
                    (r.job_id IS NOT NULL AND t.actor='automation' AND t.decision='save'))
               AND m.first_seen_at>=? AND ({where})
               AND (r.job_id IS NULL OR r.status='pending' OR (r.status='failed' AND
-                   EXISTS (SELECT 1 FROM json_each(r.failures) WHERE value<3)))
-            ORDER BY m.action_priority DESC,m.first_seen_at,m.job_id LIMIT 25""",
+                   EXISTS (SELECT 1 FROM json_each(r.failures) WHERE value<3)))""",
         [automation["automation_id"], automation["start_at"], *params],
+    )
+
+
+def _candidates(
+    connection: sqlite3.Connection, automation: dict[str, Any],
+) -> list[dict[str, Any]]:
+    query, params = _candidate_query(automation)
+    rows = connection.execute(
+        f"""SELECT m.*,r.actions AS completed,r.attempts,r.prepared_at,r.failures,
+                   r.detail {query}
+            ORDER BY m.action_priority DESC,m.first_seen_at,m.job_id LIMIT 25""",
+        params,
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _pause_alerts(connection: sqlite3.Connection, automation: dict[str, Any]) -> int:
+    query, params = _candidate_query(automation)
+    with connection:
+        rows = connection.execute(
+            f"""INSERT INTO automation_runs
+                (automation_id,job_id,actions,status,detail,attempts,ran_at,
+                 prepared_at,failures)
+                SELECT ?,m.job_id,json_insert(COALESCE(r.actions,'[]'),'$[#]','alert'),
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM json_each(?) WHERE value!='alert'
+                        AND value NOT IN (SELECT value FROM json_each(r.actions))
+                    ) THEN 'pending'
+                    WHEN json_remove(COALESCE(r.failures,'{{}}'),'$.alert')!='{{}}'
+                    THEN 'failed' ELSE 'success' END,
+                    'alerts are off',COALESCE(r.attempts,0),?,r.prepared_at,
+                    json_remove(COALESCE(r.failures,'{{}}'),'$.alert')
+                {query}
+                AND NOT EXISTS (SELECT 1 FROM json_each(r.actions) WHERE value='alert')
+                ON CONFLICT(automation_id,job_id) DO UPDATE SET
+                    actions=excluded.actions,status=excluded.status,
+                    detail=excluded.detail,ran_at=excluded.ran_at,
+                    failures=excluded.failures
+                RETURNING status""",
+            [automation["automation_id"], json.dumps(automation["actions"]), _now(),
+             *params],
+        ).fetchall()
+    return sum(row[0] == "success" for row in rows)
 
 
 def _record(
@@ -263,6 +304,13 @@ def _run(config: dict[str, Any]) -> int:
         for automation in automations:
             automation["filters"] = json.loads(automation["filters"])
             automation["actions"] = json.loads(automation["actions"])
+        channels = job_alerts.state()
+        if not channels["telegram"] and not (
+            channels["email"] and emailer.configured()
+        ):
+            for automation in automations:
+                if "alert" in automation["actions"]:
+                    handled += _pause_alerts(connection, automation)
         candidates = [(automation, _candidates(connection, automation)) for automation in automations]
         prepare_day = _now()[:10]
         daily_state = connection.execute(
@@ -280,6 +328,7 @@ def _run(config: dict[str, Any]) -> int:
                 job["failures"] = failures
                 new_failure = False
                 deferred = False
+                alerts_off = "alerts are off" in (job["detail"] or "")
                 if "hide" in automation["actions"] and _non_hide_match(
                     connection, job["job_id"], automations
                 ):
@@ -289,6 +338,15 @@ def _run(config: dict[str, Any]) -> int:
                 for action in automation["actions"]:
                     if action in completed or failures.get(action, 0) >= 3:
                         continue
+                    if action == "alert":
+                        channels = job_alerts.state()
+                        if not channels["telegram"] and not (
+                            channels["email"] and emailer.configured()
+                        ):
+                            completed.append(action)
+                            failures.pop(action, None)
+                            alerts_off = True
+                            continue
                     if (action == "prepare" and prepared_today >= 10) or (
                         action == "alert" and alerts_left <= 0
                     ):
@@ -330,14 +388,23 @@ def _run(config: dict[str, Any]) -> int:
                                     )
                             if not delivered or not delivered[0]:
                                 alerts_left -= 1
-                                if notifier.send_all(
-                                    pd.DataFrame([job]), on_sent=dedupe.mark_notified
-                                ) != 1:
-                                    raise RuntimeError("alert was not delivered")
+                                if channels["telegram"]:
+                                    if notifier.send_all(
+                                        pd.DataFrame([job]),
+                                        on_sent=dedupe.mark_notified,
+                                    ) != 1:
+                                        raise RuntimeError("alert was not delivered")
+                                else:
+                                    from .main import _email_jobs
+
+                                    if not _email_jobs([job], "New match"):
+                                        raise RuntimeError("alert was not delivered")
+                                    dedupe.mark_notified(job["job_id"])
                         completed.append(action)
                         failures.pop(action, None)
                         _record(connection, automation["automation_id"], job, completed,
-                                "pending", "", attempts, prepared_at)
+                                "pending", "alerts are off" if alerts_off else "",
+                                attempts, prepared_at)
                     except Exception as exc:
                         logging.warning(
                             "automation_action=failed action=%s job_id=%s error=%s",
@@ -347,6 +414,8 @@ def _run(config: dict[str, Any]) -> int:
                         new_failure = True
                 status = "pending" if deferred else "failed" if failures else "success"
                 details = [f"{', '.join(failures)} failed"] if failures else []
+                if alerts_off:
+                    details.append("alerts are off")
                 if deferred:
                     details.append("waiting: limit reached")
                 _record(connection, automation["automation_id"], job, completed, status,

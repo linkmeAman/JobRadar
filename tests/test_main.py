@@ -18,6 +18,7 @@ import pandas as pd
 from job_radar import (
     dedupe,
     enrich,
+    job_alerts,
     main,
     market,
     matcher,
@@ -802,6 +803,211 @@ class MainTests(unittest.TestCase):
             ],
             2,
         )
+
+    def test_alert_channels_in_both_modes(self) -> None:
+        jobs = pd.DataFrame([{"job_id": str(index)} for index in range(3)])
+
+        def sent(frame, on_sent):
+            for job_id in frame["job_id"]:
+                on_sent(job_id)
+            return len(frame)
+
+        for mode in ("digest_urgent", "realtime"):
+            for telegram, email, configured in (
+                (True, True, True), (True, False, True), (False, True, True),
+                (False, False, True), (False, True, False),
+            ):
+                with self.subTest(mode=mode, channels=(telegram, email, configured)):
+                    job_alerts.turn("telegram", telegram)
+                    job_alerts.turn("email", email)
+                    config = _config()
+                    config["notifications"] = {"mode": mode}
+                    config["matching"]["max_alerts_per_run"] = 2
+                    calls = self._deliver(jobs, [], **{
+                        "load_config": config,
+                        "dedupe.pending_notifications": jobs,
+                        "notifier.send_all": sent,
+                        "emailer.configured": configured,
+                    })
+                    self.assertNotIn("error", calls)
+                    active = telegram or email and configured
+                    counts = calls["scrape_state.complete_run"].call_args.kwargs
+                    self.assertEqual(counts["queued_count"], 2 if active else 0)
+                    self.assertEqual(counts["deferred_count"], 1 if active else 3)
+                    self.assertEqual(counts["sent_count"], 2 if active else 0)
+                    self.assertEqual(
+                        calls["notifier.send_all"].call_count, int(telegram)
+                    )
+                    self.assertEqual(calls["emailer.send_jobs"].call_count,
+                                     int(email and active))
+                    self.assertEqual(calls["dedupe.mark_notified"].call_count,
+                                     2 if active else 0)
+                    calls["market.mark_digest_sent"].assert_not_called()
+                    calls["dedupe.filter_new"].assert_called_once()
+                    calls["dedupe.expire_pending"].assert_called_once()
+                    calls["automations.run_for_new_jobs"].assert_called_once()
+
+    def test_email_only_failure_retries_in_both_modes(self) -> None:
+        job_alerts.turn("telegram", False)
+        mark_notified = dedupe.mark_notified
+        for mode in ("digest_urgent", "realtime"):
+            config = _config()
+            config["notifications"] = {"mode": mode}
+            dedupe.filter_new(pd.DataFrame([{
+                "title": "Backend Engineer", "company": f"Invented Meadow {mode}",
+                "site": "manual", "job_url": f"https://example.test/{mode}",
+            }]))
+            for accepted in (False, True):
+                with self.subTest(mode=mode, accepted=accepted):
+                    pending = dedupe.pending_notifications()
+                    self.assertEqual(len(pending), 1)
+                    calls = self._deliver(pending, [], **{
+                        "load_config": config,
+                        "dedupe.pending_notifications": pending,
+                        "dedupe.mark_notified": mark_notified,
+                        "emailer.configured": True,
+                        "emailer.send_jobs": accepted,
+                    })
+                    self.assertNotIn("error", calls)
+                    counts = calls["scrape_state.complete_run"].call_args.kwargs
+                    self.assertEqual(counts["sent_count"], int(accepted))
+                    self.assertEqual(counts["queued_count"], 1)
+                    self.assertEqual(len(dedupe.pending_notifications()),
+                                     0 if accepted else 1)
+
+    def test_digest_channels_and_email_failure_retry(self) -> None:
+        picked = [{"job_id": "digest", "title": "Engineer",
+                   "company": "Invented Fern"}]
+        for telegram, email, configured, accepted in (
+            (True, True, True, True), (True, True, True, False),
+            (True, False, True, True), (False, True, True, False),
+            (False, True, True, True), (False, False, True, True),
+            (False, True, False, True),
+        ):
+            with self.subTest(channels=(telegram, email, configured, accepted)):
+                job_alerts.turn("telegram", telegram)
+                job_alerts.turn("email", email)
+                calls = self._deliver(pd.DataFrame(columns=["job_id"]), picked, **{
+                    "emailer.configured": configured,
+                    "emailer.send_jobs": accepted,
+                })
+                self.assertNotIn("error", calls)
+                delivered = telegram or email and configured and accepted
+                self.assertEqual(calls["notifier.send_text"].call_count, int(telegram))
+                self.assertEqual(calls["dedupe.mark_notified"].call_count,
+                                 int(delivered))
+                self.assertEqual(calls["market.mark_digest_sent"].call_count,
+                                 int(delivered))
+                if delivered:
+                    calls["market.mark_digest_sent"].assert_called_once_with(
+                        "2026-08-22 09", ["digest"]
+                    )
+                self.assertEqual(
+                    calls["scrape_state.complete_run"].call_args.kwargs["sent_count"],
+                    int(delivered),
+                )
+
+    def test_empty_digest_only_closes_with_an_available_channel(self) -> None:
+        for email, configured in ((True, True), (True, False), (False, True)):
+            job_alerts.turn("telegram", False)
+            job_alerts.turn("email", email)
+            calls = self._deliver(pd.DataFrame(columns=["job_id"]), [], **{
+                "market.digest_due": "2026-08-22 09",
+                "emailer.configured": configured,
+            })
+            self.assertNotIn("error", calls)
+            self.assertEqual(calls["market.mark_digest_sent"].call_count,
+                             int(email and configured))
+            calls["notifier.send_text"].assert_not_called()
+            calls["emailer.send_jobs"].assert_not_called()
+            calls["dedupe.mark_notified"].assert_not_called()
+
+    def test_switch_read_failure_does_not_stop_search(self) -> None:
+        jobs = pd.DataFrame([{"job_id": "a" * 64, "title": "Engineer"}])
+        with patch.object(job_alerts, "_off", side_effect=sqlite3.OperationalError):
+            calls = self._deliver(jobs, [], **{"notifier.send_all": 1})
+        self.assertNotIn("error", calls)
+        calls["notifier.send_all"].assert_not_called()
+        calls["emailer.send_jobs"].assert_not_called()
+        calls["dedupe.mark_notified"].assert_not_called()
+        calls["market.mark_digest_sent"].assert_not_called()
+        calls["scrape_state.complete_run"].assert_called_once()
+
+    def test_resuming_alerts_keeps_urgent_age_and_count_limits(self) -> None:
+        config = _config()
+        config["notifications"] = {"mode": "digest_urgent"}
+        config["matching"]["max_alerts_per_run"] = 2
+        now = datetime.now(timezone.utc)
+        jobs = pd.DataFrame([{
+            "title": "Backend Engineer", "company": f"Invented Orchard {index}",
+            "site": "manual", "job_url": f"https://example.test/resume-{index}",
+            "country_eligible": True, "country_eligibility": "India",
+            "matched": True, "match_score": 12, "action_priority": 90,
+            "date_posted": (now - timedelta(hours=age)).isoformat(),
+        } for index, age in enumerate((25, 2, 2, 2))])
+        dedupe.filter_new(jobs)
+        market.persist_evaluated(jobs, 1)
+        select_urgent = market.pending_urgent_jobs
+        mark_notified = dedupe.mark_notified
+        job_alerts.turn("telegram", False)
+        job_alerts.turn("email", False)
+
+        for on, expected in ((False, 0), (True, 2)):
+            job_alerts.turn("email", on)
+            calls = self._deliver(pd.DataFrame(), [], **{
+                "load_config": config,
+                "_rejudge_stored": None,
+                "dedupe.pending_notifications": dedupe.pending_notifications(),
+                "market.pending_urgent_jobs": select_urgent,
+                "dedupe.mark_notified": mark_notified,
+                "emailer.configured": True,
+            })
+            self.assertNotIn("error", calls)
+            counts = calls["scrape_state.complete_run"].call_args.kwargs
+            self.assertEqual(counts["sent_count"], expected)
+        self.assertEqual(len(dedupe.pending_notifications()), 2)
+        emailed = calls["emailer.send_jobs"].call_args.args[0]
+        self.assertEqual(len(emailed), 2)
+        self.assertNotIn(dedupe.job_id_for(jobs.iloc[0]),
+                         [job["job_id"] for job in emailed])
+
+    def test_email_digest_slot_stays_open_until_retry_succeeds(self) -> None:
+        job_alerts.turn("telegram", False)
+        picked = [{"job_id": "digest-retry", "title": "Engineer",
+                   "company": "Invented Petal"}]
+        now = datetime(2026, 8, 22, 10, tzinfo=timezone.utc)
+        due = market.digest_due
+        mark_sent = market.mark_digest_sent
+        for accepted in (False, True):
+            self.assertEqual(due(now=now), "2026-08-22 09")
+            calls = self._deliver(pd.DataFrame(columns=["job_id"]), picked, **{
+                "market.digest_due": lambda **kwargs: due(now=now, **kwargs),
+                "market.mark_digest_sent": mark_sent,
+                "emailer.configured": True,
+                "emailer.send_jobs": accepted,
+            })
+            self.assertNotIn("error", calls)
+            self.assertEqual(due(now=now), None if accepted else "2026-08-22 09")
+
+    def test_paused_job_alerts_keep_employer_replies_and_health_checks(self) -> None:
+        job_alerts.turn("telegram", False)
+        job_alerts.turn("email", False)
+        external = scraper.ScrapeOutcome(
+            pd.DataFrame(), {"mail_alerts": {"status": "success"}}
+        )
+        with (
+            patch.object(main.source_runner, "run_all", return_value=external),
+            patch.object(main.mail_applications, "process"),
+            patch.object(main.mail_alerts, "pending_events", return_value=[]),
+            patch.object(main.mail_alerts, "format_replies", return_value=["A reply"]),
+            patch.object(main.mail_alerts, "commit_uids"),
+        ):
+            calls = self._deliver(pd.DataFrame(columns=["job_id"]), [])
+        self.assertNotIn("error", calls)
+        calls["notifier.send_text"].assert_called_once_with("A reply")
+        calls["application_tracker.run_automation"].assert_called_once()
+        calls["_maybe_send_health_alert"].assert_called_once()
+        calls["_maybe_send_provider_alert"].assert_called_once()
 
     def test_email_jobs_adds_outreach_to_copies_of_first_ten(self) -> None:
         jobs = [{"job_id": f"job-{index}"} for index in range(12)]

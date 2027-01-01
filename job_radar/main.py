@@ -28,6 +28,7 @@ from . import (
     emailer,
     enrich,
     environment,
+    job_alerts,
     job_filters,
     mail_applications,
     market,
@@ -748,35 +749,57 @@ def run(
             )
             notification_settings = config.get("notifications", {})
             notification_mode = str(notification_settings.get("mode", "realtime"))
+            try:
+                channels = job_alerts.state()
+            except sqlite3.Error as exc:
+                # Jobs stay pending, so the next search sends them.
+                logging.error("job_alerts_read=failed error=%s", type(exc).__name__)
+                channels = dict.fromkeys(job_alerts.CHANNELS, False)
+            can_send = channels["telegram"] or (
+                channels["email"] and emailer.configured()
+            )
             if notification_mode == "digest_urgent":
-                urgent = market.pending_urgent_jobs(
+                pending = market.pending_urgent_jobs(
                     int(notification_settings.get("urgent_priority", 75)),
                     company_limit=int(
                         config.get("workflow", {}).get("company_limit", 2)
                     ),
                 ).head(max_alerts)
-                counts["queued_count"] = len(urgent)
-                counts["deferred_count"] = max(0, len(all_pending) - len(urgent))
-                delivered: set[str] = set()
+            else:
+                pending = all_pending.head(max_alerts)
+            if not can_send:
+                pending = pending.iloc[:0]
+            counts["queued_count"] = len(pending)
+            counts["deferred_count"] = max(0, len(all_pending) - len(pending))
+            delivered: set[str] = set()
 
-                def urgent_sent(job_id: str) -> None:
-                    delivered.add(job_id)
-                    dedupe.mark_notified(job_id)
+            def alert_sent(job_id: str) -> None:
+                delivered.add(job_id)
+                counts["sent_count"] += 1
+                dedupe.mark_notified(job_id)
 
+            if channels["telegram"]:
                 try:
                     counts["sent_count"] = notifier.send_all(
-                        urgent, on_sent=urgent_sent
+                        pending, on_sent=alert_sent
                     )
                 finally:
                     # A later Telegram failure must not lose the email copies.
-                    _email_jobs(
-                        [
-                            job
-                            for job in urgent.to_dict("records")
-                            if str(job["job_id"]) in delivered
-                        ],
-                        "New match",
-                    )
+                    if channels["email"]:
+                        _email_jobs(
+                            [
+                                job
+                                for job in pending.to_dict("records")
+                                if str(job["job_id"]) in delivered
+                            ],
+                            "New match",
+                        )
+            elif can_send and not pending.empty:
+                if _email_jobs(pending.to_dict("records"), "New match"):
+                    for job_id in pending["job_id"]:
+                        alert_sent(str(job_id))
+
+            if notification_mode == "digest_urgent" and can_send:
                 digest_hours = market.digest_hours(notification_settings)
                 digest_timezone = str(
                     notification_settings.get("timezone", "Asia/Kolkata")
@@ -791,40 +814,46 @@ def run(
                     if slot
                     else []
                 )
-                if slot and not daily and not slot.endswith(f" {digest_hours[0]:02}"):
+                if slot and not daily and (
+                    not channels["telegram"]
+                    or not slot.endswith(f" {digest_hours[0]:02}")
+                ):
                     market.mark_digest_sent(slot)  # Nothing new since the first digest.
                 elif slot:
-                    followups = len(
-                        application_tracker.stale_applications(
-                            int(config.get("applications", {}).get("stale_after_days", 7))
+                    if channels["telegram"]:
+                        followups = len(
+                            application_tracker.stale_applications(
+                                int(config.get("applications", {}).get(
+                                    "stale_after_days", 7
+                                ))
+                            )
                         )
-                    )
-                    notifier.send_text(
-                        market.format_digest(
-                            daily,
-                            followups,
-                            str(notification_settings.get("ui_url", "http://127.0.0.1:8765")),
-                            more=market.inbox_count() - len(daily),
-                        ),
-                        reply_markup=market.digest_buttons(daily),
-                    )
-                    # Mark the slot only after Telegram accepts the digest. A
-                    # failed send must remain eligible for the next run.
-                    market.mark_digest_sent(slot, [str(item["job_id"]) for item in daily])
-                    _email_jobs(daily, "Today's best jobs")
-                    for item in daily:
-                        try:
-                            dedupe.mark_notified(str(item["job_id"]))
-                        except (ValueError, sqlite3.Error):
-                            pass
-                    counts["sent_count"] += len(daily)
-            else:
-                pending = all_pending.head(max_alerts)
-                counts["queued_count"] = len(pending)
-                counts["deferred_count"] = max(0, len(all_pending) - len(pending))
-                counts["sent_count"] = notifier.send_all(
-                    pending, on_sent=dedupe.mark_notified
-                )
+                        notifier.send_text(
+                            market.format_digest(
+                                daily,
+                                followups,
+                                str(notification_settings.get(
+                                    "ui_url", "http://127.0.0.1:8765"
+                                )),
+                                more=market.inbox_count() - len(daily),
+                            ),
+                            reply_markup=market.digest_buttons(daily),
+                        )
+                    elif not _email_jobs(daily, "Today's best jobs"):
+                        slot = None  # Keep the slot open for a retry.
+                    if slot:
+                        # Record delivery after the active channel accepts it.
+                        market.mark_digest_sent(
+                            slot, [str(item["job_id"]) for item in daily]
+                        )
+                        if channels["telegram"] and channels["email"]:
+                            _email_jobs(daily, "Today's best jobs")
+                        for item in daily:
+                            try:
+                                dedupe.mark_notified(str(item["job_id"]))
+                            except (ValueError, sqlite3.Error):
+                                pass
+                        counts["sent_count"] += len(daily)
 
             scrape_state.complete_run(
                 run_id,
@@ -881,7 +910,7 @@ def run(
 
 
 def _email_jobs(jobs: list[dict[str, Any]], heading: str) -> bool:
-    """Copy delivered alerts to email; Telegram remains the delivery record."""
+    """Send job alerts or copies through the shared email preparation path."""
     try:
         skills = resume_profile.saved_skills(
             load_config()["resume"].get("cache_path", "data/resume_profile.json")

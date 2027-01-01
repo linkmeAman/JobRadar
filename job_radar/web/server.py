@@ -29,6 +29,7 @@ from .. import (
     emailer,
     environment,
     funnel,
+    job_alerts,
     job_filters,
     job_import,
     main,
@@ -958,6 +959,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._json(
                     auto_apply.overview(config) | {"flow": auto_apply.flow(config)}
                 )
+            elif parsed.path == "/api/job-alerts":
+                if not self._guard():
+                    return
+                self._json(
+                    job_alerts.state() | {"email_configured": emailer.configured()}
+                )
             elif parsed.path == "/api/unfinished":
                 if not self._guard():
                     return
@@ -1061,6 +1068,30 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/api/job-alerts":
+            if not self._guard(mutating=True):
+                return
+            try:
+                body = self._body()
+                if set(body) != {"channel", "on"}:
+                    raise ValueError("provide channel and on")
+                job_alerts.turn(body["channel"], body["on"])
+                try:
+                    _audit("job_alerts_turned", None, body)
+                except sqlite3.Error as exc:
+                    # The switch is committed already: do not report a failure.
+                    logging.warning("job_alerts_audit=skipped error=%s", exc)
+                self._json(
+                    job_alerts.state() | {"email_configured": emailer.configured()}
+                )
+            except (ValueError, sqlite3.Error) as exc:
+                logging.warning("job_alerts_save=refused reason=%s", exc)
+                self._error(
+                    str(exc),
+                    HTTPStatus.BAD_REQUEST if isinstance(exc, ValueError)
+                    else HTTPStatus.SERVICE_UNAVAILABLE,
+                )
+            return
         if path in {"/api/auto-apply", "/api/auto-apply/answers"}:
             if not self._guard(mutating=True):
                 return

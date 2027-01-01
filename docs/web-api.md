@@ -183,7 +183,8 @@ Responses include `automation_id`, settings, `created_at`, `updated_at`,
 Enabled rules process at most 25 eligible jobs per run, beginning at creation
 time, or all current jobs when requested. Only matched, country-eligible jobs
 without triage or an application qualify. A non-hide rule takes precedence
-when rules disagree. Alert uses the usual Telegram card and marks delivery;
+when rules disagree. Alert uses the usual Telegram card when Telegram job alerts
+are on, otherwise email when email alerts are on and set up, and marks delivery;
 already notified jobs are never alerted again. Save and prepare in the same
 rule continue after save has triaged the job. Prepare creates only a reviewable
 draft through the dashboard packet path, capped at ten per UTC day across all
@@ -194,6 +195,33 @@ Each rule/job pair keeps completed actions so retries skip successful actions.
 Failures use safe messages, are isolated, and stop after three failed attempts.
 These routes use the existing authentication, mutation, body limit, and audit
 guards. They never approve a packet or submit an application.
+
+### Job alerts
+
+`GET /api/job-alerts` returns
+`{"telegram": bool, "email": bool, "email_configured": bool}`.
+`POST /api/job-alerts` takes exactly
+`{"channel": "telegram" | "email", "on": bool}` and returns the same shape.
+Unknown channels, non-boolean values, missing/extra fields, invalid JSON and
+oversized bodies return 400 with `{"error": "..."}`. Both routes require the
+usual bearer authentication; POST also uses the same-origin and body-limit
+guards as `/api/auto-apply`, and records `job_alerts_turned` in the audit log.
+`email_configured` reports setup independently of the email switch.
+
+Both channels default to on. The `runtime_state` key `job_alerts_off` holds a
+JSON list of channels switched off, without a schema migration. Reads never
+write; a malformed value means both on. When the switches cannot be read, that
+search sends no job alerts and the next one tries again; a switch that cannot be
+saved returns 503. Each change is atomic
+and preserves a concurrent change to the other channel. Searches and rule
+alerts read fresh state, so a restart is unnecessary.
+
+The switches cover urgent, realtime, digest and rule job alerts; see
+[operations](operations.md#email-alerts) for delivery and retry rules.
+Every other message keeps coming.
+An `alert` rule with neither channel available completes with `alerts are off`,
+does not change `seen_jobs`, uses no alert allowance, and is not replayed when
+alerts resume. Other rule actions still run.
 
 ### `GET /api/runs`
 
