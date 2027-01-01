@@ -569,10 +569,14 @@ def remember(
     ):
         raise AnswersError("Answer is not valid for this question.")
     country_bound = _country_bound(question)
-    if country_bound and (not isinstance(country, str) or not _country(country)):
-        raise AnswersError(
-            "A known job country is required for work permission answers."
-        )
+    if country_bound:
+        if country is None or isinstance(country, str):
+            country = _country(country or "") or _named_country(question.label)
+        if not isinstance(country, str) or not country:
+            raise AnswersError(
+                "This job does not say which country it is in, so this work "
+                "permission answer cannot be saved."
+            )
     company_bound = employer_bound(question)
     norm_company = normalize_company(company) if isinstance(company, str) else ""
     if company_bound and not norm_company:
@@ -686,6 +690,27 @@ def _country(value: str) -> str | None:
     return next(
         (name for name, aliases in _COUNTRIES.items() if value in aliases), None
     )
+
+
+def _named_country(label: str) -> str | None:
+    text = f" {_normalise(label)} "
+    if re.search(
+        r"\b(?:(?:a|the|this|that|another|other|any|your|our) "
+        r"(?:\w+ )?(?:country|countries|location|place|region|jurisdiction)|"
+        r"(?:country|countries|location|place) (?:where|in which|of)|"
+        r"(?:job|role|position|opportunity)(?: s)? (?:country|location)|"
+        r"where (?:this|the|your) (?:job|role|position|opportunity))\b",
+        text,
+    ):
+        return None
+    named = {
+        country for country, aliases in _COUNTRIES.items()
+        if any(
+            f" {alias} " in text for alias in aliases
+            if len(alias) > 2 or alias == "uk"
+        )
+    }
+    return named.pop() if len(named) == 1 else None
 
 
 def _work_country(location: str | None, job: dict[str, Any]) -> str | None:
@@ -1898,7 +1923,7 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
         and answers.values.get("share_current_ctc") is not True
     ):
         return None
-    country = _country(job.get("country", ""))
+    country = _country(job.get("country") or "") or _named_country(question.label)
     company = str(job.get("company") or "")
     company_bound = employer_bound(question)
     if company_bound and not normalize_company(company):

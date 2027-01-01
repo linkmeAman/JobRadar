@@ -225,6 +225,16 @@ def _answer_job(row) -> dict:
     return job
 
 
+def _question_id(question, job) -> str:
+    """Identify a question for a job; its wording can supply an unknown country."""
+    from . import form_answers
+
+    country = form_answers._country(job["country"]) or form_answers._named_country(
+        question.label
+    )
+    return form_answers.question_id(question, country or "", job["company"])
+
+
 def _evidence_path(config, job_id: str) -> Path:
     root = _path(config, "evidence_path", "data/application-evidence")
     return root / hashlib.sha256(job_id.encode()).hexdigest() / "sent.json"
@@ -310,9 +320,7 @@ def overview(config, *, suggestions=True) -> dict:
             }
         )
         for question in asked if answers else ():
-            identity = form_answers.question_id(
-                question, job["country"], job["company"]
-            )
+            identity = _question_id(question, job)
             if identity in register or form_answers.blocked(question):
                 continue
             found = form_answers.answer(question, job_answers, job)
@@ -337,9 +345,7 @@ def overview(config, *, suggestions=True) -> dict:
                 question, job_answers, job
             ):
                 continue
-            identity = form_answers.question_id(
-                question, job["country"], job["company"]
-            )
+            identity = _question_id(question, job)
             if identity in counted:
                 continue
             counted.add(identity)
@@ -585,7 +591,7 @@ def save_answer(config, question_id: str, value) -> None:
         missing = _questions(row["questions"]) if row["status"] == "skipped" else ()
         for question in (*missing, *_asked(config, row["job_id"])):
             if (
-                form_answers.question_id(question, job["country"], job["company"])
+                _question_id(question, job)
                 == question_id
             ):
                 form_answers.remember(
@@ -817,7 +823,7 @@ def _due(
                 if not unanswered or unfit:
                     continue
                 job["open_questions"] = {
-                    form_answers.question_id(question, job["country"], job["company"])
+                    _question_id(question, job)
                     for question in unanswered
                 }
             elif unanswered or unfit:
@@ -904,9 +910,7 @@ def _answer_message(config, job, unanswered):
     open_questions = {}
     for question in unanswered:
         if form_answers.answer(question, answers, job) is None:
-            identity = form_answers.question_id(
-                question, job["country"], job["company"]
-            )
+            identity = _question_id(question, job)
             open_questions.setdefault(identity, question)
     if not open_questions:
         return None
@@ -1305,7 +1309,7 @@ def _run(config) -> int:
             except Exception as exc:
                 logging.error("auto_apply_tracking=failed error=%s", type(exc).__name__)
         new = {
-            form_answers.question_id(question, job["country"], job["company"])
+            _question_id(question, job)
             for question in unanswered
         } - known
         stopped = _retry_write(lambda: _stop_if_unsure(config))

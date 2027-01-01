@@ -18,6 +18,10 @@ JOB = {
     "city": "Pune",
     "site": "greenhouse",
 }
+WORK_PERMISSION = (
+    "Example Labs currently does not sponsor or transfer visas. Are you legally "
+    "authorized to work in the United States without company support?"
+)
 
 
 @pytest.fixture
@@ -1642,6 +1646,119 @@ def test_saved_work_permission_is_country_bound(paths, details, label):
     assert forms.answer(question, write_answers(paths, details), JOB) is None
     with pytest.raises(forms.AnswersError, match="country"):
         forms.remember(paths[1], question, "Yes")
+
+
+@pytest.mark.parametrize("spelling,country", [
+    ("India", "india"),
+    ("United States", "united states"),
+    ("United States of America", "united states"),
+    ("USA", "united states"),
+    ("U.S.", "united states"),
+    ("U S A", "united states"),
+    ("United States (USA)", "united states"),
+    ("United Kingdom", "united kingdom"),
+    ("Great Britain", "united kingdom"),
+    ("UK", "united kingdom"),
+    ("U.K.", "united kingdom"),
+    ("Canada", "canada"),
+    ("Australia", "australia"),
+    ("Germany", "germany"),
+    ("France", "france"),
+    ("Singapore", "singapore"),
+    ("Netherlands", "netherlands"),
+    ("Ireland", "ireland"),
+    ("New Zealand", "new zealand"),
+    ("United Arab Emirates", "united arab emirates"),
+    ("UAE", "united arab emirates"),
+])
+def test_named_country_uses_only_clear_spellings(spelling, country):
+    assert forms._named_country(f"Are you authorized to work in {spelling}?") == country
+
+
+@pytest.mark.parametrize("label", [
+    "Are you authorized to work in the United States or Canada?",
+    "Please tell us about your work authorization.",
+    *[f"Work permission in {code}?" for code in (
+        "US", "IN", "CA", "DE", "AU", "FR", "SG", "NL", "IE", "NZ", "AE",
+    )],
+    "Work permission details",
+    "Are you authorized to work in Canadian offices?",
+    "Are you authorized to work in the United States or in the country "
+    "where this role is based?",
+    "For our USA office, are you authorized to work in this country?",
+    "Work permission in the UK or another country?",
+    "For our USA office, are you authorized to work where this role is based?",
+    "Work permission in the USA or a country where this role is based?",
+    "Work permission in the USA and your current location?",
+    "Work permission in the USA and the role's country?",
+    "Work permission in the USA or another jurisdiction?",
+])
+def test_unknown_country_refuses_ambiguous_labels(paths, details, label):
+    question = forms.Question("authorization", label, "text", True)
+    assert forms._named_country(label) is None
+    with pytest.raises(forms.AnswersError) as error:
+        forms.remember(paths[1], question, "Yes")
+    assert str(error.value) == (
+        "This job does not say which country it is in, so this work permission "
+        "answer cannot be saved."
+    )
+    assert not paths[1].exists()
+    assert forms.answer(
+        question, write_answers(paths, details),
+        {**JOB, "country": None, "city": "Remote"},
+    ) is None
+
+
+@pytest.mark.parametrize("country", [None, "", "Unknown"])
+def test_saved_permission_uses_named_country_when_job_country_unknown(
+    paths, details, country,
+):
+    question = forms.Question("authorization", WORK_PERMISSION, "text", True)
+    forms.remember(paths[1], question, "Yes", country=country)
+    identity = forms.question_id(question, "United States")
+    assert json.loads(paths[1].read_text())[identity]["country"] == "united states"
+    answers = write_answers(paths, details)
+    for job_country in (None, "", "Unknown", "United States"):
+        assert forms.answer(
+            question, answers, {**JOB, "country": job_country, "city": "Remote"}
+        ) == forms.Answer("Yes", "saved")
+    assert forms.answer(question, answers, {**JOB, "country": "Canada"}) is None
+    forms.remember(paths[1], question, "No", country="Canada")
+    assert forms.answer(
+        question, write_answers(paths, details), {**JOB, "country": "Canada"}
+    ) == forms.Answer("No", "saved")
+    assert len(json.loads(paths[1].read_text())) == 2
+
+
+@pytest.mark.parametrize("country", [False, 1, ["USA"]])
+def test_named_country_does_not_accept_an_invalid_country_type(paths, country):
+    question = forms.Question("authorization", WORK_PERMISSION, "text", True)
+    with pytest.raises(forms.AnswersError, match="country"):
+        forms.remember(paths[1], question, "Yes", country=country)
+    assert not paths[1].exists()
+
+
+def test_named_country_preserves_legacy_ids_and_saved_records(paths, details):
+    question = forms.Question("authorization", WORK_PERMISSION, "text", True)
+    identity = "58c5db67512fa50d99fa6d56b143789be2e165155eb967a5f54a81846d8c8301"
+    unbound = "76307cba51ff3d7c9f8cd6f05dcbc744342afb3ca976125c033e8784dc67ae2e"
+    record = {
+        "label": question.label, "kind": "text", "options": [], "value": "No",
+    }
+    saved = {identity: {**record, "country": "canada"}, unbound: record}
+    paths[1].write_text(json.dumps(saved))
+    original = paths[1].read_bytes()
+    assert forms.question_id(question, "Canada") == identity
+    assert forms.question_id(question) == unbound
+    answers = write_answers(paths, details)
+    assert set(answers.saved) == set(saved)
+    assert forms.answer(question, answers, {**JOB, "country": "Canada"}) == (
+        forms.Answer("No", "saved")
+    )
+    assert forms.answer(question, answers, {**JOB, "country": ""}) is None
+    assert paths[1].read_bytes() == original
+    forms.remember(paths[1], question, "No", country="CA")
+    assert json.loads(paths[1].read_text()) == saved
 
 
 @pytest.mark.parametrize(
