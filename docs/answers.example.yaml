@@ -71,10 +71,13 @@ cover_letter: # Letter for any role. Placeholders: {company}, {role}, {skills}.
 cover_letters: []
 # Optional answers you wrote, suggested for unanswered long-text questions only.
 # Each "for" phrase is matched against the normalized question label. The longest
-# matching phrase wins; a tie between entries gives no suggestion. No placeholders.
+# matching phrase wins. Entries that tie are listed by "title" and you pick one or
+# more of them, so give projects that fit the same questions the same phrases.
+# No placeholders.
 # Review and click "Yes, use this", or edit the prefilled box and click Save.
 # written_answers:
-#   - for: [describe a project, project you are proud of]
+#   - title: Task tracker
+#     for: [describe a project, project you are proud of]
 #     text: |-
 #       Example only: I built a small task tracker to practise testing.
 written_answers: []

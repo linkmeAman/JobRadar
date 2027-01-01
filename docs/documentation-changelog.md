@@ -3,6 +3,11 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2027-01-01 - Pick one or more prepared projects
+
+- `written_answers` entries can have a `title`; entries that fit a question equally
+  are offered together in [automatic applications](auto-apply.md).
+
 ## 2027-01-01 - Separate Telegram and email job alerts
 
 - Documented the saved switches in Automations, `/alerts`, and the guarded

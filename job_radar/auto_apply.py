@@ -379,14 +379,25 @@ def overview(config, *, suggestions=True) -> dict:
                             default=0,
                         )
                         if length:
-                            matches.append((length, entry["text"]))
+                            matches.append((length, entry))
                     if matches:
                         longest = max(length for length, _ in matches)
-                        best = [text for length, text in matches if length == longest]
-                        if len(best) == 1:
-                            item["suggestion"] = {
-                                "type": "Your written answer", "value": best[0],
-                            }
+                        best: dict[str, str] = {}
+                        for length, entry in matches:
+                            if length == longest:
+                                best.setdefault(
+                                    entry["text"].strip(),
+                                    entry.get("title") or entry["for"][0],
+                                )
+                        item["suggestion"] = {
+                            "type": "Your written answer", "value": next(iter(best)),
+                        } if len(best) == 1 else {
+                            "type": "Your written answers",
+                            "choices": [
+                                {"title": title, "text": text}
+                                for text, title in best.items()
+                            ],
+                        }
                         continue
                 contexts.setdefault(identity, []).append((question, job_answers, job))
     if contexts:

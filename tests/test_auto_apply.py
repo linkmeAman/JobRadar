@@ -2657,18 +2657,21 @@ def test_written_suggestion_waits_for_save_without_a_model(
     (["project"], "Describe a project", "Example second answer."),
     (["project", "describe a project"], "Describe a project", "Example first answer."),
     (["describe a"], "Describe a project", "Example first answer."),
-    (["a project"], "Describe a project", None),
-    (["A—PROJECT"], "Describe a project", None),
-    (["a project", "unmatched longer phrase"], "Describe a project", None),
+    (["a project"], "Describe a project", ["a project", "Second"]),
+    (["A—PROJECT"], "Describe a project", ["A—PROJECT", "Second"]),
+    (["unmatched longer phrase", "a project"], "Describe a project",
+     ["unmatched longer phrase", "Second"]),
 ])
-def test_written_suggestion_longest_matching_phrase_or_tie(
+def test_written_suggestion_longest_matching_phrase_or_choices(
     written_lane, monkeypatch, phrases, label, expected,
 ):
     lane = written_lane
     Path(lane.config["auto_apply"]["answers_path"]).write_text(json.dumps({
         "written_answers": [
-            {"for": phrases, "text": "Example first answer."},
-            {"for": ["a project"], "text": "Example second answer."},
+            {"for": phrases, "text": "Example first answer.\n"},
+            {"title": "Second", "for": ["a project"], "text": "Example second answer."},
+            {"title": "Same text", "for": ["a project"],
+             "text": "Example second answer."},
         ],
     }))
     question = Question("q", label, "textarea", True)
@@ -2677,8 +2680,16 @@ def test_written_suggestion_longest_matching_phrase_or_tie(
     monkeypatch.setattr(question_matcher, "kinds", Mock(side_effect=AssertionError))
     shown, = auto_apply.overview(lane.config)["questions"]
     assert shown["suggestion"] == (
-        {"type": "Your written answer", "value": expected} if expected else None
+        {"type": "Your written answer", "value": expected}
+        if isinstance(expected, str) else {
+            "type": "Your written answers",
+            "choices": [
+                {"title": expected[0], "text": "Example first answer."},
+                {"title": expected[1], "text": "Example second answer."},
+            ],
+        }
     )
+    assert not Path(lane.config["auto_apply"]["saved_answers_path"]).exists()
 
 
 @pytest.mark.parametrize("kind,label", [
