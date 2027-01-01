@@ -1703,6 +1703,14 @@ def test_named_country_uses_only_clear_spellings(spelling, country):
     "Are you authorized to work for our United States customers?",
     "Are you eligible to work in the U.S. without sponsorship now or in Mexico?",
     "Are you authorized to work in the United States for our Brazil office?",
+    "Are you authorized to work where you will be based, and are you authorized to "
+    "work in the United States?",
+    "Are you authorized to work at the hiring office and, if applicable, "
+    "authorized to work in the United States?",
+    "Are you authorized to work in Canada or the US?",
+    "Are you authorized to work in the United States or elsewhere?",
+    "Are you authorized to work in the United States and where you currently live?",
+    "Are you authorized to work in the United States Canada?",
 ])
 def test_unknown_country_refuses_ambiguous_labels(paths, details, label):
     question = forms.Question("authorization", label, "text", True)

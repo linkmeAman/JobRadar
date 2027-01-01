@@ -693,35 +693,32 @@ def _country(value: str) -> str | None:
 
 
 def _named_country(label: str) -> str | None:
-    """Return the country a question directly asks about working in, if only one."""
-    text = _normalise(label)
-    if re.search(
-        r"\b(?:(?:a|the|this|that|another|other|any|your|our) "
-        r"(?:\w+ )?(?:country|countries|location|place|region|jurisdiction)|"
-        r"(?:country|countries|location|place) (?:where|in which|of)|"
-        r"(?:job|role|position|opportunity)(?: s)? (?:country|location)|"
-        r"where (?:this|the|your) (?:job|role|position|opportunity))\b",
-        text,
-    ):
-        return None
+    """Return the country when the whole label only asks about working in it."""
     names = {
         alias: country for country, aliases in _COUNTRIES.items()
         for alias in aliases if len(alias) > 2 or alias == "uk"
     }
-    places = "|".join(sorted(names, key=len, reverse=True))
-    if len({names[name] for name in re.findall(rf"\b(?:{places})\b", text)}) != 1:
-        return None
-    asked = re.search(
-        r"\b(?:(?:authori[sz]ed|eligible|permitted|allowed|entitled|right|permission|"
-        r"authori[sz]ation|sponsorship|visa) to (?:legally )?work(?: legally)?|"
-        r"sponsorship|work (?:authori[sz]ation|permit|visa)) "
-        rf"(?:in|within) (?:the )?({places})(?: (?:{places}))?"
-        # Any other ending could add a second place.
+    place = "(" + "|".join(sorted(names, key=len, reverse=True)) + ")"
+    # The whole label must match: any other clause could ask about a second place.
+    asked = re.fullmatch(
+        r"(?:(?:\w+ ){1,5}(?:currently )?(?:does|do) not (?:currently )?sponsor"
+        r"(?: or transfer)? (?:work )?visas )?"
+        r"(?:(?:are you|will you be) (?:currently )?(?:legally )?"
+        r"(?:authori[sz]ed|eligible|permitted|allowed|entitled) to (?:legally )?work"
+        r"(?: legally)?|"
+        r"do you (?:currently )?have (?:a |the )?(?:valid |legal )?(?:right to work|"
+        r"permission to work|work (?:authori[sz]ation|permit|visa))|"
+        r"(?:do|will|would) you (?:now or (?:will you )?in (?:the )?future )?"
+        r"(?:require|need) (?:(?:visa|employer|employment|company|immigration) )?"
+        r"sponsorship(?: to work)?) "
+        rf"(?:in|within) (?:the )?{place}(?: {place})?"
         r"(?: for (?:any employer|our company))?"
-        r"(?: without (?:(?:any|company|employer|visa) )?(?:support|sponsorship))?$",
-        text,
+        r"(?: without (?:(?:any|company|employer|visa) )?(?:support|sponsorship))?",
+        _normalise(label),
     )
-    return names[asked[1]] if asked else None
+    if asked is None or asked[2] and names[asked[2]] != names[asked[1]]:
+        return None
+    return names[asked[1]]
 
 
 def _work_country(location: str | None, job: dict[str, Any]) -> str | None:
