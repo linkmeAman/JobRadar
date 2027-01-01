@@ -19,6 +19,8 @@ on.
 3. **Shows** you the rest in a page in your browser, with the day's top three
    first. Telegram sends those three to your phone in the morning, and very good
    new jobs soon after they are found.
+   Switch Telegram and email job alerts separately in **Automations** or with
+   `/alerts`; [set up email](docs/operations.md#email-alerts) to use it on its own.
 4. **Applies**, if you switch this on. It fills in the form with answers you
    saved, your CV, and your cover letter.
 5. **Keeps track** of what was sent, who replied, and when to follow up.

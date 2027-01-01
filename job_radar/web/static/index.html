@@ -507,6 +507,27 @@
 
       <section id="automationsView" hidden>
         <div class="page-head"><h1>Automations</h1><p>These rules alert, save, prepare, or hide jobs. Automatic applications are in Applications > Auto-apply.</p></div>
+        <section class="panel" id="jobAlertsPanel" aria-labelledby="jobAlertsTitle">
+          <h2 id="jobAlertsTitle">Job alerts</h2>
+          <p>Choose where messages about new jobs are sent. A change counts from the
+            next search. Messages about your applications, employer replies,
+            follow-ups and problems still come when these are off.</p>
+          <div class="toolbar">
+            <span id="telegramAlertsLabel">Telegram</span>
+            <button class="switch" id="telegramAlerts" role="switch"
+              aria-labelledby="telegramAlertsLabel" aria-checked="true"
+              data-action="toggle-alerts" data-channel="telegram" disabled></button>
+            <span id="emailAlertsLabel">Email</span>
+            <button class="switch" id="emailAlerts" role="switch"
+              aria-labelledby="emailAlertsLabel" aria-describedby="emailAlertsSetup"
+              aria-checked="true" data-action="toggle-alerts"
+              data-channel="email" disabled></button>
+          </div>
+          <p class="muted" id="emailAlertsSetup" hidden>
+            Email is not set up. The README explains how.</p>
+          <p id="jobAlertsOff" hidden>No job alerts are being sent.
+            New jobs still arrive in the Inbox.</p>
+        </section>
         <div class="tabs" id="automationsTabs" role="tablist" aria-label="Automations"></div>
         <form class="panel builder" id="ruleForm" data-part="edit" role="tabpanel" aria-labelledby="tab-edit" novalidate>
           <div class="line"><h2 id="ruleHeading">New automation rule</h2><span class="muted">Runs on new jobs after each search</span></div>
@@ -845,7 +866,7 @@
       let size = 0;
       const answers = [];
       for (const [path, answer] of [...kept].reverse()) {
-        if (path === '/api/auto-apply') continue;
+        if (['/api/auto-apply', '/api/job-alerts'].includes(path)) continue;
         // Post texts are long and are asked for again.
         const text = `${JSON.stringify(path)}:${JSON.stringify(answer, (key, value) => ['description','text'].includes(key) ? undefined : value)}`;
         if (size + text.length < 1e6) { size += text.length; answers.unshift(text); }
@@ -1168,7 +1189,10 @@
     const runWords = { completed:'Finished', failed:'Failed', running:'Running', queued:'Waiting to start' };
     function renderHistory() {
       drawParts();
-      $('emailState').textContent = !state.health ? '' : state.health.email_configured ? 'Email alerts are on.' : 'Email alerts are off. The README explains how to turn them on.';
+      const alerts = state.jobAlerts;
+      $('emailState').textContent = !alerts ? '' : !alerts.email_configured
+        ? 'Email is not set up. The README explains how.'
+        : alerts.email ? 'Email alerts are on.' : 'Email alerts are off. Turn them on in Automations.';
       draw('sourcesTable', 'sources', () => !state.sources.length ? '<div class="empty">No source has been checked yet. Choose “Check for new jobs”.</div>' : table(['Source','State','Last check','Jobs found'], state.sources.map(item => {
         const old = Date.now() - new Date(item.updated_at).getTime() > day, waiting = item.blocked_until && new Date(item.blocked_until) > new Date(), times = item.consecutive_failures;
         const label = old ? 'Not in use' : waiting ? `Asked us to slow down. Resumes ${dateText(item.blocked_until)}` : times ? `Failed ${times} time${times === 1 ? '' : 's'} in a row` : 'Working';
@@ -1359,11 +1383,16 @@
       inbox: () => [['today', todayPath()], ['unfinished', '/api/unfinished']],
       jobs: () => [['page', jobsPath()]],
       applications: () => [['applications', '/api/jobs?limit=250&application_status=tracked'], ['todo', '/api/unfinished?limit=50'], ['funnel', '/api/applications/funnel'], ['autoApply', '/api/auto-apply']],
-      automations: () => [['automations', '/api/automations']],
+      automations: () => [
+        ['automations', '/api/automations'], ['jobAlerts', '/api/job-alerts'],
+      ],
       add: () => [['imports', '/api/job-imports']],
       market: () => [['market', marketPath()]],
       documents: () => [['documents', '/api/documents'], ['profile', '/api/profile']],
-      history: () => [['runs', '/api/runs'], ['triggers', '/api/triggers'], ['sources', '/api/sources']],
+      history: () => [
+        ['runs', '/api/runs'], ['triggers', '/api/triggers'],
+        ['sources', '/api/sources'], ['jobAlerts', '/api/job-alerts'],
+      ],
     };
     function take(name, path, answer, fresh = false) {
       state.loaded[name] = path; delete state.failed[name];
@@ -1408,9 +1437,12 @@
       const mine = loading = new AbortController(), { signal } = mine;
       let failed = false;
       const ask = async (name, path) => {
+        const alertsVersion = alertsGeneration;
         try {
           let answer = await api(path, { signal });
           if (signal.aborted) return;
+          if (name === 'jobAlerts' &&
+              (alertsSaving || alertsVersion !== alertsGeneration)) return;
           keep(path, answer);
           if (name === 'today') answer = await withOpenJob(answer);
           if (signal.aborted) return;
@@ -1691,9 +1723,39 @@
       ].filter(Boolean);
       return `When a new job ${joinWords(when) || 'arrives'}, ${joinWords((rule.actions || []).map(action => actionText[action] || action))}`;
     }
+    let alertsSaving = false, alertsGeneration = 0;
+    function renderJobAlerts() {
+      const alerts = state.jobAlerts;
+      $('jobAlertsPanel').setAttribute('aria-busy', String(alertsSaving));
+      for (const channel of ['telegram', 'email']) {
+        const button = $(channel + 'Alerts');
+        const missing = channel === 'email' && alerts && !alerts.email_configured;
+        button.setAttribute('aria-checked', String(!missing && (alerts?.[channel] ?? true)));
+        button.disabled = alertsSaving || !alerts || missing;
+      }
+      $('emailAlertsSetup').hidden = !alerts || alerts.email_configured;
+      $('jobAlertsOff').hidden = !alerts || alerts.telegram || alerts.email && alerts.email_configured;
+    }
+    async function saveJobAlerts(channel) {
+      if (alertsSaving || !state.jobAlerts) return;
+      alertsGeneration++;
+      alertsSaving = true; renderJobAlerts();
+      try {
+        state.jobAlerts = await api('/api/job-alerts', {
+          method:'POST', body:JSON.stringify({ channel, on:!state.jobAlerts[channel] }),
+        });
+        keep('/api/job-alerts', state.jobAlerts);
+      } catch (error) { message(error.message, true); }
+      finally {
+        alertsGeneration++;
+        alertsSaving = false; renderJobAlerts();
+        if (state.view === 'history') renderHistory();
+      }
+    }
     function renderAutomations() {
+      renderJobAlerts();
       drawParts({ ...tabNames.automations, ...(state.rule.automation_id ? { edit:'Edit rule' } : {}) });
-      const run = item => `<li><span>${item.job_id ? rowTitle(item) : esc(item.title || 'Untitled role')} · ${esc(item.company || 'Unknown company')}<br><small class="muted">${esc([joinWords((item.actions || []).map(action => doneText[action] || action)), ['success','done','completed'].includes(item.status) ? '' : 'did not finish', item.detail && plainWords(item.detail)].filter(Boolean).join(' · '))}</small></span><span class="muted">${esc(agoText(item.ran_at))}</span></li>`;
+      const run = item => `<li><span>${item.job_id ? rowTitle(item) : esc(item.title || 'Untitled role')} · ${esc(item.company || 'Unknown company')}<br><small class="muted">${esc([joinWords((item.actions || []).filter(action => action !== 'alert' || !(item.detail || '').includes('alerts are off')).map(action => doneText[action] || action)), ['success','done','completed'].includes(item.status) ? '' : 'did not finish', item.detail && plainWords(item.detail)].filter(Boolean).join(' · '))}</small></span><span class="muted">${esc(agoText(item.ran_at))}</span></li>`;
       draw('ruleList', 'automations', () => state.automations.map(rule => { const id = esc(rule.automation_id), name = esc(rule.name); return `<article class="panel rule has-box"><div class="rule-head"><div><h3>${name}${rule.enabled ? '' : ' <span class="chip">Paused</span>'}</h3><p>${esc(ruleSentence(rule))}</p><small class="muted">${esc(rule.job_count || 0)} job${rule.job_count === 1 ? '' : 's'} handled · ${rule.last_run_at ? `Last run ${esc(agoText(rule.last_run_at))}` : 'Not run yet'}</small></div><div class="rule-tools"><button class="plain" id="edit-${id}" data-action="edit-rule" data-id="${id}" aria-label="Edit rule: ${name}">Edit</button><button class="plain" id="delete-${id}" data-action="delete-rule" data-id="${id}" aria-label="Delete rule: ${name}">Delete</button><button class="switch" id="switch-${id}" role="switch" aria-checked="${rule.enabled === true}" data-action="toggle-rule" data-id="${id}" aria-label="Rule on: ${name}"></button></div></div><details class="activity" id="activity-${id}"><summary>Recent activity</summary><ul>${(rule.recent || []).map(run).join('') || '<li><span class="muted">Nothing yet.</span></li>'}</ul></details></article>`; }).join('') || '<div class="panel empty">No rules yet. A rule alerts, saves, prepares or hides new jobs for you.<br><button class="primary" data-action="tab" data-tab="edit">Make a rule</button></div>');
     }
     const ruleBoxes = () => [...document.querySelectorAll('#ruleActions input')];
@@ -1869,6 +1931,7 @@
       back:() => { if (history.state?.reading) history.back(); else { state.job = null; writeAddress('replaceState'); setReading(false); } },
       refresh:() => refresh(),
       'auto-toggle':() => saveAutoApply('/api/auto-apply', { on:!state.autoApply.on }, 'toggle'),
+      'toggle-alerts':({ channel }) => saveJobAlerts(channel),
       'auto-suggestion':({ id, value }) => saveAutoApply('/api/auto-apply/answers', { question_id:id, value:JSON.parse(value) }, id),
       details:({ id }) => openPanel({ job:id }),
       tab:({ tab }) => setTab(tab),

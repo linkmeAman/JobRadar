@@ -99,7 +99,8 @@ far back each search looks.
 
 ## Email alerts
 
-Alerts are copied to email when `.env` contains an SMTP account. For Gmail, turn
+Email can receive job alerts on its own or copy Telegram alerts when `.env`
+contains an SMTP account. For Gmail, turn
 on 2-Step Verification, create an app password at
 <https://myaccount.google.com/apppasswords>, and set:
 
@@ -108,8 +109,44 @@ JOB_RADAR_SMTP_USER=you@gmail.com
 JOB_RADAR_SMTP_PASSWORD=the 16-letter app password
 ```
 
-Then send a test: `.venv/bin/python -m job_radar.emailer`. Telegram remains the
-delivery record: a failed email is reported on Telegram and not retried.
+Then send a test: `.venv/bin/python -m job_radar.emailer`.
+
+In **Automations > Job alerts**, switch Telegram and Email on or off separately.
+Both start on. The switches survive restarts and count from the next search;
+searching, storing jobs, rules that save/prepare/hide, and expiry keep working.
+Email's switch is disabled until email is set up. The same controls are available
+in Telegram, with case-insensitive arguments:
+
+```text
+/alerts                         show both switches
+/alerts on                      turn both on
+/alerts off                     turn both off
+/alerts telegram on             change Telegram only (also accepts off)
+/alerts email off               change email only (also accepts on)
+```
+
+These switches cover urgent matches, realtime job alerts, the daily top-three
+digest, and a rule's `alert` action.
+Messages about your applications, employer replies, follow-ups and problems still
+come when both are off, and so do replies to bot commands and added jobs.
+
+With Telegram on, email copies accepted job alerts when its switch is on;
+a failed copy is reported and not retried. With Telegram off and email on and
+set up, email delivers urgent, realtime and digest jobs itself. Jobs and digest
+slots are marked sent only after email succeeds, so a failure retries next run.
+An empty digest closes its slot without sending when only email is active.
+With neither channel available, nothing is sent or marked notified, and digest
+slots stay open. Turning alerts back on follows the usual limits: in
+`digest_urgent` mode only eligible jobs under 24 hours old can be urgent, up to
+`matching.max_alerts_per_run` per search.
+
+A rule's `alert` uses Telegram when on, otherwise email when on and set up.
+It does not send an extra email copy. With no channel available, the action
+finishes for all matching jobs with `alerts are off`. It does not fail, consume
+the alert allowance, or change job delivery state. Save and prepare still
+process at most 25 jobs per rule per run and retain that detail on later runs.
+That rule action is not replayed later; the normal search alert rules still
+apply to pending jobs.
 
 Naukri blocks automated search. Create job alerts on Naukri, LinkedIn, and
 Instahyre themselves; they arrive in the same inbox.

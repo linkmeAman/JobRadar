@@ -244,9 +244,16 @@ per run.
 `timezone` (`Asia/Kolkata`); a lone `digest_hour: 9` still works. Each one is sent
 once a day. Only the latest hour that has passed counts, so a digest missed while
 the Mac slept is not sent on top of the next one. The first digest of the day is
-always sent; a later one only when there are jobs to pick. Immediate delivery additionally
+sent when Telegram job alerts are on; a later one only when there are jobs to
+pick. With only email active, an empty digest closes without sending.
+When neither channel is available, slots stay open. Immediate delivery additionally
 requires country eligibility, a posting age of at most 24 hours, and `urgent_priority` (default 75, production 70). At most
 `matching.max_alerts_per_run` are sent per run.
+
+Telegram and email job alerts have separate saved switches in
+**Automations > Job alerts** or `/alerts`; both default to on. They take effect
+from the next search without changing YAML. See
+[email alerts](operations.md#email-alerts) for setup, retries and what keeps coming.
 
 Telegram job cards include fit score, action priority, match reasons, source,
 posting age, and experience when available. Their inline actions are backed by

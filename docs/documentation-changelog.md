@@ -3,6 +3,13 @@
 This file tracks documentation-wide audits and corrections. Runtime behavior
 changes should also be recorded in normal version-control history.
 
+## 2027-01-01 - Separate Telegram and email job alerts
+
+- Documented the saved switches in Automations, `/alerts`, and the guarded
+  [job-alert API](web-api.md#job-alerts).
+- Explained email-only delivery, retries, digest slots, paused rule alerts and
+  messages that keep coming in [operations](operations.md#email-alerts).
+
 ## 2026-12-31 - Your written answers
 
 - Documented optional private `written_answers`, longest-phrase matching and ties,

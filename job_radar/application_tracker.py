@@ -11,7 +11,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import dedupe, document_library, funnel, notifier, resume_profile, storage
+from . import (
+    dedupe,
+    document_library,
+    emailer,
+    funnel,
+    job_alerts,
+    notifier,
+    resume_profile,
+    storage,
+)
 
 DATABASE_PATH = dedupe.DATABASE_PATH
 ACTIVE_STATUSES = {
@@ -436,6 +445,7 @@ def _command_reply(text: str) -> str | None:
                 "/today — show today's top jobs you have not decided on\n"
                 "/saved — show saved jobs\n"
                 "/autoapply [on|off] — automatic Greenhouse applications\n"
+                "/alerts [telegram|email] [on|off] — job alerts\n"
                 "/applied <id> — record an application\n"
                 "/contacted <id> — reset follow-up clock\n"
                 "/status <id> <status> — update hiring stage\n\n"
@@ -443,6 +453,26 @@ def _command_reply(text: str) -> str | None:
                 "Buttons on each job card prepare applications, save or skip "
                 "jobs, and record networking or applications."
             )
+        if command == "/alerts":
+            args = [part.lower() for part in parts[1:]]
+            if len(args) == 1 and args[0] in {"on", "off"}:
+                for channel in ("telegram", "email"):
+                    job_alerts.turn(channel, args[0] == "on")
+            elif (
+                len(args) == 2 and args[0] in {"telegram", "email"}
+                and args[1] in {"on", "off"}
+            ):
+                job_alerts.turn(args[0], args[1] == "on")
+            elif args:
+                return "Usage: /alerts [on|off] or /alerts telegram|email on|off"
+            channels = job_alerts.state()
+            reply = "\n".join(
+                f"{channel.title()} job alerts: {'on' if on else 'off'}"
+                for channel, on in channels.items()
+            )
+            if not emailer.configured():
+                reply += "\nEmail is not set up. The README explains how."
+            return reply
         if command == "/autoapply":
             from . import auto_apply
             from .main import load_config
@@ -490,6 +520,8 @@ def _command_reply(text: str) -> str | None:
                 f"{change.status}"
             )
     except sqlite3.Error:
+        if command == "/alerts":
+            return "Job alerts are busy, try again."
         if command == "/autoapply":
             return "Auto apply is busy, try again."
         raise

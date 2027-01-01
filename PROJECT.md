@@ -172,6 +172,10 @@ Each job message includes a 12-character ID. Supported commands are:
 /help
 /today
 /saved
+/autoapply [on|off]
+/alerts
+/alerts on|off
+/alerts telegram|email on|off
 /applied <id>
 /contacted <id>
 /status <id> <applied|screening|interview|offer|rejected|withdrawn>

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from job_radar import automations, dedupe, market, storage
+from job_radar import automations, dedupe, job_alerts, market, storage
 
 
 @pytest.fixture
@@ -141,6 +141,144 @@ def test_notified_jobs_are_never_alerted_again(database):
     with patch.object(automations.notifier, "send_all") as alert:
         assert automations.run_for_new_jobs({}) == 1
     alert.assert_not_called()
+
+
+@pytest.mark.parametrize("telegram,email,configured", [
+    (True, True, True), (True, False, True), (False, True, True),
+    (False, False, True), (False, True, False),
+])
+def test_rule_alert_channels(database, telegram, email, configured):
+    add_jobs()
+    rule(["alert"])
+    job_alerts.turn("telegram", telegram)
+    job_alerts.turn("email", email)
+    before = query("SELECT * FROM seen_jobs")
+
+    def sent(jobs, on_sent):
+        on_sent(jobs.iloc[0]["job_id"])
+        return 1
+
+    with (
+        patch.object(automations.notifier, "send_all", side_effect=sent) as alert,
+        patch.object(automations.emailer, "configured", return_value=configured),
+        patch("job_radar.main._email_jobs", return_value=True) as mail,
+    ):
+        assert automations.run_for_new_jobs({}) == 1
+        assert alert.call_count == int(telegram)
+        assert mail.call_count == int(not telegram and email and configured)
+        available = telegram or email and configured
+        assert query("SELECT notified_at IS NOT NULL FROM seen_jobs") == [
+            (int(available),),
+        ]
+        recent = automations.list_automations()[0]["recent"][0]
+        assert recent["status"] == "success"
+        assert recent["actions"] == ["alert"]
+        if not available:
+            assert recent["detail"] == "alerts are off"
+            assert query("SELECT * FROM seen_jobs") == before
+        job_alerts.turn("telegram", True)
+        job_alerts.turn("email", True)
+        assert automations.run_for_new_jobs({}) == 0
+        assert alert.call_count == int(telegram)
+
+
+def test_rule_email_failure_retries(database):
+    add_jobs()
+    rule(["alert"])
+    job_alerts.turn("telegram", False)
+    with (
+        patch.object(automations.notifier, "send_all") as alert,
+        patch.object(automations.emailer, "configured", return_value=True),
+        patch("job_radar.main._email_jobs", side_effect=[False, True]) as mail,
+    ):
+        assert automations.run_for_new_jobs({}) == 0
+        assert query("SELECT notified_at FROM seen_jobs") == [(None,)]
+        assert query("SELECT attempts,failures FROM automation_runs") == [
+            (1, '{"alert": 1}'),
+        ]
+        assert automations.run_for_new_jobs({}) == 1
+        assert query("SELECT notified_at IS NOT NULL FROM seen_jobs") == [(1,)]
+        assert mail.call_count == 2
+        alert.assert_not_called()
+
+
+@pytest.mark.parametrize("actions", [
+    ["alert"], ["alert", "save"], ["save", "alert"],
+])
+def test_paused_rule_handles_all_matches_without_replay(database, actions):
+    add_jobs(30)
+    rule(actions)
+    job_alerts.turn("telegram", False)
+    job_alerts.turn("email", False)
+    before = query("SELECT * FROM seen_jobs")
+
+    def sent(jobs, on_sent):
+        on_sent(jobs.iloc[0]["job_id"])
+        return 1
+
+    with patch.object(automations.notifier, "send_all", side_effect=sent) as alert:
+        config = {"matching": {"max_alerts_per_run": 0}}
+        assert automations.run_for_new_jobs(config) == (
+            25 if "save" in actions else 30
+        )
+        assert query("SELECT COUNT(*) FROM automation_runs") == [(30,)]
+        assert all("alert" in json.loads(row[0]) for row in query(
+            "SELECT actions FROM automation_runs"
+        ))
+        assert query("SELECT COUNT(*) FROM job_triage") == [
+            (25 if "save" in actions else 0,),
+        ]
+        job_alerts.turn("telegram", True)
+        job_alerts.turn("email", True)
+        assert automations.run_for_new_jobs({}) == (5 if "save" in actions else 0)
+        alert.assert_not_called()
+        assert query("SELECT * FROM seen_jobs") == before
+        assert query("SELECT DISTINCT status,detail,attempts,failures "
+                     "FROM automation_runs") == [
+            ("success", "alerts are off", 0, '{}'),
+        ]
+        assert query("SELECT COUNT(*) FROM job_triage WHERE decision='save'") == [
+            (30 if "save" in actions else 0,),
+        ]
+        new_id = add_jobs(job_url="https://example.test/jobs/after-resume")[0]
+        assert automations.run_for_new_jobs({}) == 1
+        alert.assert_called_once()
+        assert alert.call_args.args[0].iloc[0]["job_id"] == new_id
+
+
+def test_off_rule_finishes_at_zero_budget_without_creating_seen_jobs(database):
+    add_jobs()
+    query("DELETE FROM seen_jobs")
+    rule(["alert", "save"])
+    job_alerts.turn("telegram", False)
+    job_alerts.turn("email", False)
+    assert automations.run_for_new_jobs({"matching": {"max_alerts_per_run": 0}}) == 1
+    assert query("SELECT count(*) FROM seen_jobs") == [(0,)]
+    assert query("SELECT attempts,failures,detail FROM automation_runs") == [
+        (0, '{}', "alerts are off"),
+    ]
+    assert query("SELECT decision FROM job_triage") == [("save",)]
+
+
+def test_off_rule_does_not_use_alert_budget(database):
+    add_jobs(2)
+    rule(["alert"])
+
+    def sent(jobs, on_sent):
+        on_sent(jobs.iloc[0]["job_id"])
+        return 1
+
+    with (
+        patch.object(job_alerts, "state", side_effect=[
+            {"telegram": True, "email": True},
+            {"telegram": False, "email": False},
+            {"telegram": True, "email": True},
+        ]),
+        patch.object(automations.notifier, "send_all", side_effect=sent) as alert,
+    ):
+        config = {"matching": {"max_alerts_per_run": 1}}
+        assert automations.run_for_new_jobs(config) == 2
+        alert.assert_called_once()
 
 
 def test_nonhide_wins_even_when_hide_created_first(database):

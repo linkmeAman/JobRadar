@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 import pandas as pd
 import pytest
 
-from job_radar import dedupe, market, storage
+from job_radar import dedupe, job_alerts, market, storage
 from job_radar.web import server
 
 
@@ -72,6 +73,85 @@ def api(tmp_path, monkeypatch):
         return int(response_headers.split()[1]), json.loads(response_body)
 
     return request, jobs
+
+
+def test_job_alerts_api_guards_state_and_audit(api, monkeypatch):
+    request, _ = api
+    monkeypatch.setattr(server.emailer, "configured", lambda: True)
+    path = "/api/job-alerts"
+    body = {"channel": "telegram", "on": False}
+    assert request(path, authenticated=False)[0] == 401
+    assert request(path, "POST", body, authenticated=False)[0] == 401
+    assert request(path, "POST", body,
+                   origin="https://elsewhere.example.test")[0] == 403
+    assert request(path) == (200, {
+        "telegram": True, "email": True, "email_configured": True,
+    })
+    assert request(path, "POST", body, origin="http://localhost") == (200, {
+        "telegram": False, "email": True, "email_configured": True,
+    })
+    assert request(path, "POST", {"channel": "email", "on": False}) == (200, {
+        "telegram": False, "email": False, "email_configured": True,
+    })
+    assert request(path)[1]["telegram"] is False
+    connection = storage.connect(dedupe.DATABASE_PATH, read_only=True)
+    try:
+        audit = connection.execute(
+            "SELECT action,details FROM audit_log ORDER BY audit_id"
+        ).fetchall()
+    finally:
+        connection.close()
+    assert [row[0] for row in audit] == ["job_alerts_turned"] * 2
+    assert json.loads(audit[0][1]) == body
+    monkeypatch.setattr(server.emailer, "configured", lambda: False)
+    assert request(path)[1] == {
+        "telegram": False, "email": False, "email_configured": False,
+    }
+
+
+@pytest.mark.parametrize("body", [
+    {}, [], None, {"channel": "email"}, {"on": True},
+    {"channel": "other", "on": True}, {"channel": [], "on": True},
+    {"channel": "email", "on": 1}, {"channel": "email", "on": "false"},
+    {"channel": "email", "on": None},
+    {"channel": "email", "on": True, "extra": True},
+    {"channel": "x" * 10001, "on": True},
+])
+def test_job_alerts_api_bad_input(api, body):
+    request, _ = api
+    status, response = request("/api/job-alerts", "POST", body)
+    assert status == 400
+    assert response["error"]
+    assert job_alerts.state() == {"telegram": True, "email": True}
+
+
+def test_job_alerts_api_database_error(api, monkeypatch):
+    request, _ = api
+
+    def busy(*args):
+        raise sqlite3.OperationalError("busy")
+
+    monkeypatch.setattr(job_alerts, "turn", busy)
+    assert request("/api/job-alerts", "POST", {
+        "channel": "telegram", "on": False,
+    }) == (400, {"error": "busy"})
+
+
+def test_job_alerts_api_audit_failure_still_reports_saved(api, monkeypatch, caplog):
+    request, _ = api
+    monkeypatch.setattr(server.emailer, "configured", lambda: True)
+
+    def busy(*args):
+        raise sqlite3.OperationalError("busy")
+
+    monkeypatch.setattr(server, "_audit", busy)
+    assert request("/api/job-alerts", "POST", {
+        "channel": "telegram", "on": False,
+    }) == (200, {
+        "telegram": False, "email": True, "email_configured": True,
+    })
+    assert job_alerts.state() == {"telegram": False, "email": True}
+    assert "job_alerts_audit=skipped" in caplog.text
 
 
 def test_filter_results_agree_across_today_jobs_and_automation_preview(api):

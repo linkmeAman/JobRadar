@@ -50,6 +50,9 @@ ANSWERS = {
     "/api/applications/funnel": {},
     "/api/auto-apply": {"on": False, "problems": [], "questions": [], "runs": []},
     "/api/auto-apply/answers": {"ok": True},
+    "/api/job-alerts": {
+        "telegram": True, "email": True, "email_configured": True,
+    },
     "/api/market/skills": {"items": [], "jobs": 4},
     "/api/documents": [], "/api/runs": [], "/api/triggers": [], "/api/sources": [],
     "/api/application-packets/p1": PACKET,
@@ -85,8 +88,8 @@ class DashboardPageTests(unittest.TestCase):
         self.requests: list[tuple[str, str, dict, str | None]] = []
         self.answers: dict[str, Any] = dict(ANSWERS)
         self.jobs = [JOB]
-        # Requests to a path in `hold` wait in `held` until `release`.
-        self.hold: set[str] = set()
+        # Hold a path for all methods, or a (method, path) pair, until `release`.
+        self.hold: set[str | tuple[str, str]] = set()
         self.held: list[Route] = []
         self.code = ""  # The access code the server wants; empty: none.
         self.page = self.browser.new_page(viewport={"width": 1280, "height": 900})
@@ -110,7 +113,10 @@ class DashboardPageTests(unittest.TestCase):
         sent = route.request.headers.get("authorization")
         if self.code and sent != f"Bearer {self.code}":
             route.fulfill(status=401, json={"error": "authentication required"})
-        elif url.path in self.hold:
+        elif (
+            url.path in self.hold
+            or (route.request.method, url.path) in self.hold
+        ):
             self.held.append(route)
         else:
             self.fulfill(route)
@@ -157,6 +163,147 @@ class DashboardPageTests(unittest.TestCase):
                 return
             self.page.wait_for_timeout(50)
         self.fail(f"{path} was not asked")
+
+    def test_job_alert_switches_save_with_keyboard_and_survive_reload(self) -> None:
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(f"{ORIGIN}/#automations")
+        telegram = page.get_by_role("switch", name="Telegram", exact=True)
+        email = page.get_by_role("switch", name="Email", exact=True)
+        expect(telegram).to_be_enabled()
+        expect(telegram).to_have_attribute("aria-checked", "true")
+        expect(email).to_have_attribute("aria-checked", "true")
+        self.assertTrue(page.evaluate("""() => Boolean(
+            $('jobAlertsPanel').compareDocumentPosition($('automationsTabs')) & 4)
+        """))
+        self.hold.add("/api/job-alerts")
+        telegram.focus()
+        page.keyboard.press("Space")
+        self.wait_held("/api/job-alerts")
+        expect(telegram).to_be_disabled()
+        expect(email).to_be_disabled()
+        expect(page.locator("#jobAlertsPanel")).to_have_attribute("aria-busy", "true")
+        self.assertEqual(self.sent("POST", "/api/job-alerts"), {
+            "channel": "telegram", "on": False,
+        })
+        self.answers["/api/job-alerts"] = {
+            "telegram": False, "email": True, "email_configured": True,
+        }
+        self.release()
+        expect(telegram).to_be_enabled()
+        expect(telegram).to_have_attribute("aria-checked", "false")
+        self.answers["/api/job-alerts"] = {
+            "telegram": False, "email": False, "email_configured": True,
+        }
+        email.focus()
+        page.keyboard.press("Enter")
+        expect(email).to_have_attribute("aria-checked", "false")
+        self.assertEqual(self.sent("POST", "/api/job-alerts"), {
+            "channel": "email", "on": False,
+        })
+        expect(page.locator("#jobAlertsOff")).to_contain_text(
+            "No job alerts are being sent."
+        )
+        page.reload()
+        expect(telegram).to_have_attribute("aria-checked", "false")
+        expect(email).to_have_attribute("aria-checked", "false")
+        page.get_by_role("tab", name="New rule", exact=True).click()
+        heading = page.get_by_role("heading", name="Job alerts", exact=True)
+        expect(heading).to_be_visible()
+        expect(page.locator("#jobAlertsPanel")).to_contain_text(
+            "still come when these are off."
+        )
+
+    def test_job_alert_switch_error_keeps_old_state_and_allows_retry(self) -> None:
+        page = self.page
+        page.goto(f"{ORIGIN}/#automations")
+        telegram = page.get_by_role("switch", name="Telegram", exact=True)
+        expect(telegram).to_be_enabled()
+
+        def refuse(route):
+            if route.request.method == "POST":
+                route.fulfill(status=400, json={"error": "Could not save alerts"})
+            else:
+                route.fallback()
+
+        page.route("**/api/job-alerts", refuse)
+        telegram.click()
+        expect(page.locator("#messageText")).to_have_text("Could not save alerts")
+        expect(telegram).to_be_enabled()
+        expect(telegram).to_have_attribute("aria-checked", "true")
+        expect(page.locator("#jobAlertsPanel")).to_have_attribute("aria-busy", "false")
+
+    def test_job_alert_save_ignores_get_started_before_save(self) -> None:
+        page = self.page
+        path = "/api/job-alerts"
+        page.goto(f"{ORIGIN}/#automations")
+        telegram = page.get_by_role("switch", name="Telegram", exact=True)
+        expect(telegram).to_be_enabled()
+        self.hold.add(("GET", path))
+        page.evaluate("void refresh(true)")
+        self.wait_held(path)
+        self.answers[path] = {
+            "telegram": False, "email": True, "email_configured": True,
+        }
+        telegram.click()
+        expect(telegram).to_be_enabled()
+        expect(telegram).to_have_attribute("aria-checked", "false")
+        self.answers[path] = ANSWERS[path]
+        self.release()
+        page.wait_for_function("loading === null")
+        expect(telegram).to_have_attribute("aria-checked", "false")
+        self.assertFalse(page.evaluate("kept.get('/api/job-alerts').telegram"))
+
+    def test_job_alert_save_ignores_get_started_during_save(self) -> None:
+        page = self.page
+        path = "/api/job-alerts"
+        page.goto(f"{ORIGIN}/#automations")
+        telegram = page.get_by_role("switch", name="Telegram", exact=True)
+        expect(telegram).to_be_enabled()
+        self.hold.add(("POST", path))
+        telegram.click()
+        self.wait_held(path)
+        post = self.held.pop()
+        self.hold.add(("GET", path))
+        page.evaluate("void refresh(true)")
+        self.wait_held(path)
+        self.answers[path] = {
+            "telegram": False, "email": True, "email_configured": True,
+        }
+        self.fulfill(post)
+        expect(telegram).to_be_enabled()
+        expect(telegram).to_have_attribute("aria-checked", "false")
+        self.answers[path] = ANSWERS[path]
+        self.release()
+        page.wait_for_function("loading === null")
+        expect(telegram).to_have_attribute("aria-checked", "false")
+        self.assertFalse(page.evaluate("kept.get('/api/job-alerts').telegram"))
+
+    def test_job_alert_email_setup_and_sources_switched_off_state(self) -> None:
+        page = self.page
+        self.answers["/api/job-alerts"] = {
+            "telegram": False, "email": True, "email_configured": False,
+        }
+        page.goto(f"{ORIGIN}/#automations")
+        email = page.get_by_role("switch", name="Email", exact=True)
+        expect(email).to_be_disabled()
+        expect(email).to_have_attribute("aria-checked", "false")
+        expect(page.locator("#jobAlertsOff")).to_be_visible()
+        expect(page.locator("#emailAlertsSetup")).to_have_text(
+            "Email is not set up. The README explains how."
+        )
+        self.answers["/api/job-alerts"] = {
+            "telegram": True, "email": False, "email_configured": True,
+        }
+        page.goto(f"{ORIGIN}/#history")
+        expect(page.locator("#emailState")).to_have_text(
+            "Email alerts are off. Turn them on in Automations."
+        )
+        self.answers["/api/job-alerts"] = {
+            "telegram": True, "email": True, "email_configured": True,
+        }
+        page.evaluate("refresh(true)")
+        expect(page.locator("#emailState")).to_have_text("Email alerts are on.")
 
     def test_access_code_is_asked_on_the_page_and_remembered(self) -> None:
         self.code = "example-code"
