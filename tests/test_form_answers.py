@@ -1692,6 +1692,17 @@ def test_named_country_uses_only_clear_spellings(spelling, country):
     "Work permission in the USA and your current location?",
     "Work permission in the USA and the role's country?",
     "Work permission in the USA or another jurisdiction?",
+    "We are headquartered in the United States. Will you now or in the future "
+    "require visa sponsorship for employment?",
+    "Are you legally authorized to work outside the United States?",
+    "Are you authorized to work in the United States or Brazil?",
+    "Are you authorized to work in the United States, Brazil and Chile?",
+    "Our United States team is hiring. Do you have the right to work?",
+    "Do you hold a visa for travel to the United States?",
+    "Are you authorized to work in the United States Virgin Islands?",
+    "Are you authorized to work for our United States customers?",
+    "Are you eligible to work in the U.S. without sponsorship now or in Mexico?",
+    "Are you authorized to work in the United States for our Brazil office?",
 ])
 def test_unknown_country_refuses_ambiguous_labels(paths, details, label):
     question = forms.Question("authorization", label, "text", True)
@@ -1709,7 +1720,7 @@ def test_unknown_country_refuses_ambiguous_labels(paths, details, label):
     ) is None
 
 
-@pytest.mark.parametrize("country", [None, "", "Unknown"])
+@pytest.mark.parametrize("country", [None, ""])
 def test_saved_permission_uses_named_country_when_job_country_unknown(
     paths, details, country,
 ):
@@ -1718,11 +1729,17 @@ def test_saved_permission_uses_named_country_when_job_country_unknown(
     identity = forms.question_id(question, "United States")
     assert json.loads(paths[1].read_text())[identity]["country"] == "united states"
     answers = write_answers(paths, details)
-    for job_country in (None, "", "Unknown", "United States"):
+    for job_country in (None, "", "United States"):
         assert forms.answer(
             question, answers, {**JOB, "country": job_country, "city": "Remote"}
         ) == forms.Answer("Yes", "saved")
-    assert forms.answer(question, answers, {**JOB, "country": "Canada"}) is None
+    # Brazil is not in the country table: known, so it must not borrow an answer.
+    for job_country in ("Canada", "Brazil"):
+        assert forms.answer(
+            question, answers, {**JOB, "country": job_country}
+        ) is None
+    with pytest.raises(forms.AnswersError):
+        forms.remember(paths[1], question, "No", country="Brazil")
     forms.remember(paths[1], question, "No", country="Canada")
     assert forms.answer(
         question, write_answers(paths, details), {**JOB, "country": "Canada"}

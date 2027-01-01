@@ -55,7 +55,6 @@ def lane(tmp_path, monkeypatch):
         lambda question, country="", company="": question.label.casefold()
     )
     answers.remember = Mock()
-    answers._country = real_answers._country
     answers._named_country = real_answers._named_country
     answers.INDIAN_STATES = real_answers.INDIAN_STATES
     form = ModuleType("job_radar.greenhouse_form")

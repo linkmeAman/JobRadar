@@ -571,7 +571,7 @@ def remember(
     country_bound = _country_bound(question)
     if country_bound:
         if country is None or isinstance(country, str):
-            country = _country(country or "") or _named_country(question.label)
+            country = _country(country or _named_country(question.label) or "")
         if not isinstance(country, str) or not country:
             raise AnswersError(
                 "This job does not say which country it is in, so this work "
@@ -693,7 +693,8 @@ def _country(value: str) -> str | None:
 
 
 def _named_country(label: str) -> str | None:
-    text = f" {_normalise(label)} "
+    """Return the country a question directly asks about working in, if only one."""
+    text = _normalise(label)
     if re.search(
         r"\b(?:(?:a|the|this|that|another|other|any|your|our) "
         r"(?:\w+ )?(?:country|countries|location|place|region|jurisdiction)|"
@@ -703,14 +704,24 @@ def _named_country(label: str) -> str | None:
         text,
     ):
         return None
-    named = {
-        country for country, aliases in _COUNTRIES.items()
-        if any(
-            f" {alias} " in text for alias in aliases
-            if len(alias) > 2 or alias == "uk"
-        )
+    names = {
+        alias: country for country, aliases in _COUNTRIES.items()
+        for alias in aliases if len(alias) > 2 or alias == "uk"
     }
-    return named.pop() if len(named) == 1 else None
+    places = "|".join(sorted(names, key=len, reverse=True))
+    if len({names[name] for name in re.findall(rf"\b(?:{places})\b", text)}) != 1:
+        return None
+    asked = re.search(
+        r"\b(?:(?:authori[sz]ed|eligible|permitted|allowed|entitled|right|permission|"
+        r"authori[sz]ation|sponsorship|visa) to (?:legally )?work(?: legally)?|"
+        r"sponsorship|work (?:authori[sz]ation|permit|visa)) "
+        rf"(?:in|within) (?:the )?({places})(?: (?:{places}))?"
+        # Any other ending could add a second place.
+        r"(?: for (?:any employer|our company))?"
+        r"(?: without (?:(?:any|company|employer|visa) )?(?:support|sponsorship))?$",
+        text,
+    )
+    return names[asked[1]] if asked else None
 
 
 def _work_country(location: str | None, job: dict[str, Any]) -> str | None:
@@ -1923,7 +1934,7 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
         and answers.values.get("share_current_ctc") is not True
     ):
         return None
-    country = _country(job.get("country") or "") or _named_country(question.label)
+    country = _country(job.get("country") or _named_country(question.label) or "")
     company = str(job.get("company") or "")
     company_bound = employer_bound(question)
     if company_bound and not normalize_company(company):

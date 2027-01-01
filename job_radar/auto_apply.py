@@ -229,10 +229,8 @@ def _question_id(question, job) -> str:
     """Identify a question for a job; its wording can supply an unknown country."""
     from . import form_answers
 
-    country = form_answers._country(job["country"]) or form_answers._named_country(
-        question.label
-    )
-    return form_answers.question_id(question, country or "", job["company"])
+    country = job["country"] or form_answers._named_country(question.label) or ""
+    return form_answers.question_id(question, country, job["company"])
 
 
 def _evidence_path(config, job_id: str) -> Path:
