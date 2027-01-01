@@ -165,7 +165,10 @@ when the form's list has no entry of its own.
 
 Saved answers use a stable hash of the normalized question label, kind, and
 options, independent of the employer's field key. Work-permission questions also
-include the job country. Employer-specific AI and interview-recording terms
+include the job country (or, when the job has none, the
+country named by a question that asks only about working there; the whole question
+must match a known sentence).
+Employer-specific AI and interview-recording terms
 (`employer_bound`) include the normalized company name, are answered only from
 an answer saved for that same employer, never use a rule or model suggestion,
 and show **Only for &lt;company&gt;** on the dashboard. An unknown company means

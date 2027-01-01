@@ -55,6 +55,7 @@ def lane(tmp_path, monkeypatch):
         lambda question, country="", company="": question.label.casefold()
     )
     answers.remember = Mock()
+    answers._named_country = real_answers._named_country
     answers.INDIAN_STATES = real_answers.INDIAN_STATES
     form = ModuleType("job_radar.greenhouse_form")
     form.Skip = Skip
@@ -347,6 +348,108 @@ def test_dashboard_work_permission_answers_are_country_bound(lane):
     }
     with pytest.raises(ValueError, match="country"):
         auto_apply.save_answer(lane.config, real_answers.question_id(question), "Yes")
+
+
+def test_named_work_country_save_overview_edit_reuse_and_worker(lane, monkeypatch):
+    Path(lane.config["auto_apply"]["answers_path"]).write_text(json.dumps({
+        "resume_path": str(lane.resume),
+    }))
+    lane.answers.load.side_effect = real_answers.load
+    for name in ("answer", "question_id", "remember"):
+        setattr(lane.answers, name, getattr(real_answers, name))
+    question = Question(
+        "authorization",
+        "Example Labs currently does not sponsor or transfer visas. Are you legally "
+        "authorized to work in the United States without company support?",
+        "text",
+        True,
+    )
+
+    def apply(*_, resolve, before_submit, **__):
+        found = resolve(question)
+        if found is None:
+            return result("skipped", unanswered=(question,))
+        before_submit()
+        return result(sent=((question.label, found.value),))
+
+    lane.form.apply.side_effect = apply
+    notify = Mock(wraps=auto_apply._notify)
+    monkeypatch.setattr(auto_apply, "_notify", notify)
+    auto_apply.turn(lane.config, True)
+    job("aaaaaa", country=None, city="Remote")
+    assert auto_apply.run(lane.config) == 1
+    assert notify.call_args.args[3] == 1
+    assert auto_apply._asked(lane.config, "aaaaaa") == (question,)
+    shown, = auto_apply.overview(lane.config)["questions"]
+    identity = real_answers.question_id(question, "United States")
+    assert shown["question_id"] == identity
+    assert auto_apply.due(lane.config) == []
+    waiting, = auto_apply._due(lane.config, waiting_for_answers=True)
+    assert waiting["open_questions"] == {identity}
+
+    # A second unanswered form shares the dashboard ID and is not a new question.
+    job("bbbbbb", country=None, city="Remote", company="Later Example Labs")
+    assert auto_apply.run(lane.config) == 1
+    assert notify.call_args.args[3] == 0
+    assert auto_apply.overview(lane.config)["questions"][0]["jobs"] == 2
+    auto_apply.save_answer(lane.config, identity, "Yes")
+    shown = auto_apply.overview(lane.config)
+    assert shown["questions"] == []
+    assert [(item["question_id"], item["value"]) for item in shown["answers"]] == [
+        (identity, "Yes"),
+    ]
+    auto_apply.save_answer(lane.config, identity, "No")
+    assert auto_apply.overview(lane.config)["answers"][0]["value"] == "No"
+
+    job("cccccc", country=None, city="Remote", company="Next Example Labs")
+    form_run("cccccc", "skipped", questions=(replace(question, key="another-key"),))
+    job("dddddd", country="Canada", company="Elsewhere Example Labs")
+    form_run("dddddd", "skipped", questions=(question,))
+    assert {row["job_id"] for row in auto_apply.due(lane.config)} == {
+        "aaaaaa", "bbbbbb", "cccccc",
+    }
+    remaining, = auto_apply.overview(lane.config)["questions"]
+    assert remaining["question_id"] == real_answers.question_id(question, "Canada")
+    assert auto_apply.run(lane.config) == 3
+    assert {row[0] for row in query("SELECT job_id FROM applications")} == {
+        "aaaaaa", "bbbbbb", "cccccc",
+    }
+    # Successful runs clear missing questions; editing still works via _asked.
+    assert query("SELECT questions FROM form_runs WHERE job_id='aaaaaa'") == [("[]",)]
+    auto_apply.save_answer(lane.config, identity, "Yes")
+    assert auto_apply.overview(lane.config)["answers"][0]["value"] == "Yes"
+    saved = json.loads(
+        Path(lane.config["auto_apply"]["saved_answers_path"]).read_text()
+    )
+    assert set(saved) == {identity}
+    assert saved[identity]["country"] == "united states"
+
+
+@pytest.mark.parametrize("label", [
+    "Are you legally authorized to work in the United States or Canada?",
+    "Please tell us about your work authorization.",
+    "Are you authorized to work in the United States or in the country "
+    "where this role is based?",
+    "Work permission details",
+])
+def test_save_permission_without_a_country_explains_refusal(lane, label):
+    Path(lane.config["auto_apply"]["answers_path"]).write_text("{}")
+    lane.answers.load.side_effect = real_answers.load
+    for name in ("answer", "question_id", "remember"):
+        setattr(lane.answers, name, getattr(real_answers, name))
+    job(country=None, city="Remote")
+    question = Question("authorization", label, "text", True)
+    form_run("aaaaaa", "skipped", questions=(question,))
+    shown, = auto_apply.overview(lane.config)["questions"]
+    with pytest.raises(ValueError) as error:
+        auto_apply.save_answer(lane.config, shown["question_id"], "Yes")
+    assert str(error.value) == (
+        "This job does not say which country it is in, so this work permission "
+        "answer cannot be saved."
+    )
+    assert auto_apply.overview(lane.config)["questions"] == [shown]
+    assert auto_apply.due(lane.config) == []
+    assert not Path(lane.config["auto_apply"]["saved_answers_path"]).exists()
 
 
 def test_board_lookup_uses_source_company_names(tmp_path, monkeypatch):

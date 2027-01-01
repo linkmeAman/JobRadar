@@ -569,10 +569,14 @@ def remember(
     ):
         raise AnswersError("Answer is not valid for this question.")
     country_bound = _country_bound(question)
-    if country_bound and (not isinstance(country, str) or not _country(country)):
-        raise AnswersError(
-            "A known job country is required for work permission answers."
-        )
+    if country_bound:
+        if country is None or isinstance(country, str):
+            country = _country(country or _named_country(question.label) or "")
+        if not isinstance(country, str) or not country:
+            raise AnswersError(
+                "This job does not say which country it is in, so this work "
+                "permission answer cannot be saved."
+            )
     company_bound = employer_bound(question)
     norm_company = normalize_company(company) if isinstance(company, str) else ""
     if company_bound and not norm_company:
@@ -686,6 +690,35 @@ def _country(value: str) -> str | None:
     return next(
         (name for name, aliases in _COUNTRIES.items() if value in aliases), None
     )
+
+
+def _named_country(label: str) -> str | None:
+    """Return the country when the whole label only asks about working in it."""
+    names = {
+        alias: country for country, aliases in _COUNTRIES.items()
+        for alias in aliases if len(alias) > 2 or alias == "uk"
+    }
+    place = "(" + "|".join(sorted(names, key=len, reverse=True)) + ")"
+    # The whole label must match: any other clause could ask about a second place.
+    asked = re.fullmatch(
+        r"(?:(?:\w+ ){1,5}(?:currently )?(?:does|do) not (?:currently )?sponsor"
+        r"(?: or transfer)? (?:work )?visas )?"
+        r"(?:(?:are you|will you be) (?:currently )?(?:legally )?"
+        r"(?:authori[sz]ed|eligible|permitted|allowed|entitled) to (?:legally )?work"
+        r"(?: legally)?|"
+        r"do you (?:currently )?have (?:a |the )?(?:valid |legal )?(?:right to work|"
+        r"permission to work|work (?:authori[sz]ation|permit|visa))|"
+        r"(?:do|will|would) you (?:now or (?:will you )?in (?:the )?future )?"
+        r"(?:require|need) (?:(?:visa|employer|employment|company|immigration) )?"
+        r"sponsorship(?: to work)?) "
+        rf"(?:in|within) (?:the )?{place}(?: {place})?"
+        r"(?: for (?:any employer|our company))?"
+        r"(?: without (?:(?:any|company|employer|visa) )?(?:support|sponsorship))?",
+        _normalise(label),
+    )
+    if asked is None or asked[2] and names[asked[2]] != names[asked[1]]:
+        return None
+    return names[asked[1]]
 
 
 def _work_country(location: str | None, job: dict[str, Any]) -> str | None:
@@ -1898,7 +1931,7 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
         and answers.values.get("share_current_ctc") is not True
     ):
         return None
-    country = _country(job.get("country", ""))
+    country = _country(job.get("country") or _named_country(question.label) or "")
     company = str(job.get("company") or "")
     company_bound = employer_bound(question)
     if company_bound and not normalize_company(company):
