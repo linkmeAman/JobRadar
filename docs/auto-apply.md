@@ -72,7 +72,10 @@ You can also put your own writing in optional `written_answers` in your private
 `cover_letters`; see the [example](answers.example.yaml). For an unanswered
 `textarea`, a phrase contained in the normalized question label offers
 **Your written answer**. Phrases and labels ignore case, punctuation and extra
-spaces. The longest matching phrase wins; a tie between entries offers nothing.
+spaces. The longest matching phrase wins. When several entries tie, they are listed
+by their optional `title` (at most 60 characters) under **Your projects: pick one or
+more**: each tick adds that text to the answer box, and a second click removes it
+again unless you edited it. Nothing is picked for you.
 These answers do not support placeholders. Replace the example with your own
 writing; keep private answers out of public code, logs and screenshots.
 

@@ -203,7 +203,10 @@ def _valid_field(key: str, value: Any) -> bool:
     if key in {"cover_letters", "written_answers"}:
         return isinstance(value, (list, tuple)) and all(
             isinstance(item, Mapping)
-            and item.keys() == {"for", "text"}
+            and item.keys() - ({"title"} if key == "written_answers" else set())
+            == {"for", "text"}
+            and isinstance(item.get("title", ""), str)
+            and (item.get("title", "x").strip() and len(item.get("title", "")) <= 60)
             and isinstance(item["for"], (list, tuple))
             and item["for"]
             and all(isinstance(word, str) and _normalise(word) for word in item["for"])

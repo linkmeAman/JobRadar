@@ -463,6 +463,69 @@ class DashboardPageTests(unittest.TestCase):
             "document.documentElement.scrollWidth <= innerWidth"
         ))
 
+    def test_auto_apply_projects_are_used_alone_or_together(self) -> None:
+        page = self.page
+        first, second = "First <b>text</b> & more.", "Second text.\nNew line."
+        self.answers["/api/auto-apply"] = {
+            "on": False, "problems": [], "runs": [], "questions": [{
+                "question_id": "q0", "label": "Describe a project",
+                "kind": "textarea", "options": [], "jobs": 1,
+                "suggestion": {"type": "Your written answers", "choices": [
+                    {"title": "Tracker <b>", "text": first},
+                    {"title": "Planner", "text": second},
+                    {"title": "Third", "text": "Third text."},
+                ]},
+            }],
+        }
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.goto(f"{ORIGIN}/#applications?tab=auto")
+        page.get_by_role("group", name="Your projects: pick one or more").wait_for()
+        box = page.locator("#auto-answer-q0")
+        tracker = page.get_by_role("checkbox", name="Tracker <b>", exact=True)
+        planner = page.get_by_role("checkbox", name="Planner", exact=True)
+        expect(box).to_have_value("")
+        self.assertEqual(page.locator(".auto-apply input:checked").count(), 0)
+        self.assertEqual(page.locator(".auto-apply b").count(), 0)
+        self.assertEqual(
+            page.get_by_role("button", name="Yes, use this", exact=True).count(), 0
+        )
+        page.click("#auto-answer-q0-save")  # Empty, so the browser refuses it.
+        self.assertFalse(any(method == "POST" for method, *_ in self.requests))
+
+        planner.focus()
+        page.keyboard.press("Space")
+        expect(planner).to_be_focused()
+        expect(box).to_have_value(second)
+        tracker.check()
+        expect(box).to_have_value(f"{second}\n\n{first}")
+        expect(page.locator("[data-auto-length]")).to_have_text(
+            f"{len(second) + 2 + len(first)} characters"
+        )
+        page.evaluate("refresh(true)")
+        page.wait_for_function("() => !loading")
+        expect(box).to_have_value(f"{second}\n\n{first}")
+        expect(tracker).to_be_checked()
+        expect(planner).to_be_checked()
+        planner.uncheck()
+        expect(box).to_have_value(first)
+
+        box.fill(f"My start. {first} My end.")
+        expect(tracker).to_be_checked()
+        box.fill("My own words about the tracker.")
+        expect(tracker).not_to_be_checked()
+        planner.check()
+        joined = f"My own words about the tracker.\n\n{second}"
+        expect(box).to_have_value(joined)
+        self.assertFalse(any(method == "POST" for method, *_ in self.requests))
+        page.click("#auto-answer-q0-save")
+        page.wait_for_function("() => !autoSaving.size && !loading")
+        self.assertEqual(self.sent("POST", "/api/auto-apply/answers"), {
+            "question_id": "q0", "value": joined,
+        })
+        self.assertTrue(page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        ))
+
     def test_auto_apply_flow_opens_and_a_used_answer_can_be_corrected(self) -> None:
         page = self.page
         unsafe = "<img src=x onerror=boom()>"

@@ -1922,6 +1922,7 @@ def test_cover_letter_fits_the_role_and_names_only_own_skills(
 @pytest.mark.parametrize(
     "letters",
     ["text", [{"text": "Hello"}], [{"for": [], "text": "Hello"}],
+     [{"for": ["ai"], "text": "Hello", "title": "Letter"}],
      [{"for": ["ai"], "text": "Hello {name}"}], [{"for": "ai", "text": "Hello"}]],
 )
 def test_cover_letters_are_validated(paths, details, letters):
@@ -1944,6 +1945,10 @@ def test_cover_letters_are_validated(paths, details, letters):
     [{"for": ["project"], "text": "Example {unknown}."}],
     [{"for": ["project"], "text": "Example }"}],
     [{"for": ["project"], "text": "Example answer.", "extra": True}],
+    [{"for": ["project"], "text": "Example answer.", "title": " "}],
+    [{"for": ["project"], "text": "Example answer.", "title": None}],
+    [{"for": ["project"], "text": "Example answer.", "title": "x" * 61}],
+    [{"title": "Example", "text": "Example answer."}],
 ])
 def test_written_answers_are_validated(paths, details, entries):
     details["written_answers"] = entries
@@ -1953,6 +1958,8 @@ def test_written_answers_are_validated(paths, details, entries):
 
 @pytest.mark.parametrize("entries", [None, "", [], [
     {"for": ["describe a project"], "text": "Example project answer.\nSecond line."},
+], [
+    {"title": "x" * 60, "for": ["describe a project"], "text": "Example."},
 ]])
 def test_written_answers_are_optional_and_never_resolve_a_form(paths, details, entries):
     details["written_answers"] = entries

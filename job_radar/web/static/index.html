@@ -1288,6 +1288,16 @@
       const field = form.elements.answer;
       return field.type === 'checkbox' ? field.checked : field.multiple ? [...field.selectedOptions].map(option => option.value) : field.value;
     }
+    // Prepared texts that fit one question: each tick adds its text to the answer box.
+    function autoPicksHtml(id, choices, value) {
+      return `<fieldset class="auto-suggestion"><legend>Your projects: pick one or more</legend><div class="choices">${choices.map((choice, at) => `<label class="check"><input type="checkbox" id="${id}-pick-${at}" data-auto-pick="${esc(choice.text)}" ${String(value || '').includes(choice.text) ? 'checked' : ''}> ${esc(choice.title)}</label>`).join('')}</div></fieldset>`;
+    }
+    function autoPick(form, box) {
+      const field = form.elements.answer, text = box.dataset.autoPick;
+      if (box.checked) field.value = [field.value.trim(), text].filter(Boolean).join('\n\n');
+      // A text you edited is yours: only an unchanged one is taken out again.
+      else if (field.value.includes(text)) { const [before, ...after] = field.value.split(text); field.value = [before.trim(), after.join(text).trim()].filter(Boolean).join('\n\n'); }
+    }
     function autoQuestionHtml(question) {
       if (question.kind === 'textarea' &&
           question.suggestion?.type === 'Your written answer' &&
@@ -1295,11 +1305,11 @@
         autoDrafts.set(question.question_id, question.suggestion.value);
       }
       const id = `auto-answer-${esc(encodeURIComponent(question.question_id))}`, value = autoDrafts.has(question.question_id) ? autoDrafts.get(question.question_id) : question.value, options = question.options || [];
-      const suggestion = question.suggestion, suggested = suggestion ? `<div class="auto-suggestion"><p id="${id}-suggestion">Looks like: ${esc(suggestion.type)}. Suggested answer: ${esc(Array.isArray(suggestion.value) ? suggestion.value.join(', ') : suggestion.value)}</p><button id="${id}-suggest" type="button" data-action="auto-suggestion" data-id="${esc(question.question_id)}" data-value="${esc(JSON.stringify(suggestion.value))}" aria-describedby="${id}-label ${id}-suggestion">Yes, use this</button></div>` : '';
+      const suggestion = question.suggestion, choices = suggestion?.choices || [], suggested = choices.length ? autoPicksHtml(id, choices, value) : suggestion ? `<div class="auto-suggestion"><p id="${id}-suggestion">Looks like: ${esc(suggestion.type)}. Suggested answer: ${esc(Array.isArray(suggestion.value) ? suggestion.value.join(', ') : suggestion.value)}</p><button id="${id}-suggest" type="button" data-action="auto-suggestion" data-id="${esc(question.question_id)}" data-value="${esc(JSON.stringify(suggestion.value))}" aria-describedby="${id}-label ${id}-suggestion">Yes, use this</button></div>` : '';
       const common = `id="${id}" name="answer" aria-describedby="${id}-jobs"`;
       let input;
       if (question.kind === 'checkbox') input = `<input ${common} type="checkbox" ${value === true ? 'checked' : ''}>`;
-      else if (question.kind === 'textarea') input = `<textarea ${common} rows="3" required>${esc(value || '')}</textarea>`;
+      else if (question.kind === 'textarea') input = `<textarea ${common} rows="${choices.length ? 10 : 3}" required>${esc(value || '')}</textarea>`;
       else if (['select','multiselect'].includes(question.kind)) input = `<select ${common} ${question.kind === 'multiselect' ? 'multiple' : ''} required>${question.kind === 'select' ? `<option value="" disabled ${value == null ? 'selected' : ''}>Choose an answer</option>` : ''}${options.map(option => `<option value="${esc(option)}" ${Array.isArray(value) ? value.includes(option) ? 'selected' : '' : value === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>`;
       else if (question.kind === 'text') input = `<input ${common} type="text" value="${esc(value || '')}" required>`;
       else return `<p>${esc(question.label)}: this question cannot be saved here.</p>`;
@@ -1309,7 +1319,7 @@
         ? `${scope ? `${scope} ` : ''}${count} ` +
           `${count === 1 ? 'job needs' : 'jobs need'} this answer.`
         : (scope || 'Used on every form that asks this same question.');
-      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}>${suggested}<label id="${id}-label" for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${question.about ? `${esc(question.about)}: ` : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}<p class="muted" id="${id}-jobs">${note}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
+      return `<form class="card" data-auto-question="${esc(question.question_id)}"><fieldset ${autoSaving.has(question.question_id) ? 'disabled' : ''}>${suggested}<label id="${id}-label" for="${id}" class="${question.kind === 'checkbox' ? 'check' : 'field-label'}">${question.kind === 'checkbox' ? input : ''}${question.about ? `${esc(question.about)}: ` : ''}${esc(question.label)}</label>${question.kind === 'checkbox' ? '' : input}${choices.length ? `<p class="muted" data-auto-length>${String(value || '').length} characters</p>` : ''}<p class="muted" id="${id}-jobs">${note}</p><button id="${id}-save" type="submit">Save</button></fieldset></form>`;
     }
     function flowHtml(flow) {
       if (!flow?.steps?.length) return '';
@@ -1918,7 +1928,13 @@
       const wasReading = document.body.classList.contains('reading'); openAddress(); if (wasReading && !document.body.classList.contains('reading')) { const row = document.querySelector('.job-row[aria-current=true]'); row?.focus(); row?.scrollIntoView({ block:'nearest' }); }
     });
     $('runButton').addEventListener('click',runScraper); $('refreshButton').addEventListener('click',()=>{delete askedAt['/health'];refresh();}); $('uploadForm').addEventListener('submit',uploadDocument);
-    $('applicationsTable').addEventListener('input', event => { const form = event.target.closest('form[data-auto-question]'); if (form) autoDrafts.set(form.dataset.autoQuestion, autoAnswerValue(form)); });
+    $('applicationsTable').addEventListener('input', event => { const form = event.target.closest('form[data-auto-question]'); if (!form) return;
+      if (event.target.matches('[data-auto-pick]')) autoPick(form, event.target);
+      const value = autoAnswerValue(form), length = form.querySelector('[data-auto-length]');
+      autoDrafts.set(form.dataset.autoQuestion, value);
+      form.querySelectorAll('[data-auto-pick]').forEach(box => { box.checked = value.includes(box.dataset.autoPick); });
+      if (length) length.textContent = `${value.length} characters`;
+    });
     $('applicationsTable').addEventListener('submit', event => {
       const form = event.target.closest('form[data-auto-question]');
       if (!form) return;
