@@ -456,8 +456,7 @@ def _command_reply(text: str) -> str | None:
         if command == "/alerts":
             args = [part.lower() for part in parts[1:]]
             if len(args) == 1 and args[0] in {"on", "off"}:
-                for channel in ("telegram", "email"):
-                    job_alerts.turn(channel, args[0] == "on")
+                job_alerts.turn(job_alerts.CHANNELS, args[0] == "on")
             elif (
                 len(args) == 2 and args[0] in {"telegram", "email"}
                 and args[1] in {"on", "off"}

@@ -60,7 +60,7 @@ def test_malformed_value_means_both_on(database, value):
     assert job_alerts.state() == {"telegram": True, "email": False}
 
 
-def test_old_or_unreadable_database_does_not_stop_reads(database, monkeypatch):
+def test_old_database_is_on_and_an_unreadable_one_is_reported(database, monkeypatch):
     with closing(sqlite3.connect(database)) as connection:
         assert connection.execute("SELECT name FROM sqlite_master").fetchall() == []
     assert job_alerts.state() == {"telegram": True, "email": True}
@@ -71,7 +71,8 @@ def test_old_or_unreadable_database_does_not_stop_reads(database, monkeypatch):
         raise sqlite3.OperationalError("unavailable")
 
     monkeypatch.setattr(storage, "connect", unavailable)
-    assert job_alerts.state() == {"telegram": True, "email": True}
+    with pytest.raises(sqlite3.OperationalError):
+        job_alerts.state()
 
 
 @pytest.mark.parametrize("channel,on", [

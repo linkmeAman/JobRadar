@@ -1086,7 +1086,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                 )
             except (ValueError, sqlite3.Error) as exc:
                 logging.warning("job_alerts_save=refused reason=%s", exc)
-                self._error(str(exc), HTTPStatus.BAD_REQUEST)
+                self._error(
+                    str(exc),
+                    HTTPStatus.BAD_REQUEST if isinstance(exc, ValueError)
+                    else HTTPStatus.SERVICE_UNAVAILABLE,
+                )
             return
         if path in {"/api/auto-apply", "/api/auto-apply/answers"}:
             if not self._guard(mutating=True):

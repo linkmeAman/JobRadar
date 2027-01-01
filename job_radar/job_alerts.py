@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-import logging
 import sqlite3
 from contextlib import closing
 
 from . import dedupe, storage
 
 _KEY = "job_alerts_off"
-_CHANNELS = ("telegram", "email")
+CHANNELS = ("telegram", "email")
 
 
 def _off(connection: sqlite3.Connection) -> set[str]:
@@ -21,34 +20,33 @@ def _off(connection: sqlite3.Connection) -> set[str]:
         value = json.loads(row[0]) if row else []
     except (ValueError, TypeError):
         return set()
-    if not isinstance(value, list) or any(item not in _CHANNELS for item in value):
+    if not isinstance(value, list) or any(item not in CHANNELS for item in value):
         return set()
     return set(value)
 
 
 def state() -> dict[str, bool]:
-    """Read without creating state; an unreadable switch leaves alerts on."""
+    """Read without creating state; raise when the switches cannot be read."""
     off = set()
-    try:
-        if dedupe.DATABASE_PATH.exists():
-            with closing(storage.connect(dedupe.DATABASE_PATH, read_only=True)) as conn:
+    if dedupe.DATABASE_PATH.exists():
+        with closing(storage.connect(dedupe.DATABASE_PATH, read_only=True)) as conn:
+            try:
                 off = _off(conn)
-    except (OSError, sqlite3.Error) as exc:
-        logging.warning("job_alerts_read=failed error=%s", type(exc).__name__)
-    return {channel: channel not in off for channel in _CHANNELS}
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc):  # Never set: both are on.
+                    raise
+    return {channel: channel not in off for channel in CHANNELS}
 
 
-def turn(channel: str, on: bool) -> None:
-    """Change one channel without losing a concurrent change to the other."""
-    if channel not in _CHANNELS or type(on) is not bool:
+def turn(channel: str | tuple[str, str], on: bool) -> None:
+    """Change one channel, or CHANNELS at once, keeping concurrent changes."""
+    if channel not in (*CHANNELS, CHANNELS) or type(on) is not bool:
         raise ValueError("channel must be telegram or email; on must be true or false")
     with closing(storage.connect(dedupe.DATABASE_PATH)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         off = _off(conn)
-        if on:
-            off.discard(channel)
-        else:
-            off.add(channel)
+        chosen = {channel} if isinstance(channel, str) else set(channel)
+        off = off - chosen if on else off | chosen
         conn.execute(
             """INSERT INTO runtime_state(key,value) VALUES (?,?)
                ON CONFLICT(key) DO UPDATE SET value=excluded.value""",

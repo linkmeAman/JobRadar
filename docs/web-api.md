@@ -210,7 +210,9 @@ guards as `/api/auto-apply`, and records `job_alerts_turned` in the audit log.
 
 Both channels default to on. The `runtime_state` key `job_alerts_off` holds a
 JSON list of channels switched off, without a schema migration. Reads never
-write; malformed values or a failed read mean both on. Each change is atomic
+write; a malformed value means both on. When the switches cannot be read, that
+search sends no job alerts and the next one tries again; a switch that cannot be
+saved returns 503. Each change is atomic
 and preserves a concurrent change to the other channel. Searches and rule
 alerts read fresh state, so a restart is unnecessary.
 

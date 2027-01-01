@@ -749,7 +749,12 @@ def run(
             )
             notification_settings = config.get("notifications", {})
             notification_mode = str(notification_settings.get("mode", "realtime"))
-            channels = job_alerts.state()
+            try:
+                channels = job_alerts.state()
+            except sqlite3.Error as exc:
+                # Jobs stay pending, so the next search sends them.
+                logging.error("job_alerts_read=failed error=%s", type(exc).__name__)
+                channels = dict.fromkeys(job_alerts.CHANNELS, False)
             can_send = channels["telegram"] or (
                 channels["email"] and emailer.configured()
             )

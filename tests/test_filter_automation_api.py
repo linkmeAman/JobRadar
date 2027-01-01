@@ -51,7 +51,9 @@ def api(tmp_path, monkeypatch):
     dedupe.filter_new(jobs)
     market.persist_evaluated(jobs, 1)
     def request(path, method="GET", body=None, *, authenticated=True, origin=None):
-        raw_body = json.dumps(body).encode() if body is not None else b""
+        raw_body = body if isinstance(body, bytes) else (
+            json.dumps(body).encode() if body is not None else b""
+        )
         headers = {
             "Content-Type": "application/json", "Host": "localhost",
             "Content-Length": str(len(raw_body)),
@@ -110,12 +112,13 @@ def test_job_alerts_api_guards_state_and_audit(api, monkeypatch):
 
 
 @pytest.mark.parametrize("body", [
-    {}, [], None, {"channel": "email"}, {"on": True},
+    {}, [], b"", b"null", {"channel": "email"}, {"on": True},
+    {"channel": ["telegram", "email"], "on": False},
     {"channel": "other", "on": True}, {"channel": [], "on": True},
     {"channel": "email", "on": 1}, {"channel": "email", "on": "false"},
     {"channel": "email", "on": None},
     {"channel": "email", "on": True, "extra": True},
-    {"channel": "x" * 10001, "on": True},
+    b'{"channel": "email", "on": false}' + b" " * 2_000_000,
 ])
 def test_job_alerts_api_bad_input(api, body):
     request, _ = api
@@ -134,7 +137,7 @@ def test_job_alerts_api_database_error(api, monkeypatch):
     monkeypatch.setattr(job_alerts, "turn", busy)
     assert request("/api/job-alerts", "POST", {
         "channel": "telegram", "on": False,
-    }) == (400, {"error": "busy"})
+    }) == (503, {"error": "busy"})
 
 
 def test_job_alerts_api_audit_failure_still_reports_saved(api, monkeypatch, caplog):

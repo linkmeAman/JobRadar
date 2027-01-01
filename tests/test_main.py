@@ -923,10 +923,14 @@ class MainTests(unittest.TestCase):
             calls["dedupe.mark_notified"].assert_not_called()
 
     def test_switch_read_failure_does_not_stop_search(self) -> None:
-        job_alerts.turn("telegram", False)
+        jobs = pd.DataFrame([{"job_id": "a" * 64, "title": "Engineer"}])
         with patch.object(job_alerts, "_off", side_effect=sqlite3.OperationalError):
-            calls = self._deliver(pd.DataFrame(columns=["job_id"]), [])
+            calls = self._deliver(jobs, [], **{"notifier.send_all": 1})
         self.assertNotIn("error", calls)
+        calls["notifier.send_all"].assert_not_called()
+        calls["emailer.send_jobs"].assert_not_called()
+        calls["dedupe.mark_notified"].assert_not_called()
+        calls["market.mark_digest_sent"].assert_not_called()
         calls["scrape_state.complete_run"].assert_called_once()
 
     def test_resuming_alerts_keeps_urgent_age_and_count_limits(self) -> None:
