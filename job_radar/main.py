@@ -634,6 +634,9 @@ def run(
                 if frames
                 else pd.DataFrame()
             )
+            # dropna removes "company" when no job in the search names one.
+            if frames and "company" not in scraped:
+                scraped["company"] = None
             # LinkedIn, Indeed, and remote feeds report only a combined location.
             if {"city", "location"} <= set(scraped.columns):
                 scraped["city"] = scraped["city"].fillna(scraped["location"])
