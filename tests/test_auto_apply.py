@@ -52,8 +52,10 @@ def lane(tmp_path, monkeypatch):
     answers.answer = Mock(return_value=None)
     answers.cover_letter = Mock(return_value="Asha Example's cover letter")
     answers.question_id = (
-        lambda question, country="", company="": question.label.casefold()
+        lambda question, country="", company="", job_id="": question.label.casefold()
     )
+    answers._country = real_answers._country
+    answers._country_bound = real_answers._country_bound
     answers.remember = Mock()
     answers._named_country = real_answers._named_country
     answers.INDIAN_STATES = real_answers.INDIAN_STATES
@@ -291,6 +293,7 @@ def test_question_overview_save_and_reconsider(lane):
         "30 days",
         country="India",
         company="Example Labs",
+        job_id="aaaaaa",
     )
     lane.answers.remember.side_effect = ValueError("Wrong value")
     with pytest.raises(ValueError, match="Wrong value"):
@@ -330,12 +333,13 @@ def test_dashboard_work_permission_answers_are_country_bound(lane):
         form_run(identity, "skipped", questions=(question, ordinary))
     india_id = real_answers.question_id(question, "India")
     canada_id = real_answers.question_id(question, "Canada")
+    unknown_id = real_answers.question_id(question, job_id="unknown")
     ordinary_id = real_answers.question_id(ordinary)
     questions = auto_apply.overview(lane.config)["questions"]
     assert {item["question_id"]: item["jobs"] for item in questions} == {
         india_id: 2,
         canada_id: 1,
-        real_answers.question_id(question): 1,
+        unknown_id: 1,
         ordinary_id: 4,
     }
     auto_apply.save_answer(lane.config, india_id, "Yes")
@@ -344,10 +348,12 @@ def test_dashboard_work_permission_answers_are_country_bound(lane):
         item["question_id"] for item in auto_apply.overview(lane.config)["questions"]
     } == {
         canada_id,
-        real_answers.question_id(question),
+        unknown_id,
     }
-    with pytest.raises(ValueError, match="country"):
-        auto_apply.save_answer(lane.config, real_answers.question_id(question), "Yes")
+    auto_apply.save_answer(lane.config, unknown_id, "No")
+    assert [
+        item["question_id"] for item in auto_apply.overview(lane.config)["questions"]
+    ] == [canada_id]
 
 
 def test_named_work_country_save_overview_edit_reuse_and_worker(lane, monkeypatch):
@@ -431,25 +437,47 @@ def test_named_work_country_save_overview_edit_reuse_and_worker(lane, monkeypatc
     "Are you authorized to work in the United States or in the country "
     "where this role is based?",
     "Work permission details",
+    "Do you require sponsorship now or will you require sponsorship in the future?",
 ])
-def test_save_permission_without_a_country_explains_refusal(lane, label):
+def test_permission_without_a_country_is_saved_for_that_job_only(lane, label):
     Path(lane.config["auto_apply"]["answers_path"]).write_text("{}")
     lane.answers.load.side_effect = real_answers.load
     for name in ("answer", "question_id", "remember"):
         setattr(lane.answers, name, getattr(real_answers, name))
-    job(country=None, city="Remote")
+    Path(lane.config["auto_apply"]["answers_path"]).write_text(json.dumps({
+        "resume_path": str(lane.resume),
+    }))
     question = Question("authorization", label, "text", True)
-    form_run("aaaaaa", "skipped", questions=(question,))
-    shown, = auto_apply.overview(lane.config)["questions"]
-    with pytest.raises(ValueError) as error:
-        auto_apply.save_answer(lane.config, shown["question_id"], "Yes")
-    assert str(error.value) == (
-        "This job does not say which country it is in, so this work permission "
-        "answer cannot be saved."
-    )
-    assert auto_apply.overview(lane.config)["questions"] == [shown]
-    assert auto_apply.due(lane.config) == []
-    assert not Path(lane.config["auto_apply"]["saved_answers_path"]).exists()
+    # The same employer and wording, but other jobs, one of them in a known country.
+    for identity, title, country in (
+        ("aaaaaa", "Backend Engineer", None),
+        ("bbbbbb", "Platform Engineer", None),
+        ("cccccc", "Data Engineer", "India"),
+    ):
+        job(identity, title=title, country=country, city="Remote",
+            company="Example Labs")
+        form_run(identity, "skipped", questions=(question,))
+    shown = {
+        item.get("company"): item["question_id"]
+        for item in auto_apply.overview(lane.config)["questions"]
+    }
+    assert set(shown) == {
+        "Example Labs, Backend Engineer", "Example Labs, Platform Engineer", None,
+    }
+    for value in ("Yes", "No"):
+        auto_apply.save_answer(
+            lane.config, shown["Example Labs, Backend Engineer"], value
+        )
+        left = auto_apply.overview(lane.config)["questions"]
+        assert {item.get("company") for item in left} == {
+            "Example Labs, Platform Engineer", None,
+        }
+        assert [row["job_id"] for row in auto_apply.due(lane.config)] == ["aaaaaa"]
+    record, = json.loads(
+        Path(lane.config["auto_apply"]["saved_answers_path"]).read_text()
+    ).values()
+    assert record["job_id"] == "aaaaaa" and record["value"] == "No"
+    assert "country" not in record
 
 
 def test_board_lookup_uses_source_company_names(tmp_path, monkeypatch):

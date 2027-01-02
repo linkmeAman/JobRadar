@@ -314,7 +314,8 @@ See [automatic applications](auto-apply.md) for setup and safety rules.
   list of strings, or boolean valid for this question. It is shown for review
   only; **Yes, use this** saves it through the existing answer POST below.
   Suggestions are `null` when waiting jobs disagree, and work permission
-  answers retain their country-specific IDs. Each item of `answers` has
+  answers retain their country-specific IDs, or a one-job ID when the country is
+  unknown. Each item of `answers` has
   `question_id`, `label`, `kind`, `options`, and `value` (the current answer or
   `null`). Each step has `key`,
   `name`, `help`, `count`, and `stopped` groups (`reason`, `count`, and up to 10

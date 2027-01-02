@@ -225,12 +225,32 @@ def _answer_job(row) -> dict:
     return job
 
 
-def _question_id(question, job) -> str:
-    """Identify a question for a job; its wording can supply an unknown country."""
+def _work_country(question, job) -> str:
+    """The job's country; a question's wording can supply an unknown one."""
     from . import form_answers
 
-    country = job["country"] or form_answers._named_country(question.label) or ""
-    return form_answers.question_id(question, country, job["company"])
+    return form_answers._country(
+        job["country"] or form_answers._named_country(question.label) or ""
+    ) or ""
+
+
+def _question_id(question, job) -> str:
+    from . import form_answers
+
+    return form_answers.question_id(
+        question, _work_country(question, job), job["company"], job_id=job["job_id"]
+    )
+
+
+def _only_for(question, job) -> str:
+    """Whom an answer is limited to, or nothing when other jobs reuse it."""
+    from . import form_answers
+
+    if form_answers.employer_bound(question):
+        return job["company"]
+    if form_answers._country_bound(question) and not _work_country(question, job):
+        return ", ".join(filter(None, (job["company"], job["title"])))
+    return ""
 
 
 def _evidence_path(config, job_id: str) -> Path:
@@ -330,8 +350,8 @@ def overview(config, *, suggestions=True) -> dict:
                 "value": found.value if found else filled.get(question.label),
                 "about": form_answers.about(question),
             }
-            if form_answers.employer_bound(question) and job["company"]:
-                item["company"] = job["company"]
+            if only_for := _only_for(question, job):
+                item["company"] = only_for
             register[identity] = item
         if row["status"] != "skipped" or row["sent_at"] or not row["in_age"]:
             continue
@@ -359,8 +379,8 @@ def overview(config, *, suggestions=True) -> dict:
                     "about": form_answers.about(question),
                 },
             )
-            if form_answers.employer_bound(question) and job["company"]:
-                item["company"] = job["company"]
+            if only_for := _only_for(question, job):
+                item["company"] = only_for
             item["jobs"] += 1
             if (
                 suggestions
@@ -609,6 +629,7 @@ def save_answer(config, question_id: str, value) -> None:
                     value,
                     country=job["country"],
                     company=job["company"],
+                    job_id=job["job_id"],
                 )
                 return
     raise ValueError("unknown question id")

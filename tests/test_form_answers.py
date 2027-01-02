@@ -1728,6 +1728,40 @@ def test_unknown_country_refuses_ambiguous_labels(paths, details, label):
     ) is None
 
 
+def test_permission_answer_for_one_job_is_never_reused(paths, details):
+    details["work_authorized_countries"] = []
+    question = forms.Question("id", "Do you require sponsorship?", "text", True)
+    job = {**JOB, "country": "", "city": "Remote", "job_id": "one"}
+    forms.remember(paths[1], question, "Yes", country="Atlantis", job_id="one")
+    answers = write_answers(paths, details)
+    for country in ("", "Atlantis"):
+        assert forms.answer(question, answers, {**job, "country": country}) == (
+            forms.Answer("Yes", "saved")
+        )
+    for other in ({"job_id": "two"}, {"job_id": None}, {"country": "India"}):
+        assert forms.answer(question, answers, {**job, **other}) is None
+    # A known country still wins, and an ordinary question ignores the job.
+    forms.remember(paths[1], question, "No", country="India", job_id="one")
+    answers = write_answers(paths, details)
+    assert forms.answer(question, answers, JOB).value == "No"
+    assert forms.answer(question, answers, job).value == "Yes"
+    ordinary = forms.Question("name", "Name pronunciation", "text", True)
+    assert forms.question_id(ordinary, job_id="one") == forms.question_id(ordinary)
+
+
+@pytest.mark.parametrize("change", [
+    {"job_id": "two"}, {"job_id": ""}, {"job_id": 1}, {"country": "india"},
+])
+def test_changed_one_job_record_is_rejected(paths, details, change):
+    question = forms.Question("id", "Do you require sponsorship?", "text", True)
+    forms.remember(paths[1], question, "Yes", job_id="one")
+    saved = json.loads(paths[1].read_text())
+    saved[forms.question_id(question, job_id="one")].update(change)
+    paths[1].write_text(json.dumps(saved))
+    with pytest.raises(forms.AnswersError):
+        write_answers(paths, details)
+
+
 @pytest.mark.parametrize("country", [None, ""])
 def test_saved_permission_uses_named_country_when_job_country_unknown(
     paths, details, country,

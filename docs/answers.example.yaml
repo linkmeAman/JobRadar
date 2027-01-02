@@ -1,5 +1,6 @@
 # Copy to resumes/answers.yaml; blanks remain unknown and block unattended use.
-# Dashboard work-permission answers apply only to the asking job's known country.
+# Dashboard work-permission answers apply only to the asking job's country, or to
+# that one job when its country is unknown.
 # Older work-permission answers without a country must be saved again.
 legal_first_name:
 legal_last_name:

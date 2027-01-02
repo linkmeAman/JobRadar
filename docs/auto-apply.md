@@ -65,7 +65,8 @@ only classifies question labels; fixed rules produce the value from checked
 answers, or reuse an unambiguous answer you already saved. It never receives
 answers or writes them. Review the value and choose **Yes, use this** to save it
 for that exact question, or enter another answer in the normal field. Work
-permission answers remain specific to the job's country.
+permission answers remain specific to the job's country, or to that one job when
+its country is unknown.
 
 You can also put your own writing in optional `written_answers` in your private
 `resumes/answers.yaml`, using the same `{for: [phrases], text: ...}` entries as
@@ -170,7 +171,8 @@ Saved answers use a stable hash of the normalized question label, kind, and
 options, independent of the employer's field key. Work-permission questions also
 include the job country (or, when the job has none, the
 country named by a question that asks only about working there; the whole question
-must match a known sentence).
+must match a known sentence). When neither gives a country, the answer is saved for
+that one job, never reused for another, and shows **Only for &lt;company, title&gt;**.
 Employer-specific AI and interview-recording terms
 (`employer_bound`) include the normalized company name, are answered only from
 an answer saved for that same employer, never use a rule or model suggestion,
