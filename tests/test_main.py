@@ -599,6 +599,37 @@ class MainTests(unittest.TestCase):
         scraped = calls["matcher.evaluate_jobs"].call_args_list[0].args[0]
         self.assertEqual(list(scraped["city"]), ["Pune, India", "Delhi"])
 
+    def test_search_where_no_job_names_its_company_is_stored(self) -> None:
+        config = _config()
+        config["market_intelligence"] = {"enabled": True}
+        now = datetime.now(timezone.utc).isoformat()
+        jobs = pd.DataFrame([
+            {
+                "title": "Python FastAPI Backend Engineer", "company": None,
+                "site": "indeed", "job_url": f"https://in.indeed.com/viewjob?jk={key}",
+                "location": "Pune, India", "date_posted": now,
+                "description": "Python and FastAPI backend services. " * 4,
+            }
+            for key in ("aaa1", "aaa2")
+        ])
+        calls = self._deliver(pd.DataFrame(), [], **{
+            "load_config": config,
+            "_rejudge_stored": None,
+            "resume_profile.load_or_refresh": {
+                "skills": ["python", "fastapi"], "roles": ["backend engineer"]
+            },
+            "scraper.run_all": scraper.ScrapeOutcome(
+                jobs, {"indeed": {"status": "success"}}
+            ),
+            "matcher.evaluate_jobs": matcher.evaluate_jobs,
+            "matcher.select_matches": matcher.select_matches,
+            "dedupe.filter_new": dedupe.filter_new,
+        })
+        self.assertNotIn("error", calls)
+        with dedupe._connect() as connection:
+            stored = connection.execute("SELECT company FROM seen_jobs").fetchall()
+        self.assertEqual([row[0] for row in stored], ["", ""])
+
     def test_search_is_not_checkpointed_when_storage_fails(self) -> None:
         def broken(_jobs):
             raise RuntimeError("disk full")
