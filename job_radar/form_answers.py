@@ -406,10 +406,15 @@ def _country_bound(question: Question) -> bool:
     )
 
 
-def question_id(question: Question, country: str = "", company: str = "") -> str:
+def question_id(
+    question: Question, country: str = "", company: str = "", job_id: str = ""
+) -> str:
     identity = [_normalise(question.label), question.kind, question.options]
-    if country and _country_bound(question):
-        identity.append(_country(country) or _normalise(country))
+    if (country or job_id) and _country_bound(question):
+        # Without a known country the answer belongs to the asking job alone.
+        identity.append(
+            _country(country) or _normalise(country) if country else ["job", job_id]
+        )
     if company and employer_bound(question):
         norm_company = normalize_company(company)
         if norm_company:
@@ -475,11 +480,12 @@ def _read_saved(path: Path) -> dict[str, Any]:
     for identity, record in saved.items():
         if (
             not isinstance(record, dict)
-            or set(record) - {"country", "company"}
+            or set(record) - {"country", "company", "job_id"}
             != {"label", "kind", "options", "value"}
             or not isinstance(record["options"], list)
             or not isinstance(record.get("country", ""), str)
             or not isinstance(record.get("company", ""), str)
+            or not isinstance(record.get("job_id", ""), str)
         ):
             raise AnswersError("Saved answer has an invalid question record.")
         question = Question(
@@ -497,10 +503,18 @@ def _read_saved(path: Path) -> dict[str, Any]:
         if company_bound and not normalize_company(company):
             continue
         if (
-            question_id(question, record.get("country", ""), company) != identity
+            question_id(
+                question, record.get("country", ""), company, record.get("job_id", "")
+            ) != identity
             or not _valid_value(question, record["value"])
             or "country" in record
             and (not _country(record["country"]) or not _country_bound(question))
+            or "job_id" in record
+            and (
+                not record["job_id"]
+                or "country" in record
+                or not _country_bound(question)
+            )
             or "company" in record
             and (not normalize_company(company) or not company_bound)
         ):
@@ -564,6 +578,7 @@ def remember(
     value: str | list[str] | bool,
     country: str = "",
     company: str = "",
+    job_id: str = "",
 ) -> None:
     if (
         not _valid_question(question)
@@ -575,7 +590,9 @@ def remember(
     if country_bound:
         if country is None or isinstance(country, str):
             country = _country(country or _named_country(question.label) or "")
-        if not isinstance(country, str) or not country:
+        if not isinstance(country, str):
+            country = ""
+        if not country and not job_id:
             raise AnswersError(
                 "This job does not say which country it is in, so this work "
                 "permission answer cannot be saved."
@@ -593,11 +610,13 @@ def remember(
         "options": list(question.options),
         "value": value,
     }
-    if country_bound:
+    if country_bound and country:
         record["country"] = _country(country)
+    elif country_bound:
+        record["job_id"] = job_id
     if company_bound:
         record["company"] = norm_company
-    saved[question_id(question, country, company)] = record
+    saved[question_id(question, country, company, job_id)] = record
     staging = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -1939,9 +1958,10 @@ def answer(question: Question, answers: Answers, job: dict[str, Any]) -> Answer 
     company_bound = employer_bound(question)
     if company_bound and not normalize_company(company):
         return None
+    job_id = str(job.get("job_id") or "")
     saved = (
-        answers.saved.get(question_id(question, country or "", company))
-        if country or not _country_bound(question)
+        answers.saved.get(question_id(question, country or "", company, job_id))
+        if country or job_id or not _country_bound(question)
         else None
     )
     if saved and _valid_value(question, saved["value"]):
